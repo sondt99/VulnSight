@@ -181,7 +181,7 @@ The first three are read at import, so they need a restart to change;
 |---|---|---|
 | `HOST` | `127.0.0.1` | Bind address, **for `python app.py` only**. Gunicorn ignores it and binds from `--bind`; the image binds `0.0.0.0` inside the container and compose publishes the port on loopback |
 | `PORT` | `5000` | |
-| `VULNSIGHT_PUBLIC_HOST` | — | Extra hostnames to accept as same-origin for the CSRF check, comma-separated. Needed for any name browsers use other than loopback or the server's literal IP — a reverse proxy, a LAN hostname — or every sign-in and search is refused as cross-origin |
+| `VULNSIGHT_PUBLIC_HOST` | — | Extra hostnames to accept as same-origin for the CSRF check, comma-separated. Needed for any name browsers use other than loopback or the server's literal IP — a reverse proxy, a LAN hostname — or every sign-in and search is refused as cross-origin. On Vercel (`VERCEL=1`) the deployment's own domains, from `VERCEL_PROJECT_PRODUCTION_URL`, `VERCEL_BRANCH_URL` and `VERCEL_URL`, are accepted without it |
 | `MAX_REQUEST_BYTES` | `1048576` | Request body cap; floors at 1 KiB |
 
 `--debug` is refused off loopback: Werkzeug's debugger is remote code execution.

@@ -1,7 +1,7 @@
 # Testing
 
 ```bash
-.venv/bin/python -m unittest discover -s tests        # 1293 tests: 1160 offline + 133 browser
+.venv/bin/python -m unittest discover -s tests        # 1295 tests: 1162 offline + 133 browser
 .venv/bin/python -m unittest discover -s tests -v     # with names
 .venv/bin/python tests/test_app.py                    # a single file
 ```
@@ -20,7 +20,7 @@ GHSA, NVD, OSV and the AI provider are all mocked.
 | `test_ai_classifier.py` | 134 | prompt fence, verdict aggregation, key rotation, cooldowns kept in the database, the stored provider winning over the environment, cost cap |
 | `test_app.py` | 116 | routes, guards, `/api/v1` aliases, job endpoints, JSON errors; every element `frontend/src` looks up is on the page once, the pages carry nothing the CSP refuses and every asset they name is served; sign-in, the session cookie, bearer tokens, the auth check on every route, `503` when the database drops mid-request |
 | `test_cwe_categories.py` | 47 | taxonomy invariants, `cwe:<id>`, picker catalog, keyword precision |
-| `test_security.py` | 40 | CSRF origin check, token parsing and comparison, the shared rate limiter and its in-process fallback, proxy trust, the debug guard |
+| `test_security.py` | 42 | CSRF origin check, token parsing and comparison, the shared rate limiter and its in-process fallback, proxy trust, the debug guard |
 | `test_nvd_client.py` | 48 | date windowing, normalisation, rate-limit and 403 handling |
 | `test_http_retry.py` | 32 | the one retry policy: backoff, `Retry-After`, deadlines, what retries |
 | `test_osv_client.py` | 54 | normalisation, download cap, ingest as a diff, the compression dictionary, keyword tags, paged newest-first queries, the stale-index fallback, a read across an ingest |

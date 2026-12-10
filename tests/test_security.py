@@ -84,6 +84,36 @@ class TestOriginAllowed(unittest.TestCase):
             security.origin_allowed("http://localhost.evil.com", "localhost.evil.com")
         )
 
+    def test_on_vercel_the_deployments_own_domains_are_same_origin(self):
+        """A fresh Vercel deploy refused its own sign-in form: the CSRF check
+        takes a host name only from configuration, and nothing had named
+        vuln-sight-five.vercel.app. Vercel names it in its own variables."""
+        platform = {
+            "VERCEL": "1",
+            "VERCEL_PROJECT_PRODUCTION_URL": "vuln-sight-five.vercel.app",
+            "VERCEL_BRANCH_URL": "vuln-sight-git-main-team.vercel.app",
+            "VERCEL_URL": "vuln-sight-abc123-team.vercel.app",
+            "VULNSIGHT_PUBLIC_HOST": "vuln-sight-five.vercel.app",
+        }
+        with mock.patch.dict(os.environ, platform, clear=False):
+            hosts = security.public_hosts_from_env()
+            self.assertEqual(hosts, ["vuln-sight-five.vercel.app", "vuln-sight-git-main-team.vercel.app",
+                                     "vuln-sight-abc123-team.vercel.app"], "listed once each")
+            for host in hosts:
+                self.assertTrue(security.origin_allowed(f"https://{host}", host, hosts), host)
+            self.assertFalse(security.origin_allowed("https://evil.example", hosts[0], hosts))
+
+    def test_vercel_names_count_only_on_vercel_and_only_when_well_formed(self):
+        with mock.patch.dict(os.environ, {"VERCEL_URL": "stale.vercel.app"}, clear=False):
+            for name in ("VERCEL", "VULNSIGHT_PUBLIC_HOST"):
+                os.environ.pop(name, None)
+            self.assertEqual(security.public_hosts_from_env(), [], "VERCEL_URL off Vercel is not the platform's")
+        tricks = {"VERCEL": "1", "VERCEL_URL": "evil.example@vuln-sight.vercel.app",
+                  "VERCEL_BRANCH_URL": "http://127.0.0.1:5000.evil.example", "VULNSIGHT_PUBLIC_HOST": "vulnsight.example"}
+        with mock.patch.dict(os.environ, tricks, clear=False):
+            os.environ.pop("VERCEL_PROJECT_PRODUCTION_URL", None)
+            self.assertEqual(security.public_hosts_from_env(), ["vulnsight.example"])
+
     def test_public_hosts_strip_ports(self):
         with mock.patch.dict(
             os.environ, {"VULNSIGHT_PUBLIC_HOST": "vulnsight.example:443, 10.0.0.8:5000"},
