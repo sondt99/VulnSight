@@ -913,7 +913,7 @@ def run_search(q: SearchQuery) -> SearchOutcome:
                 if on:
                     warnings.append(
                         f"{len(on)} OSV native records have no CWE — click "
-                        f"'Refine with AI' to classify them."
+                        f"'Classify with AI' to classify them."
                     )
             except osv_client.OsvError as e:
                 logger.warning("OSV native fetch failed: %s", e)

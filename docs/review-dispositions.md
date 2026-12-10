@@ -28,8 +28,8 @@ checkout; the numbers are from the last run.
 
 | What | Command | Result |
 |---|---|---|
-| Tests | `python -m unittest discover -s tests -p "test_*.py"` | 1191 pass |
-| Frontend | `node tests/test_frontend_security.js && node tests/test_frontend_finder.js` | pass |
+| Tests | `python -m unittest discover -s tests -p "test_*.py"` | 1274 pass |
+| Frontend | `npm ci && npm run check` (types, eslint, stylelint, node tests, build drift) | pass |
 | Lint | `ruff check .` | clean |
 | Types | `pyright` | 0 errors |
 | Coverage | `python -m coverage run -m unittest discover -s tests && python -m coverage report` | 91% (branch) |

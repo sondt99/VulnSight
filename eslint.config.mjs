@@ -53,4 +53,19 @@ export default [
     languageOptions: { ecmaVersion: 2022, sourceType: 'module', globals: { ...globals.node } },
     rules: { 'no-undef': 'error', 'no-unused-vars': ['error', { args: 'none' }], ...BUG_RULES },
   },
+  // The frontend unit tests are TypeScript that Node runs directly; held to
+  // the same rules as the sources they test.
+  ...tseslint.configs.recommended.map((config) => ({ ...config, files: ['tests/frontend/**/*.ts'] })),
+  {
+    files: ['tests/frontend/**/*.ts'],
+    languageOptions: { globals: { ...globals.node } },
+    linterOptions: { reportUnusedDisableDirectives: true },
+    rules: {
+      ...BUG_RULES,
+      // javascript: URLs are the hostile input these tests feed safeUrl().
+      'no-script-url': 'off',
+      '@typescript-eslint/no-shadow': 'error',
+      '@typescript-eslint/no-unused-vars': ['error', { args: 'none', caughtErrors: 'none' }],
+    },
+  },
 ];

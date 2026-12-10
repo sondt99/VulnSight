@@ -57,7 +57,8 @@ const WINDOW_DAYS: Record<string, number> = {
 export function publishedWindow(value: string, now: number = Date.now()): string {
   if (!value || value === 'any') return '';
   if (value === '2020') return '>=2020-01-01';
-  const days = WINDOW_DAYS[value];
+  // Own keys only: "constructor" is a key of every object literal.
+  const days = Object.hasOwn(WINDOW_DAYS, value) ? WINDOW_DAYS[value] : undefined;
   if (!days) return '';
   return `>=${new Date(now - days * 86400000).toISOString().slice(0, 10)}`;
 }
@@ -66,13 +67,16 @@ const SEVERITY_RANK: Record<string, number> = {
   critical: 4, high: 3, medium: 2, low: 1, unknown: 0,
 };
 
+/** Upstream data names the severity, so the lookup checks own keys: an
+ * advisory saying "constructor" must not rank as a function. */
 export function severityRank(severity: unknown): number {
-  return SEVERITY_RANK[String(severity)] ?? 0;
+  const value = String(severity);
+  return Object.hasOwn(SEVERITY_RANK, value) ? SEVERITY_RANK[value] ?? 0 : 0;
 }
 
 export function safeSeverity(severity: unknown): string {
   const value = String(severity ?? '');
-  return value in SEVERITY_RANK ? value : 'unknown';
+  return Object.hasOwn(SEVERITY_RANK, value) ? value : 'unknown';
 }
 
 /** A finite number, or null. Number(null) is 0 and finite, which once

@@ -60,9 +60,13 @@ MITRE name and aliases.
 ## What a pass costs
 
 **`categories × advisories` model calls.** Three selected targets over 100
-advisories is 300 calls, not 100. The UI states this before you spend it:
+advisories is 300 calls, not 100. The UI states this twice: beside the query
+targets while you build the query (`3 AI passes per advisory`), and in the
+confirmation that **Classify with AI**, **Search and classify with AI** and
+**Confirmed only** each ask for before they spend anything (retrying a failed
+advisory re-runs work already confirmed, and does not ask again):
 
-> `3 selected · 3 AI passes per advisory`
+> `100 advisories × 3 bug classes = about 300 AI calls.`
 
 Guards, in order:
 
@@ -232,12 +236,13 @@ shared endpoints rate-limit. Four layers:
   between attempts. `max_tokens` is set high so reasoning plus JSON both fit.
 - **Auto-retry** — after a pass, advisories still erroring are retried once more
   automatically.
-- **Retry failed (N)** — re-runs only the ones still failing. It does not count
+- **Retry N failed** — re-runs only the ones still failing. It does not count
   rows that already resolved to a match despite a partial error, so retrying
   never re-bills finished work.
-- **Per-card Retry** — on the card itself, because the toolbar button can be
-  scrolled far out of view by the time you read the error. Quota and rate-limit
-  errors get a plain-language explanation instead of the raw upstream string.
+- **Retry on the advisory** — in the detail pane, beside the error it answers,
+  so retrying one advisory never means finding the toolbar again. Quota and
+  rate-limit errors get a plain-language explanation instead of the raw
+  upstream string.
 
 Two provider answers are handled rather than retried:
 
@@ -247,8 +252,8 @@ Two provider answers are handled rather than retried:
   balance`, `no resource package`, `recharge`). It used to be read as an
   unknown 429 and retried with a pause: a 4-advisory pass ran 124 s and sent 29
   requests. Now the key goes into a persisted cooldown and the next key is
-  used at once, as for an exhausted quota, and the card reads *AI quota
-  exhausted*. The cooldown is **1 hour** rather than a quota's 5–12: no reset
+  used at once, as for an exhausted quota, and the advisory's verdict says
+  the provider is rate-limiting or out of credit. The cooldown is **1 hour** rather than a quota's 5–12: no reset
   time is coming, only a recharge, and a refusal costs nothing, so an hourly
   probe puts a recharged account back to work without anyone deleting its
   `ai_key_cooldowns` row. The provider's own text is in the server log.

@@ -25,7 +25,9 @@ from tools import write_atomic
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ARCH = ROOT / "docs" / "architecture.md"
-CANDIDATE_DIRS = ("", "modules/", "static/", "templates/", "tools/")
+# frontend/ last: its rows are written `src/main.ts`, `styles/app.css` under a
+# `frontend/` heading, the way the Python rows sit under `modules/`.
+CANDIDATE_DIRS = ("", "modules/", "static/", "templates/", "tools/", "frontend/")
 
 # indent, name, gap, claimed count, gap, description.
 #

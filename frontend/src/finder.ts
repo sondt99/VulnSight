@@ -53,8 +53,8 @@ export class Catalog {
   /** Rows from /api/cwes: [id, name, "alias|alias", level]. */
   setRows(rows: unknown): void {
     const list = Array.isArray(rows) ? rows : [];
-    this.entries = this.classEntries().concat(list.map((row) => {
-      const [id, label, aliasText, level] = (row as string[]).map((v) => String(v ?? ''));
+    this.entries = this.classEntries().concat(list.filter(Array.isArray).map((row) => {
+      const [id = '', label = '', aliasText = '', level = ''] = (row as unknown[]).map((v) => String(v ?? ''));
       return {
         kind: 'cwe' as const,
         key: `cwe:${id}`,

@@ -11,7 +11,11 @@
  * utility can only use a value this file defines.
  */
 
-@import "tailwindcss";
+/* source(none): only the two directories below are scanned for class names.
+   Tailwind's automatic detection reads the whole repository, so a word like
+   "transition" in docs/design.md put a utility into the build -- and
+   `npm run build:check` failed because a document had changed. */
+@import "tailwindcss" source(none);
 
 @source "../src";
 @source "../../templates";
@@ -75,6 +79,11 @@
  * the four severities and the AI verdict are the only hues. Severity values
  * are fills -- a bar, a square -- always beside a word, so colour is never
  * the only carrier of the fact.
+ *
+ * Every text colour clears 4.5:1 on every surface it can sit on, the
+ * selected row (--vs-select) included. That is why --vs-faint is only a
+ * step quieter than --vs-muted: the old #7a8591 read 3.4:1 on the ground
+ * and 3.1:1 on a selected row.
  */
 
 :root {
@@ -85,7 +94,7 @@
   --vs-select: #e7ebf0;
   --vs-ink: #1c222a;
   --vs-muted: #56616d;
-  --vs-faint: #7a8591;
+  --vs-faint: #5f6a76;
   --vs-rule: #d5dbe2;
   --vs-rule-strong: #b5bec8;
   --vs-on-ink: #f6f8fa;
@@ -109,7 +118,7 @@
     --vs-select: #252c35;
     --vs-ink: #e6eaef;
     --vs-muted: #9aa5b1;
-    --vs-faint: #6f7a86;
+    --vs-faint: #8795a3;
     --vs-rule: #2a323c;
     --vs-rule-strong: #3b4552;
     --vs-on-ink: #12161b;
@@ -133,7 +142,7 @@
   --vs-select: #252c35;
   --vs-ink: #e6eaef;
   --vs-muted: #9aa5b1;
-  --vs-faint: #6f7a86;
+  --vs-faint: #8795a3;
   --vs-rule: #2a323c;
   --vs-rule-strong: #3b4552;
   --vs-on-ink: #12161b;
@@ -477,11 +486,12 @@
     color: var(--vs-muted);
   }
 
+  /* 24px: the smallest target WCAG 2.5.8 allows without spacing. */
   .chip-x {
     display: grid;
     place-items: center;
-    width: 1.4rem;
-    height: 1.4rem;
+    width: 1.5rem;
+    height: 1.5rem;
     border-radius: var(--radius-full);
     color: var(--vs-muted);
     cursor: pointer;
@@ -493,10 +503,23 @@
   }
 
   /* Finder (command field) results */
+  /* The finder's frame carries the page's focus ring. The input inside it
+     is borderless and draws none -- a ring around the text alone sat inside
+     the frame like a second box -- which left a 1px border shift as the
+     only sign the command field had focus. */
+  .finder-field:has(> input:focus-visible) {
+    border-color: var(--vs-ink);
+    outline: 2px solid var(--vs-ink);
+    outline-offset: 2px;
+  }
+
+  /* At least wide enough to read a CWE name, even where the field itself
+     is squeezed between the wordmark and the status line. */
   .combo-list {
     position: absolute;
     left: 0;
     right: 0;
+    min-width: min(30rem, calc(100vw - 2rem));
     top: calc(100% + 0.4rem);
     z-index: 40;
     max-height: min(28rem, 70dvh);
@@ -630,11 +653,15 @@
     line-height: var(--text-title--line-height);
   }
 
+  /* No tabular-nums anywhere in this sheet: Schibsted Grotesk's tabular
+     figures are slab-footed and its tabular comma and full stop are a figure
+     wide, so "9.8" read as a code and "GHSA critical, NVD critical" came
+     out as "GHSA critical , NVD critical". Nothing here is a column of
+     digits that needs aligning. */
   .register-count {
     flex: none;
     color: var(--vs-muted);
     font-size: var(--text-meta);
-    font-variant-numeric: tabular-nums;
   }
 
   /* Recent searches */
@@ -743,7 +770,6 @@
   .row-score {
     align-self: start;
     text-align: right;
-    font-variant-numeric: tabular-nums;
   }
 
   .row-score b {
@@ -799,6 +825,17 @@
   }
 
   /* Detail panel */
+
+  /* The links here are the way out to the advisory, the CVE and its
+     references, set at 12-14px: 16-18px tall as drawn. Padding takes each
+     to 24px or more, and the equal negative margin keeps the layout where
+     it was -- on an inline link a vertical margin does nothing, and on the
+     id link, which is a flex item, it cancels the padding. */
+  .detail-pane a {
+    padding-block: 0.3rem;
+    margin-block: -0.3rem;
+  }
+
   .detail-section {
     padding: 1.1rem 0;
     border-top: 1px solid var(--vs-rule);
@@ -808,6 +845,13 @@
     margin-bottom: 0.6rem;
     font-size: var(--text-body);
     font-weight: 650;
+  }
+
+  /* An id is one word. In the Weakness list the row shrank "CWE-639" to
+     make room for the name beside it, and on a phone it broke after the
+     hyphen. */
+  .detail-section li > .font-mono {
+    flex: none;
   }
 
   .detail-prose {
@@ -830,7 +874,6 @@
   .facts dd {
     min-width: 0;
     overflow-wrap: anywhere;
-    font-variant-numeric: tabular-nums;
   }
 
   .verdict {
@@ -930,8 +973,9 @@
     overflow-wrap: anywhere;
   }
 
+  /* Room for the padded hit areas above, so neighbours do not overlap. */
   .refs li + li {
-    margin-top: 0.3rem;
+    margin-top: 0.4rem;
   }
 
   .refs a {

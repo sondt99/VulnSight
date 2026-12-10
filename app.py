@@ -34,7 +34,6 @@ from flask import (
 from modules import (
     accounts,
     ai_classifier,
-    cache,
     config,
     db,
     jobs,
@@ -421,7 +420,7 @@ def create_app():
         # must not be replayable after sign-out. It is not the whole fix for
         # Back: Chrome restores even no-store pages from its back/forward
         # cache without a request, which the pages handle themselves on
-        # `pageshow` (static/app.js, templates/apidocs.html).
+        # `pageshow` (frontend/src/main.ts, templates/apidocs.html).
         # setdefault, so the endpoints that choose their own caching keep it:
         # /api/v1/cwes and /api/v1/openapi.json (ETag, `private`), and static
         # files (`no-cache`, revalidated).
@@ -609,7 +608,6 @@ def create_app():
             osv_supported=list(osv_client.ECOSYSTEM_MAP.keys()),
             ai_configured=ai_cfg.configured,
             gh_ok=ghsa.gh_auth_ok(),
-            cached_count=cache.count_advisories(),
             csp_nonce=g.csp_nonce,
             user_email=g.user.email if g.get("user") else None,
             history_scope=_history_scope(g.get("user")),

@@ -1,6 +1,7 @@
 {
   "name": "vulnsight-frontend",
   "private": true,
+  "type": "module",
   "description": "The browser half of VulnSight: TypeScript in frontend/src and Tailwind in frontend/styles, built by `npm run build` into static/app.js, static/style.css and static/fonts/, which are committed so the Python service never needs Node to run.",
   "scripts": {
     "build": "node frontend/build.mjs",
@@ -8,7 +9,7 @@
     "lint": "eslint .",
     "lint:css": "stylelint \"frontend/styles/*.css\" \"static/apidocs.css\"",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node --test tests/frontend/",
+    "test": "node --test \"tests/frontend/*.test.ts\"",
     "check": "npm run typecheck && npm run lint && npm run lint:css && npm test && npm run build:check"
   },
   "devDependencies": {

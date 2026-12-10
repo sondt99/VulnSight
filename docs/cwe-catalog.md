@@ -46,13 +46,15 @@ carry them.
 }
 ```
 
-~66 KB, served with a version `ETag` and `Cache-Control: private, max-age=86400`,
-so a reload revalidates to `304`. The page itself stays ~51 KB because the
+~67 KB, served with a version `ETag` and `Cache-Control: private, max-age=86400`,
+so a reload revalidates to `304`. The page itself stays ~46 KB because the
 searchable text is **not** duplicated into the HTML.
 
 The consequence that matters: search runs entirely in the browser. Measured at
-**0.5–0.9 ms per keystroke** across 956 rows plus 29 classes, so there is no
-debounce and no request per keystroke.
+a median of **0.2 ms per keystroke**, 0.3 ms at the 95th percentile,
+across 956 rows plus 29 classes — `Catalog.search()` from
+`frontend/src/finder.ts`, timed under Node 22 over every prefix of ten typical
+queries — so there is no debounce and no request per keystroke.
 
 ## Ranking
 

@@ -41,8 +41,8 @@
     /** Rows from /api/cwes: [id, name, "alias|alias", level]. */
     setRows(rows) {
       const list = Array.isArray(rows) ? rows : [];
-      this.entries = this.classEntries().concat(list.map((row) => {
-        const [id, label, aliasText, level] = row.map((v) => String(v ?? ""));
+      this.entries = this.classEntries().concat(list.filter(Array.isArray).map((row) => {
+        const [id = "", label = "", aliasText = "", level = ""] = row.map((v) => String(v ?? ""));
         return {
           kind: "cwe",
           key: `cwe:${id}`,
@@ -148,7 +148,7 @@
   function publishedWindow(value, now = Date.now()) {
     if (!value || value === "any") return "";
     if (value === "2020") return ">=2020-01-01";
-    const days = WINDOW_DAYS[value];
+    const days = Object.hasOwn(WINDOW_DAYS, value) ? WINDOW_DAYS[value] : void 0;
     if (!days) return "";
     return `>=${new Date(now - days * 864e5).toISOString().slice(0, 10)}`;
   }
@@ -160,11 +160,12 @@
     unknown: 0
   };
   function severityRank(severity) {
-    return SEVERITY_RANK[String(severity)] ?? 0;
+    const value = String(severity);
+    return Object.hasOwn(SEVERITY_RANK, value) ? SEVERITY_RANK[value] ?? 0 : 0;
   }
   function safeSeverity(severity) {
     const value = String(severity ?? "");
-    return value in SEVERITY_RANK ? value : "unknown";
+    return Object.hasOwn(SEVERITY_RANK, value) ? value : "unknown";
   }
   function finiteOrNull(value) {
     if (value === null || value === void 0 || value === "") return null;
@@ -197,11 +198,19 @@
       state.sources.slice().sort()
     ]);
   }
+  var QUERY_STRINGS = ["ecosystem", "severity", "affects", "published", "sort", "direction", "type"];
+  function isQuery(value, classKeys) {
+    if (!value || typeof value !== "object") return false;
+    const q = value;
+    const categories = q["categories"];
+    const sources = q["sources"];
+    return Array.isArray(categories) && categories.every((c) => typeof c === "string") && sanitizeCategories(categories, classKeys).length > 0 && Array.isArray(sources) && sources.every((s) => typeof s === "string") && QUERY_STRINGS.every((k) => q[k] === void 0 || typeof q[k] === "string");
+  }
   function loadHistory(storage2, key, classKeys) {
     try {
       const raw = JSON.parse(storage2?.getItem(key) || "[]");
       if (!Array.isArray(raw)) return [];
-      return raw.filter((e) => Boolean(e) && typeof e.sig === "string" && Boolean(e.query) && sanitizeCategories(e.query.categories, classKeys).length > 0);
+      return raw.filter((e) => Boolean(e) && typeof e.sig === "string" && isQuery(e.query, classKeys));
     } catch {
       return [];
     }
@@ -317,7 +326,7 @@
     epss_percentile: ["highest EPSS percentile first", "lowest EPSS percentile first"]
   };
   function orderWords(sort, direction) {
-    const words = DIRECTION_WORDS[sort] ?? DIRECTION_WORDS["published"];
+    const words = (Object.hasOwn(DIRECTION_WORDS, sort) ? DIRECTION_WORDS[sort] : void 0) ?? DIRECTION_WORDS["published"];
     return direction === "asc" ? words[1] : words[0];
   }
   function capitalize(text) {
@@ -361,6 +370,11 @@
   var AI_QUOTA = /429|quota|rate.?limit|too many/i;
   function date(value) {
     return esc((value ?? "").slice(0, 10));
+  }
+  function linkOrText(url, text, origin, cls = "") {
+    const href = safeUrl(url, origin);
+    const attr = cls ? ` class="${cls}"` : "";
+    return href === "#" ? `<span${attr}>${esc(text)}</span>` : `<a${attr} href="${href}" target="_blank" rel="noopener noreferrer">${esc(text)}</a>`;
   }
   function percent(value) {
     return `${(value * 100).toFixed(2)}%`;
@@ -416,7 +430,7 @@
     <div class="verdict-head">
       <span class="verdict-state">${state}</span>
       ${v.vuln_type ? `<span>${esc(v.vuln_type)}</span>` : ""}
-      <span class="ml-auto font-semibold tabular-nums">${pct}% confidence</span>
+      <span class="ml-auto font-semibold">${pct}% confidence</span>
     </div>
     <progress class="meter" max="100" value="${pct}" aria-label="AI confidence ${pct}%"></progress>
     ${v.reason ? `<p class="verdict-reason">${esc(v.reason)}</p>` : ""}
@@ -433,7 +447,7 @@
   }
   function detailHtml(a, v, origin) {
     const sev = safeSeverity(a.severity);
-    const cve = a.cve_id ? `<a href="https://nvd.nist.gov/vuln/detail/${encodeURIComponent(a.cve_id)}" target="_blank" rel="noopener noreferrer">${esc(a.cve_id)}</a>` : '<span class="text-muted">no CVE</span>';
+    const cve = a.cve_id ? `<a class="font-mono text-meta" href="https://nvd.nist.gov/vuln/detail/${encodeURIComponent(a.cve_id)}" target="_blank" rel="noopener noreferrer">${esc(a.cve_id)}</a>` : '<span class="text-meta text-muted">no CVE</span>';
     const flags = [
       a.kev ? '<span class="flag flag-kev">Exploited in the wild (CISA KEV)</span>' : "",
       a.withdrawn_at ? `<span class="flag">Withdrawn ${date(a.withdrawn_at)}</span>` : "",
@@ -443,20 +457,20 @@
     const pkgs = (a.packages ?? []).map((p) => `<tr>
       <td><span class="text-muted">${esc(p.ecosystem)}</span> ${esc(p.name)}</td>
       <td class="font-mono text-meta">${esc(p.vulnerable_version_range || "")}</td>
-      <td class="font-mono text-meta">${esc(p.first_patched_version || "none yet")}</td></tr>`).join("");
+      <td class="text-meta">${p.first_patched_version ? `<span class="font-mono">${esc(p.first_patched_version)}</span>` : '<span class="text-muted">none yet</span>'}</td></tr>`).join("");
     const cvss = finiteOrNull(a.cvss_score);
     const epss = finiteOrNull(a.epss_percentage);
     const percentile = finiteOrNull(a.epss_percentile);
     const bySource = Object.entries(a.severity_by_source ?? {}).map(([src, s]) => `${esc(src.toUpperCase())} ${esc(s)}`).join(", ");
-    const refs = (a.references ?? []).slice(0, 25).map((r) => `<li><a href="${safeUrl(r, origin)}" target="_blank" rel="noopener noreferrer">${esc(r)}</a></li>`).join("");
+    const refs = (a.references ?? []).slice(0, 25).map((r) => `<li>${linkOrText(r, String(r ?? ""), origin)}</li>`).join("");
     const sources = (a.sources ?? [a.source]).filter(Boolean).map((s) => esc(String(s).toUpperCase())).join(", ");
     return `<article class="px-4 py-5 lg:px-8" data-id="${esc(a.advisory_id)}">
     <button class="btn btn-quiet -ml-2 mb-3 split:hidden" type="button" data-close-detail>Back to results</button>
     <div class="flex flex-wrap items-center gap-2"><span class="sev" data-sev="${sev}">${esc(sev)}</span>${flags}</div>
     <h2 class="mt-2 max-w-[48ch] font-serif text-detail tracking-tight">${esc(a.summary || a.advisory_id)}</h2>
     <div class="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-muted">
-      <a class="font-mono text-meta text-ink" href="${safeUrl(a.html_url, origin)}" target="_blank" rel="noopener noreferrer">${esc(a.ghsa_id || a.advisory_id)}</a>
-      <span class="font-mono text-meta">${cve}</span>
+      ${linkOrText(a.html_url, String(a.ghsa_id || a.advisory_id), origin, "font-mono text-meta text-ink")}
+      ${cve}
       <span>Published <time datetime="${date(a.published_at)}">${date(a.published_at)}</time></span>
       ${a.updated_at ? `<span>Updated ${date(a.updated_at)}</span>` : ""}
     </div>
@@ -575,11 +589,13 @@
     window.location.assign(`/login?next=${encodeURIComponent(here)}`);
   }
   var ApiError = class extends Error {
+    // A declared field, not a parameter property: Node's type stripping, which
+    // the unit tests run under, refuses syntax that emits code.
+    status;
     constructor(message, status) {
       super(message);
       this.status = status;
     }
-    status;
   };
   async function apiPost(url, payload, onUnauthorized) {
     const response = await fetch(url, {
@@ -928,6 +944,9 @@
     $("#workspace").dataset["view"] = view;
     $("#browse").hidden = view !== "browse";
     $("#results-view").hidden = view !== "results";
+    const back = $("#results-back");
+    back.hidden = view !== "browse" || !meta;
+    if (meta) back.textContent = `Back to the ${meta.count} result${meta.count === 1 ? "" : "s"}`;
   }
   function setBusy(busy) {
     $("#results").setAttribute("aria-busy", String(busy));
@@ -951,12 +970,13 @@
     const head = shown === meta.count ? `<b>${meta.count} advisor${meta.count === 1 ? "y" : "ies"}</b>` : `<b>${shown} of ${meta.count}</b> shown`;
     const unscored = input("only_match").checked ? unscoredCount(items, verdicts, selectedCategories()) : 0;
     const perSource = Object.entries(meta.perSource);
-    const cwes = meta.cwes.slice(0, 6).join(", ") + (meta.cwes.length > 6 ? ` and ${meta.cwes.length - 6} more` : "");
+    const cwes = meta.cwes.slice(0, 6).join(", ");
+    const cwesMore = meta.cwes.length > 6 ? ` and ${meta.cwes.length - 6} more` : "";
     const facts = [
       unscored ? fact(`${unscored} not classified, so hidden rather than cleared`, "is-warn") : "",
       meta.count >= meta.maxResults ? fact(`capped at ${meta.maxResults}; raise Max results to see more`, "is-warn") : "",
       perSource.length ? fact(esc(perSource.map(([k, v]) => `${k.toUpperCase()} ${v}`).join(", ")), "", "Rows each source returned before duplicates were merged") : "",
-      cwes ? fact(`CWE <span class="font-mono">${esc(cwes)}</span>`, "", meta.cwes.join(", ")) : "",
+      cwes ? fact(`CWE <span class="font-mono">${esc(cwes)}</span>${esc(cwesMore)}`, "", meta.cwes.join(", ")) : "",
       meta.cached ? fact(`${meta.cached} already classified`, "", "Stored verdicts; showing them cost nothing") : ""
     ].join("");
     $("#summary").innerHTML = `<p>${head}, ${esc(orderWords(select("sort").value, select("direction").value))}</p>` + (facts ? `<p class="summary-facts">${facts}</p>` : "");
@@ -1008,7 +1028,9 @@
   function renderDetail() {
     const pane = $("#detail");
     const a = items.find((x) => x.advisory_id === selectedId);
+    const hadFocus = pane !== document.activeElement && pane.contains(document.activeElement);
     pane.innerHTML = a ? detailHtml(a, verdictFor(a, verdicts), ORIGIN) : detailEmptyHtml();
+    if (hadFocus) pane.focus({ preventScroll: true });
   }
   function render() {
     const rows = visibleItems();
@@ -1035,8 +1057,13 @@
   var SPLIT = window.matchMedia("(width >= 72rem)");
   function setDetailOpen(open) {
     const pane = $("#detail");
-    if (open && !SPLIT.matches) pane.dataset["open"] = "true";
+    const sheet = open && !SPLIT.matches;
+    if (sheet) pane.dataset["open"] = "true";
     else delete pane.dataset["open"];
+    for (const selector of ["#topbar", "#querybar", "#results-view > section"]) {
+      const el = $maybe(selector);
+      if (el) el.inert = sheet;
+    }
   }
   function selectRow(id, opts = {}) {
     if (id !== selectedId) {
@@ -1196,6 +1223,7 @@
   async function retryFailed() {
     const failed = failedIds(items, verdicts);
     if (!failed.length) return;
+    if (!await confirmSpend(failed.length)) return;
     const button = $("#retry-btn");
     setButtonBusy(button, "Retrying…");
     setBusy(true);
@@ -1302,6 +1330,14 @@
     $("#retry-btn").addEventListener("click", () => {
       void retryFailed();
     });
+    $("#browse-btn").addEventListener("click", () => {
+      setView("browse");
+      $("#results-back").focus();
+    });
+    $("#results-back").addEventListener("click", () => {
+      setView("results");
+      rowElement(selectedId)?.focus();
+    });
     $maybe("#ai-test")?.addEventListener("click", () => {
       void testAI();
     });
@@ -1354,6 +1390,9 @@
       }
       const retry = target.closest("[data-retry]");
       if (!retry?.dataset["retry"]) return;
+      const pane = e.currentTarget;
+      if (!await confirmSpend(1)) return;
+      if (document.activeElement === retry) pane.focus({ preventScroll: true });
       retry.disabled = true;
       retry.textContent = "Retrying…";
       try {
@@ -1533,8 +1572,8 @@
       toggle.setAttribute("aria-label", label);
       toggle.title = label;
       const color = getComputedStyle(document.documentElement).getPropertyValue("--vs-ground").trim();
-      const meta2 = document.querySelector('meta[name="theme-color"]');
-      if (meta2 instanceof HTMLMetaElement && color) meta2.content = color;
+      const themeColor = document.querySelector('meta[name="theme-color"]');
+      if (themeColor instanceof HTMLMetaElement && color) themeColor.content = color;
     };
     toggle.addEventListener("click", () => {
       const stored = storage()?.getItem("theme") ?? null;

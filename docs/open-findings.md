@@ -52,6 +52,30 @@ which no longer exists:
   apply it once, and the recorded checksum refuses a shipped migration whose
   text was later edited.
 
+The interface defects the end-to-end QA pass found were **closed by the
+frontend rebuild** (TypeScript and Tailwind, a result list beside the advisory
+detail), as this page said they would be. Each was checked against the new
+source in `frontend/` and the templates — by reading it, not by re-running the
+QA pass in a browser:
+
+- *An AI pass with no estimate.* "Run intelligent scan" started up to 100–500
+  paid calls on one click. Its successor, **Search and classify with AI**, asks
+  first with the number of calls, as **Classify with AI** and **Confirmed
+  only** do.
+- *A forced OSV re-download that stayed on.* The option turns itself off after
+  the search it was for, and the More filters button names it while it is on.
+- *A failed AI pass recorded in history as "0 confirmed".* The confirmed count
+  is recorded only when the pass finished with no row failing.
+- *The smaller ones.* The "cached" counter that only updated on reload is gone
+  (the results summary says how many rows arrived already classified); the
+  finder's clear button hides itself after a pick; the More filters sheet that
+  replaced the phone filter drawer is painted opaque; the shortcut hint reads
+  `Ctrl ↵` except on a Mac, iPhone or iPad; the signed-in email is shown beside
+  Sign out from 1024 px wide (narrower, only the button's accessible name
+  carries it); removing a chip from the keyboard moves focus to the next chip
+  or the finder; and a query on screen when the session ends is restored after
+  signing in again.
+
 What remains is below.
 
 ## How the review was produced
@@ -116,31 +140,11 @@ ingest batches, and abandon the transaction when it is set.
   statement, so a burst can overshoot by as many attempts as the server
   handles at once (eight threads per worker in the shipped image).
 
-### Found by the end-to-end QA pass, left for the frontend redesign
+### Found by the end-to-end QA pass
 
-The browser QA of the PostgreSQL branch found these in the existing
-interface. They predate the branch, and the frontend is being rebuilt next
-(see [design](design.md)), so they are recorded here to be closed by that
-work rather than patched into code about to be replaced:
-
-- "Run intelligent scan" starts an AI pass of up to 100–500 paid calls with
-  no estimate and no confirmation; the "Confirmed only" box asks first for
-  the same kind of spend.
-- "Force-refresh OSV cache" stays ticked after a search, so every later
-  search re-downloads the export; the collapsed Sources heading does not
-  show that it is on.
-- A failed AI pass is recorded in history as "0 confirmed", which reads as
-  "nothing vulnerable".
-- The "cached" counter only updates on reload; the CWE finder's clear button
-  wraps and stays visible after a pick; the phone filter drawer is 97 %
-  opaque; "⌘ ↵" is shown on Linux and Windows; the signed-in account appears
-  only in the Sign out tooltip; removing a chip with the keyboard drops focus
-  to the page.
-- Re-signing in after a session ends restores the page but not the query
-  that was on screen.
-
-Two search-semantics findings from the same pass are open on their own
-merits, not as UI work:
+The browser QA of the PostgreSQL branch also found two search-semantics
+defects. The interface rebuild closed the rest of that pass's findings (see
+the top of this page); these are open on their own merits, not as UI work:
 
 - OSV-native keyword matching is substring matching, so the SQL-injection
   keyword "sqli" matches "sqlite": on npm, all 100 native SQLi results were
@@ -171,8 +175,12 @@ PostgreSQL `cache.py` has only the batched `get_advisories()`, which reads
 every id in one statement, so there is no single-row path left to wire new
 code onto.
 
-**The class filter narrows the rail and not the map.** Typing "idor" leaves
-the rail showing "1 of 29" beside a map still showing twenty-nine. The map
-is the overview and collapsing it to a single tile while typing would
-destroy that, so the behaviour stands rather than being changed on a
-preference.
+**The class filter narrows its own list and not the register.** The rail is
+gone; the filter now sits over the bug-class list in **More filters**, and
+typing "idor" there leaves that list at "1 of 29 shown" while the register,
+when it is on screen behind the sheet, still shows all twenty-nine. The
+register is the overview,
+and collapsing it to a single entry while typing would destroy that, so the
+behaviour stands rather than being changed on a preference. The sheet is
+modal, with the register dimmed and out of reach behind it, so the two no
+longer sit side by side as panels that seem to disagree.

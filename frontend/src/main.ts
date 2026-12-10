@@ -391,6 +391,11 @@ function setView(view: 'browse' | 'results'): void {
   $('#workspace').dataset['view'] = view;
   $('#browse').hidden = view !== 'browse';
   $('#results-view').hidden = view !== 'results';
+  // The register is a way to change the question, not a dead end: the
+  // results it was opened from stay one click away.
+  const back = $('#results-back');
+  back.hidden = view !== 'browse' || !meta;
+  if (meta) back.textContent = `Back to the ${meta.count} result${meta.count === 1 ? '' : 's'}`;
 }
 
 function setBusy(busy: boolean): void {
@@ -421,12 +426,14 @@ function renderSummary(shown: number): void {
     : `<b>${shown} of ${meta.count}</b> shown`;
   const unscored = input('only_match').checked ? unscoredCount(items, verdicts, selectedCategories()) : 0;
   const perSource = Object.entries(meta.perSource);
-  const cwes = meta.cwes.slice(0, 6).join(', ') + (meta.cwes.length > 6 ? ` and ${meta.cwes.length - 6} more` : '');
+  // Mono is for the ids themselves; "and 12 more" is words.
+  const cwes = meta.cwes.slice(0, 6).join(', ');
+  const cwesMore = meta.cwes.length > 6 ? ` and ${meta.cwes.length - 6} more` : '';
   const facts = [
     unscored ? fact(`${unscored} not classified, so hidden rather than cleared`, 'is-warn') : '',
     meta.count >= meta.maxResults ? fact(`capped at ${meta.maxResults}; raise Max results to see more`, 'is-warn') : '',
     perSource.length ? fact(esc(perSource.map(([k, v]) => `${k.toUpperCase()} ${v}`).join(', ')), '', 'Rows each source returned before duplicates were merged') : '',
-    cwes ? fact(`CWE <span class="font-mono">${esc(cwes)}</span>`, '', meta.cwes.join(', ')) : '',
+    cwes ? fact(`CWE <span class="font-mono">${esc(cwes)}</span>${esc(cwesMore)}`, '', meta.cwes.join(', ')) : '',
     meta.cached ? fact(`${meta.cached} already classified`, '', 'Stored verdicts; showing them cost nothing') : '',
   ].join('');
   $('#summary').innerHTML = `<p>${head}, ${esc(orderWords(select('sort').value, select('direction').value))}</p>`
@@ -487,7 +494,11 @@ function updateActionButtons(): void {
 function renderDetail(): void {
   const pane = $('#detail');
   const a = items.find((x) => x.advisory_id === selectedId);
+  // The rewrite destroys whatever inside the pane had focus (a reference
+  // link, a Retry button); without this the keyboard drops to <body>.
+  const hadFocus = pane !== document.activeElement && pane.contains(document.activeElement);
   pane.innerHTML = a ? detailHtml(a, verdictFor(a, verdicts), ORIGIN) : detailEmptyHtml();
+  if (hadFocus) pane.focus({ preventScroll: true });
 }
 
 function render(): void {
@@ -520,8 +531,15 @@ const SPLIT = window.matchMedia('(width >= 72rem)');
 
 function setDetailOpen(open: boolean): void {
   const pane = $('#detail');
-  if (open && !SPLIT.matches) pane.dataset['open'] = 'true';
+  const sheet = open && !SPLIT.matches;
+  if (sheet) pane.dataset['open'] = 'true';
   else delete pane.dataset['open'];
+  // A full-screen sheet: what it covers must not take focus, or Tab walks
+  // through rows and buttons nobody can see.
+  for (const selector of ['#topbar', '#querybar', '#results-view > section']) {
+    const el = $maybe(selector);
+    if (el) el.inert = sheet;
+  }
 }
 
 function selectRow(id: string, opts: { focus?: boolean; open?: boolean } = {}): void {
@@ -704,6 +722,9 @@ async function classifyAll(askFirst = true): Promise<boolean> {
 async function retryFailed(): Promise<void> {
   const failed = failedIds(items, verdicts);
   if (!failed.length) return;
+  // A retry is a spend like any other, and after the classes change it
+  // scores the failed rows against a question nobody confirmed.
+  if (!(await confirmSpend(failed.length))) return;
   const button = $<HTMLButtonElement>('#retry-btn');
   setButtonBusy(button, 'Retrying…');
   setBusy(true);
@@ -812,6 +833,14 @@ function wire(): void {
   $('#auto-btn').addEventListener('click', () => { void searchAndClassify(); });
   $('#ai-btn').addEventListener('click', () => { void classifyAll(); });
   $('#retry-btn').addEventListener('click', () => { void retryFailed(); });
+  $('#browse-btn').addEventListener('click', () => {
+    setView('browse');
+    $('#results-back').focus();
+  });
+  $('#results-back').addEventListener('click', () => {
+    setView('results');
+    rowElement(selectedId)?.focus();
+  });
   $maybe('#ai-test')?.addEventListener('click', () => { void testAI(); });
 
   input('only_match').addEventListener('change', async (e) => {
@@ -857,6 +886,11 @@ function wire(): void {
     }
     const retry = target.closest<HTMLButtonElement>('[data-retry]');
     if (!retry?.dataset['retry']) return;
+    const pane = e.currentTarget as HTMLElement;
+    if (!(await confirmSpend(1))) return;
+    // Disabling the focused button drops focus to <body> before the pane is
+    // rebuilt, so hold it on the pane while the request runs.
+    if (document.activeElement === retry) pane.focus({ preventScroll: true });
     retry.disabled = true;
     retry.textContent = 'Retrying…';
     try {
@@ -1029,8 +1063,8 @@ function initTheme(): void {
     toggle.setAttribute('aria-label', label);
     toggle.title = label;
     const color = getComputedStyle(document.documentElement).getPropertyValue('--vs-ground').trim();
-    const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta instanceof HTMLMetaElement && color) meta.content = color;
+    const themeColor = document.querySelector('meta[name="theme-color"]');
+    if (themeColor instanceof HTMLMetaElement && color) themeColor.content = color;
   };
   // Three states: following the system is the default and stays reachable.
   toggle.addEventListener('click', () => {

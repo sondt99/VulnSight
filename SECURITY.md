@@ -200,9 +200,12 @@ Relevant knobs ([Configuration](docs/configuration.md) has them all):
   and logged without a traceback, so an anonymous request cannot fake an
   outage or page the operator; anything else is a `500` logged with its
   traceback.
-- CSP (`script-src 'self'` + per-response nonce, `form-action 'self'`),
+- CSP (`default-src 'self'`, `script-src 'self'` + per-response nonce,
+  `style-src 'self'` with no inline styles, `form-action 'self'`),
   `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, a restrictive
-  `Permissions-Policy`.
+  `Permissions-Policy`. The page's script, stylesheet and fonts are all served
+  from `static/` — the fonts are self-hosted for exactly this reason — so it
+  loads nothing from another origin.
 - CSV export prefixes formula-like cells with `'`.
 - The test suite ignores `DATABASE_URL` and runs against a throwaway database,
   so a test run cannot truncate the database `.env` points at.

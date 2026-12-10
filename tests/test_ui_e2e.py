@@ -6,18 +6,26 @@ exception and **skips itself** unless Playwright and a browser are both present:
     pip install -r requirements-dev.txt
     playwright install chromium      # or rely on a system Chrome
 
-It exists because `static/app.js` carries the parts of this tool that decide
-what the user believes — which advisories are hidden, which verdict belongs to
-which advisory, and when real AI budget gets spent — and none of that is
-reachable from a Python unit test. Every assertion here corresponds to a defect
-that actually shipped.
+It exists because the page (frontend/src, built into static/app.js) carries
+the parts of this tool that decide what the user believes -- which advisories
+are hidden, which verdict belongs to which advisory, and when real AI budget
+gets spent -- and none of that is reachable from a Python unit test or from
+the Node tests of the pure modules. Every assertion here corresponds to a
+defect that actually shipped, or to a promise the page makes on screen.
 
 Assert on **rendered** state, not on DOM properties. A `.cat { display: grid }`
 rule once beat the UA sheet's `[hidden] { display: none }`, so the class filter
 set `hidden` on every row and changed nothing on screen while a property-based
 test stayed green.
+
+No test can spend AI budget. The browser's /api/ai/classify is answered by a
+route in the page, and on the server the provider call itself
+(`ai_classifier._post`) is replaced by a recorder that refuses -- every test
+ends by asserting it was never reached.
 """
 
+import csv
+import io
 import json
 import os
 import re
@@ -25,6 +33,8 @@ import socket
 import sys
 import threading
 import unittest
+from collections.abc import Callable
+from typing import Any
 from unittest import mock
 import wsgiref.simple_server
 from wsgiref.simple_server import WSGIRequestHandler
@@ -46,6 +56,18 @@ E2E_EMAIL = "e2e@example.test"
 E2E_PASSWORD = "e2e-password-not-a-secret"
 # Where an unauthenticated page lands: the sign-in form, carrying `next`.
 SIGN_IN_URL = re.compile(r"/login\?next=")
+# The widths the layout promises to hold at: the narrowest phone, a common
+# phone, a portrait tablet, a small laptop, a desktop.
+WIDTHS = (320, 390, 768, 1024, 1440)
+
+# Reported as a console error, so a violation fails the test that caused it
+# through the same check as any other error. Installed before any page
+# script runs, through CDP, so the page's own CSP does not block it.
+CSP_PROBE = """
+document.addEventListener('securitypolicyviolation', (e) => {
+  console.error(`CSP violation: ${e.violatedDirective} blocked ${e.blockedURI || 'inline'}`);
+});
+"""
 
 
 class _QuietHandler(WSGIRequestHandler):
@@ -61,22 +83,30 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
-def _launch(playwright):
+def _launch(playwright, **kwargs):
     """Prefer the Playwright browser, fall back to a system Chrome."""
     try:
-        return playwright.chromium.launch()
+        return playwright.chromium.launch(**kwargs)
     except Exception:
-        return playwright.chromium.launch(channel="chrome")
+        return playwright.chromium.launch(channel="chrome", **kwargs)
 
 
 def _advisory(index, **overrides):
     record = {
         "advisory_id": f"GHSA-{index}", "ghsa_id": f"GHSA-{index}",
         "cve_id": f"CVE-2026-{index}", "summary": f"advisory {index}",
-        "severity": "high", "cvss_score": 7.5, "sources": ["ghsa"],
-        "ecosystems": ["maven"], "packages": [], "cwes": ["639"],
-        "cwe_labels": [{"id": "639", "label": "Authorization Bypass"}],
-        "published_at": "2026-01-01T00:00:00Z", "html_url": "https://example.test/a",
+        "description": f"The full description of advisory {index}.",
+        "severity": ("critical", "high", "medium", "low")[index % 4],
+        "cvss_score": 7.5, "sources": ["ghsa"],
+        "ecosystems": ["maven"], "cwes": ["639"],
+        "packages": [{"ecosystem": "maven", "name": f"org.example:lib{index}",
+                      "vulnerable_version_range": "< 1.2.0",
+                      "first_patched_version": "1.2.0"}],
+        "cwe_labels": [{"id": "639",
+                        "label": "Authorization Bypass Through User-Controlled Key"}],
+        "published_at": f"2026-01-{(index % 28) + 1:02d}T00:00:00Z",
+        "html_url": "https://example.test/a",
+        "references": ["https://example.test/ref", "javascript:alert(document.domain)"],
     }
     record.update(overrides)
     return record
@@ -93,24 +123,39 @@ def _search_body(records, max_results=100):
     })
 
 
-def _verdicts_body(request, is_match=True):
+def _verdict(categories, is_match=True):
+    return {"is_match": is_match, "confidence": 0.9, "vuln_type": "t",
+            "reason": "r", "scored_categories": categories,
+            "cached": False, "has_errors": False}
+
+
+# A verdict for every advisory, or a rule deciding per advisory id.
+Matcher = bool | Callable[[str], bool]
+
+
+def _verdicts_body(request, is_match: Matcher = True):
+    """`is_match` is a bool, or a callable from advisory id to bool."""
     payload = json.loads(request.post_data or "{}")
     categories = payload.get("categories", [])
+    decide = is_match if callable(is_match) else (lambda _id: is_match)
     return json.dumps({
         "categories": categories, "by_category": {}, "missing": [],
-        "verdicts": {
-            advisory_id: {"is_match": is_match, "confidence": 0.9,
-                          "vuln_type": "t", "reason": "r",
-                          "scored_categories": categories,
-                          "cached": False, "has_errors": False}
-            for advisory_id in payload.get("advisory_ids", [])
-        },
+        "verdicts": {advisory_id: _verdict(categories, decide(advisory_id))
+                     for advisory_id in payload.get("advisory_ids", [])},
     })
+
+
+def _even_ids_match(advisory_id):
+    return int(advisory_id.rsplit("-", 1)[1]) % 2 == 0
 
 
 @unittest.skipIf(sync_playwright is None, "playwright is not installed")
 class UITestCase(unittest.TestCase):
     """Serves the real app once for the whole class; a fresh page per test."""
+
+    # The AI provider as the page sees it. Off by default: what a fresh
+    # deploy shows, and the longer status text the top bar has to hold.
+    ai_configured = False
 
     @classmethod
     def setUpClass(cls):
@@ -124,6 +169,13 @@ class UITestCase(unittest.TestCase):
         # because the .env that sets it names production.
         pgtest.use_test_database()
         cls.addClassCleanup(pgtest.release_test_database)
+        config = (ai_classifier.AIConfig("anthropic", "http://127.0.0.1:9",
+                                         ["e2e-not-a-key"], "e2e-model")
+                  if cls.ai_configured
+                  else ai_classifier.AIConfig("anthropic", "", [], ""))
+        provider = mock.patch.object(
+            ai_classifier, "_post",
+            side_effect=ai_classifier.AIError("e2e: provider calls are blocked"))
         for patcher in (
             # Pinned rather than inherited from a developer's .env: a Secure
             # cookie or a token requirement would change what every test sees.
@@ -138,14 +190,16 @@ class UITestCase(unittest.TestCase):
             mock.patch.object(ghsa, "gh_auth_ok", return_value=True),
             # Production scrypt is 128 MiB a hash; it buys nothing here.
             mock.patch("modules.crypto.SCRYPT_N", 2 ** 12),
-            # The AI pill reads "Ready" or "Not configured" depending on the
-            # developer's .env, and the topbar tests measure that text. Pin
-            # the longer one -- the worst case, and what a fresh deploy shows.
-            mock.patch.object(ai_classifier, "load_config",
-                              return_value=ai_classifier.AIConfig("anthropic", "", [], "")),
+            # The AI status reads "ready" or "not configured" depending on the
+            # developer's .env, and the top-bar tests measure that text.
+            mock.patch.object(ai_classifier, "load_config", return_value=config),
         ):
             patcher.start()
             cls.addClassCleanup(patcher.stop)
+        # The provider itself: anything that got past the page's routes would
+        # be refused here and counted, and tearDown fails on any count.
+        cls.provider = provider.start()
+        cls.addClassCleanup(provider.stop)
         accounts.create_user(E2E_EMAIL, E2E_PASSWORD)
 
         cls.port = _free_port()
@@ -168,14 +222,14 @@ class UITestCase(unittest.TestCase):
         cls.signed_in = cls._sign_in_once()
 
     @classmethod
-    def sign_in(cls, page, password=E2E_PASSWORD):
+    def sign_in(cls, page, email=E2E_EMAIL, password=E2E_PASSWORD):
         """Fill and submit the real sign-in form the page was sent to."""
         # A regex, not the glob "**/login?next=*": a glob `*` stops at "/",
         # and `next` is a path.
         page.wait_for_url(SIGN_IN_URL)
-        page.fill("#login-email", E2E_EMAIL)
+        page.fill("#login-email", email)
         page.fill("#login-password", password)
-        page.click(".login-card button[type=submit]")
+        page.click("form button[type=submit]")
 
     @classmethod
     def _sign_in_once(cls):
@@ -200,34 +254,50 @@ class UITestCase(unittest.TestCase):
         cls.server.server_close()
         cls.thread.join(timeout=5)
 
-    def new_page(self, **kwargs):
-        """A page in a fresh context that is already signed in."""
+    def watch(self, page):
+        """Collect this page's errors and CSP violations into the test's."""
+        page.add_init_script(CSP_PROBE)
+        page.on("pageerror", lambda e: self.errors.append(str(e)))
+        page.on("console",
+                lambda m: self.errors.append(m.text) if m.type == "error" else None)
+        return page
+
+    def new_page(self, signed_in=True, browser=None, **kwargs):
+        """A page in a fresh context: signed in unless told otherwise."""
         kwargs.setdefault("viewport", {"width": 1400, "height": 1000})
-        return self.browser.new_page(storage_state=self.signed_in, **kwargs)
+        if signed_in:
+            kwargs["storage_state"] = self.signed_in
+        page = (browser or self.browser).new_page(**kwargs)
+        self.pages.append(page)
+        return self.watch(page)
 
     def setUp(self):
-        self.errors = []
+        self.errors: list[str] = []
         # Substrings a test declares it expects to see logged, e.g. when it
         # deliberately makes an endpoint return 500.
         self.tolerated_errors: list[str] = []
+        self.pages = []
+        self.provider.reset_mock()
         self.page = self.new_page()
-        self.page.on("pageerror", lambda e: self.errors.append(str(e)))
-        self.page.on(
-            "console",
-            lambda m: self.errors.append(m.text) if m.type == "error" else None,
-        )
 
     def tearDown(self):
-        self.page.close()
+        for page in self.pages:
+            page.close()
         unexpected = [
             message for message in self.errors
             if not any(allowed in message for allowed in self.tolerated_errors)
         ]
-        self.assertEqual(unexpected, [], "unexpected JS errors")
+        self.assertEqual(unexpected, [], "unexpected JS errors or CSP violations")
+        self.assertEqual(self.provider.call_count, 0,
+                         "a test reached the AI provider: that is real spend")
 
     # -- helpers ----------------------------------------------------------
-    def open(self, records=None, max_results=100, classify=True, is_match=True):
+    def route(self, page=None, records=None, max_results=100, classify=True,
+              is_match: Matcher = True):
+        """Answer search and classify at the network boundary of *page*."""
+        page = page or self.page
         records = records if records is not None else [_advisory(i) for i in range(4)]
+        self.records = records
         self.searches = []
         self.classifies = []
 
@@ -235,166 +305,314 @@ class UITestCase(unittest.TestCase):
             self.searches.append(json.loads(route.request.post_data or "{}"))
             route.fulfill(status=200, content_type="application/json",
                           body=_search_body(records, max_results))
-        self.page.route("**/api/search", on_search)
+        page.route("**/api/search", on_search)
 
         if classify:
             def on_classify(route):
                 self.classifies.append(json.loads(route.request.post_data or "{}"))
                 route.fulfill(status=200, content_type="application/json",
                               body=_verdicts_body(route.request, is_match))
-            self.page.route("**/api/ai/classify", on_classify)
+            page.route("**/api/ai/classify", on_classify)
 
+    def open(self, records=None, max_results=100, classify=True,
+             is_match: Matcher = True):
+        self.route(records=records, max_results=max_results,
+                   classify=classify, is_match=is_match)
         self.page.goto(self.base, wait_until="networkidle")
 
-    def visible_classes(self):
+    def search_and_wait(self, page=None):
+        page = page or self.page
+        page.click("#search-btn")
+        page.wait_for_selector("#results .row")
+
+    def search_again(self, page=None):
+        """Press Search and wait for that search to finish. The button is
+        disabled for the whole request, so "enabled again" is "done"."""
+        page = page or self.page
+        page.click("#search-btn")
+        page.wait_for_function("() => !document.querySelector('#search-btn').disabled")
+
+    def tick_class(self, key, on=True, page=None):
+        """Through the sheet: the register is off screen once results show."""
+        page = page or self.page
+        self.open_filters(page)
+        box = f'input[name=category][value="{key}"]'
+        if on:
+            page.check(box)
+        else:
+            page.uncheck(box)
+        self.close_filters(page)
+
+    def text(self, selector, page=None):
+        return ((page or self.page).text_content(selector) or "").strip()
+
+    def shown(self, selector, page=None):
+        """Painted: in the layout and not hidden by CSS or an ancestor."""
+        return (page or self.page).eval_on_selector(
+            selector, "el => el.checkVisibility({checkVisibilityCSS: true})")
+
+    def spend_dialog(self):
+        """Wait for the spend dialog and return what it says."""
+        self.page.wait_for_selector("#spend-dialog[open]", timeout=4000)
+        return {"body": self.text("#spend-body"), "confirm": self.text("#spend-confirm")}
+
+    def answer_spend(self, confirm):
+        self.mark_toasts()
+        self.page.click("#spend-confirm" if confirm else "#spend-dialog button[value=cancel]")
+        self.page.wait_for_selector("#spend-dialog", state="hidden")
+
+    def classify_all(self):
+        """Run the toolbar's AI pass through its dialog, to completion."""
+        self.page.click("#ai-btn")
+        self.spend_dialog()
+        self.answer_spend(True)
+        self.wait_for_toast("Classified")
+
+    def mark_toasts(self, page=None):
+        """Mark the toasts on screen, so wait_for_toast() ignores them. A
+        five-second-old "Classified" toast once satisfied the wait for the
+        next pass, and the assertions ran while that pass was in flight."""
+        (page or self.page).evaluate(
+            "() => document.querySelectorAll('.toast').forEach(t => { t.dataset.seen = '1'; })")
+
+    def wait_for_toast(self, words, page=None):
+        """A toast with these words that arrived since the last mark."""
+        (page or self.page).wait_for_selector(
+            f".toast-region .toast:not([data-seen]):has-text({json.dumps(words)})", timeout=6000)
+
+    def toasts(self):
         return self.page.eval_on_selector_all(
-            "#taxonomy-list .taxonomy-item",
-            "els => els.filter(e => getComputedStyle(e).display !== 'none')"
-            "         .map(e => e.dataset.key)")
+            ".toast-region .toast", "els => els.map(e => e.textContent.trim())")
 
-    def search_and_wait(self):
-        self.page.click("#search-btn")
-        self.page.wait_for_selector(".card")
+    def selection(self, page=None):
+        """Every place the selected bug classes are drawn, read back."""
+        return (page or self.page).evaluate("""() => ({
+          pressed: [...document.querySelectorAll('#class-map .register-entry[aria-pressed="true"]')]
+            .map(b => b.dataset.class).sort(),
+          boxes: [...document.querySelectorAll('input[name=category]:checked')]
+            .map(c => c.value).sort(),
+          chips: [...document.querySelectorAll('#selected-chips .chip-x')]
+            .map(x => x.dataset.dropClass || ('cwe:' + x.dataset.dropCwe)).sort(),
+        })""")
 
-    def set_option(self, selector, value):
-        """Choose a value from a <select>, opening its section if it folds.
+    def click_class(self, key, page=None):
+        (page or self.page).click(f'#class-map .register-entry[data-class="{key}"]')
 
-        Sources and Options ship collapsed, so Playwright refuses to act on
-        a control inside one: `element is not visible`, retried for 30s.
-        Driving `.open` rather than clicking the summary keeps the test
-        about the thing it is testing, and still goes through the state a
-        real user has to reach before they can touch the control."""
-        self.page.eval_on_selector(
-            selector,
-            "el => { const fold = el.closest('details');"
-            "        if (fold) fold.open = true; }")
-        self.page.wait_for_selector(selector, state="visible")
-        self.page.select_option(selector, value)
+    def open_filters(self, page=None):
+        page = page or self.page
+        page.click("#filters-toggle")
+        page.wait_for_selector("#filters", state="visible")
 
-    def open_classes(self):
-        """Unfold the rail's bug-class list.
+    def close_filters(self, page=None):
+        page = page or self.page
+        page.click("#filters-done")
+        page.wait_for_selector("#filters", state="hidden")
 
-        It ships shut: the workspace map is the taxonomy, and a second copy
-        of it in a 320px column is what this fold took off the page. A test
-        that needs the checkboxes gets at them the way an operator does."""
-        self.page.eval_on_selector(".class-fold", "el => { el.open = true; }")
-        self.page.wait_for_selector("#class-search", state="visible")
+    def selected_row(self):
+        return self.page.eval_on_selector_all(
+            '#results .row[aria-selected="true"]', "els => els.map(e => e.dataset.id)")
+
+    def detail_id(self):
+        return self.page.eval_on_selector("#detail", "el => el.querySelector('article')?.dataset.id")
+
+    def history_rows(self):
+        return self.page.locator("#history-list .history-run").count()
 
 
-class TestCweFinder(UITestCase):
+class TestTheFinder(UITestCase):
+    """The command field in the top bar: one combobox over the 29 bug
+    classes and every CWE in MITRE's catalog, by number, name or alias."""
+
+    def type_query(self, query):
+        self.page.click("#cwe-search")
+        self.page.fill("#cwe-search", query)
+        self.page.wait_for_selector("#cwe-options .combo-option, #cwe-options .combo-empty")
+
+    def options(self):
+        return self.page.eval_on_selector_all(
+            "#cwe-options .combo-option",
+            "els => els.map(e => ({key: e.dataset.key,"
+            " code: e.querySelector('.combo-code').textContent.trim(),"
+            " label: e.querySelector('.combo-label').textContent.trim(),"
+            " note: e.querySelector('.combo-note').textContent.trim(),"
+            " selected: e.getAttribute('aria-selected') === 'true',"
+            " disabled: e.getAttribute('aria-disabled') === 'true'}))")
+
+    def list_is_open(self):
+        return self.shown("#cwe-options")
+
     def test_community_alias_finds_the_cwe_with_its_full_name(self):
         self.open()
-        self.page.fill("#cwe-search", "idor")
-        self.page.wait_for_selector("#cwe-options .combo-option")
-        rows = self.page.eval_on_selector_all(
-            "#cwe-options .combo-option",
-            "els => els.map(e => ({code: e.querySelector('.combo-code').textContent.trim(),"
-            " label: e.querySelector('.combo-label').textContent.trim()}))")
-        match = next((r for r in rows if r["code"] == "CWE-639"), None)
-        self.assertIsNotNone(match, f"CWE-639 not offered for 'idor': {rows[:5]}")
+        self.type_query("idor")
+        match = next((r for r in self.options() if r["code"] == "CWE-639"), None)
+        self.assertIsNotNone(match, f"CWE-639 not offered for 'idor': {self.options()[:5]}")
         assert match is not None
-        self.assertEqual(match["label"],
-                         "Authorization Bypass Through User-Controlled Key")
+        self.assertEqual(match["label"], "Authorization Bypass Through User-Controlled Key")
 
     def test_exact_id_outranks_everything_else(self):
         self.open()
         for query, expected in (("639", "CWE-639"), ("CWE-1321", "CWE-1321")):
-            self.page.fill("#cwe-search", query)
-            self.page.wait_for_selector("#cwe-options .combo-option")
-            first = self.page.text_content("#cwe-options .combo-option .combo-code")
-            self.assertEqual((first or "").strip(), expected, query)
+            self.type_query(query)
+            self.assertEqual(self.options()[0]["code"], expected, query)
 
-    def test_enter_adds_a_chip_and_does_not_start_a_search(self):
+    def test_a_match_is_highlighted_before_any_key_is_pressed(self):
+        """Enter adds match 0, so match 0 is what must be marked -- by eye
+        and for a screen reader, through aria-activedescendant."""
         self.open()
-        self.page.fill("#cwe-search", "CWE-1321")
-        self.page.wait_for_selector("#cwe-options .combo-option")
+        self.type_query("idor")
+        rows = self.options()
+        self.assertGreater(len(rows), 1)
+        self.assertEqual([r["selected"] for r in rows].count(True), 1)
+        self.assertTrue(rows[0]["selected"])
+        self.assertEqual(self.page.get_attribute("#cwe-search", "aria-activedescendant"),
+                         "cwe-option-0")
+        self.assertEqual(self.page.get_attribute("#cwe-search", "aria-expanded"), "true")
+
+    def test_arrow_keys_move_the_highlight_and_enter_adds_that_entry(self):
+        self.open()
+        self.type_query("CWE-79")
+        rows = self.options()
+        self.assertGreater(len(rows), 2)
+        self.page.keyboard.press("ArrowDown")
+        self.page.keyboard.press("ArrowDown")
+        self.page.keyboard.press("ArrowUp")
+        moved = self.options()
+        self.assertTrue(moved[1]["selected"], "ArrowDown twice, ArrowUp once is row 1")
+        self.assertEqual(self.page.get_attribute("#cwe-search", "aria-activedescendant"),
+                         "cwe-option-1")
+        self.page.keyboard.press("Enter")
+        self.assertIn(moved[1]["key"], self.selection()["chips"])
+
+    def test_enter_adds_a_cwe_chip_and_does_not_start_a_search(self):
+        self.open()
+        self.type_query("CWE-1321")
         self.page.press("#cwe-search", "Enter")
-        self.page.wait_for_selector(".chip-cwe")
+        self.assertIn("cwe:1321", self.selection()["chips"])
         self.assertEqual(
-            self.page.eval_on_selector_all(".chip-cwe .chip-code",
+            self.page.eval_on_selector_all("#selected-chips .chip-code",
                                            "els => els.map(e => e.textContent.trim())"),
             ["CWE-1321"])
         self.assertEqual(self.searches, [], "picking a CWE must not run a search")
+        self.assertEqual(self.page.input_value("#cwe-search"), "", "the field clears")
+        self.assertFalse(self.list_is_open())
 
-    def test_dropdown_closes_when_focus_leaves(self):
+    def test_enter_adds_a_bug_class_and_ticks_it_everywhere(self):
         self.open()
-        self.page.fill("#cwe-search", "auth")
-        self.page.wait_for_selector("#cwe-options .combo-option")
+        self.type_query("ssrf")
+        self.assertEqual(self.options()[0]["key"], "ssrf")
+        self.page.press("#cwe-search", "Enter")
+        state = self.selection()
+        self.assertIn("ssrf", state["chips"])
+        self.assertIn("ssrf", state["boxes"])
+        self.assertIn("ssrf", state["pressed"])
+
+    def test_control_enter_in_the_finder_adds_rather_than_searching(self):
+        """Ctrl+Enter is the page-wide Search shortcut; inside an open finder
+        it must mean "add this", or picking spends a search."""
+        self.open()
+        self.type_query("CWE-1321")
+        self.page.keyboard.press("Control+Enter")
+        self.assertIn("cwe:1321", self.selection()["chips"])
+        self.page.wait_for_timeout(300)
+        self.assertEqual(self.searches, [])
+        self.assertEqual(self.page.eval_on_selector("#workspace", "el => el.dataset.view"),
+                         "browse")
+
+    def test_escape_closes_the_list_and_keeps_the_text(self):
+        self.open()
+        self.type_query("auth")
+        self.assertTrue(self.list_is_open())
+        self.page.keyboard.press("Escape")
+        self.assertFalse(self.list_is_open())
+        self.assertEqual(self.page.get_attribute("#cwe-search", "aria-expanded"), "false")
+        self.assertEqual(self.page.input_value("#cwe-search"), "auth")
+        self.assertEqual(self.page.evaluate("() => document.activeElement.id"), "cwe-search")
+
+    def test_the_list_closes_when_focus_leaves_by_tab(self):
+        self.open()
+        self.type_query("auth")
         self.page.press("#cwe-search", "Tab")
         self.page.wait_for_timeout(150)
-        self.assertTrue(self.page.evaluate(
-            "() => getComputedStyle(document.querySelector('#cwe-options'))"
-            "        .display === 'none'"))
+        self.assertFalse(self.list_is_open())
 
-
-class TestTheComboboxSaysWhatEnterWillDo(UITestCase):
-    """`Enter` has always added match 0, but nothing carried
-    aria-selected and no row was styled, so there was no way -- by eye or
-    by screen reader -- to see which CWE you were about to add. The listbox
-    also rendered its "no matches" line as a bare <li>, which inside
-    role="listbox" is announced as a selectable option that cannot be
-    selected."""
-
-    def _type(self, query):
-        box = self.page.query_selector("#cwe-search")
-        assert box is not None
-        box.click()
-        box.fill(query)
-        self.page.wait_for_timeout(250)
-
-    def test_a_match_is_highlighted_before_any_key_is_pressed(self):
+    def test_a_mouse_pick_adds_the_entry_it_was_pressed_on(self):
+        """mousedown, not click: the field's blur would close the list
+        before a click landed."""
         self.open()
-        self._type("idor")
-        state = self.page.evaluate("""() => {
-          const opts = [...document.querySelectorAll('#cwe-options .combo-option')];
-          return {
-            count: opts.length,
-            selected: opts.filter(o => o.getAttribute('aria-selected') === 'true').length,
-            firstIsSelected: opts.length
-              ? opts[0].getAttribute('aria-selected') === 'true' : false,
-            activedescendant: document.querySelector('#cwe-search')
-              .getAttribute('aria-activedescendant'),
-          };
-        }""")
-        self.assertGreater(state["count"], 0, "no matches for a known alias")
-        self.assertEqual(state["selected"], 1,
-                         "exactly one option must be marked selected")
-        self.assertTrue(state["firstIsSelected"],
-                        "Enter adds match 0, so match 0 is what must be marked")
-        self.assertTrue(state["activedescendant"],
-                        "the input must point at the highlighted option")
+        self.type_query("sql")
+        target = self.options()[1]
+        self.page.click(f'#cwe-options .combo-option[data-key="{target["key"]}"]')
+        self.assertIn(target["key"], self.selection()["chips"])
+        self.assertFalse(self.list_is_open())
 
-    def test_enter_adds_the_option_that_was_highlighted(self):
+    def test_an_entry_already_picked_is_marked_added(self):
         self.open()
-        self._type("idor")
-        expected = self.page.evaluate(
-            "() => document.querySelector('#cwe-options .combo-option[aria-selected=\"true\"]')"
-            ".textContent.trim().slice(0, 24)")
-        self.page.keyboard.press("Enter")
-        self.page.wait_for_timeout(250)
-        chips = self.page.evaluate(
-            "() => [...document.querySelectorAll('#selected-chips .chip-text')]"
-            ".map(c => c.textContent.trim())")
-        self.assertTrue(
-            any(expected.split()[0] in c for c in chips),
-            f"Enter added something other than the highlighted row: "
-            f"{expected!r} not in {chips}")
+        self.type_query("CWE-1321")
+        self.page.press("#cwe-search", "Enter")
+        self.type_query("CWE-1321")
+        first = self.options()[0]
+        self.assertEqual(first["code"], "CWE-1321")
+        self.assertTrue(first["disabled"], "a picked entry is not offered as new")
+        self.assertEqual(first["note"], "added")
+        # bac starts selected, so its class row says so too.
+        self.type_query("broken access")
+        bac = next(r for r in self.options() if r["key"] == "bac")
+        self.assertEqual(bac["note"], "added")
 
     def test_the_no_matches_row_is_not_announced_as_an_option(self):
         self.open()
-        self._type("zzzzz-no-such-bug-class")
-        rows = self.page.evaluate("""() => {
-          const list = document.querySelector('#cwe-options');
-          return [...list.querySelectorAll('li')].map(li => ({
-            role: li.getAttribute('role'),
-            text: li.textContent.trim().slice(0, 30),
-          }));
-        }""")
+        self.type_query("zzzzz-no-such-bug-class")
+        rows = self.page.eval_on_selector_all(
+            "#cwe-options li", "els => els.map(li => li.getAttribute('role'))")
         self.assertTrue(rows, "the listbox rendered nothing at all")
-        for row in rows:
-            self.assertIn(
-                row["role"], ("presentation", "none"),
-                f"a non-option row inside role=listbox must be presentational: {row}")
+        for role in rows:
+            self.assertIn(role, ("presentation", "none"),
+                          "a non-option row inside role=listbox must be presentational")
+        self.assertIsNone(self.page.get_attribute("#cwe-search", "aria-activedescendant"))
+
+
+class TestKeyboardShortcuts(UITestCase):
+    def test_slash_focuses_the_finder_without_typing_a_slash(self):
+        self.open()
+        self.page.evaluate("() => document.activeElement.blur()")
+        self.page.keyboard.press("/")
+        self.assertEqual(self.page.evaluate("() => document.activeElement.id"), "cwe-search")
+        self.assertEqual(self.page.input_value("#cwe-search"), "")
+
+    def test_slash_is_just_a_character_while_typing_in_another_field(self):
+        self.open()
+        self.open_filters()
+        self.page.click("#class-search")
+        self.page.keyboard.type("a/b")
+        self.assertEqual(self.page.input_value("#class-search"), "a/b")
+        self.assertEqual(self.page.evaluate("() => document.activeElement.id"), "class-search")
+
+    def test_slash_does_not_steal_focus_from_a_select(self):
+        self.open()
+        self.page.focus("#severity")
+        self.page.keyboard.press("/")
+        self.assertEqual(self.page.evaluate("() => document.activeElement.id"), "severity")
+
+    def test_control_enter_runs_the_free_search_and_spends_nothing(self):
+        """The shortcut is printed on Search, so it is Search: never the
+        button that classifies."""
+        self.open()
+        self.page.evaluate("() => document.activeElement.blur()")
+        self.page.keyboard.press("Control+Enter")
+        self.page.wait_for_selector("#results .row")
+        self.assertEqual(len(self.searches), 1)
+        self.assertEqual(self.classifies, [])
+        self.assertEqual(self.text("#search-kbd"), "Ctrl ↵",
+                         "Linux and Windows say Ctrl, not the Mac symbol")
+
+    def test_j_and_k_do_nothing_while_typing_in_the_finder(self):
+        self.open()
+        self.search_and_wait()
+        before = self.selected_row()
+        self.page.click("#cwe-search")
+        self.page.keyboard.type("jk")
+        self.assertEqual(self.selected_row(), before)
+        self.assertEqual(self.page.input_value("#cwe-search"), "jk")
 
 
 class TestToastsShareOneLiveRegion(UITestCase):
@@ -403,35 +621,28 @@ class TestToastsShareOneLiveRegion(UITestCase):
     or drop them, and the visual stack had nothing positioning it.
 
     The toast is driven through a real user path with no network behind it
-    -- clearing the class selection and pressing the scan button -- so the
-    assertion is unconditional. An earlier version of this test only
-    checked the region "if one exists", which passed vacuously whenever no
-    toast fired, and so stayed green with the defect reinstated.
-    """
+    -- clearing the selection and pressing Search -- so the assertion is
+    unconditional. An earlier version only checked the region "if one
+    exists", which passed vacuously whenever no toast fired."""
 
-    tolerated_errors: list[str] = []
-
-    def _raise_a_toast(self):
-        """Remove every selected class, then ask for a scan."""
+    def raise_a_toast(self):
         for _ in range(12):
             chip = self.page.query_selector("#selected-chips .chip-x")
             if not chip:
                 break
             chip.click()
-            self.page.wait_for_timeout(60)
-        self.page.click("#auto-btn")
+        self.page.click("#search-btn")
         self.page.wait_for_selector(".toast", timeout=4000)
 
     def test_a_toast_appears_at_all(self):
         """If this fails the other two prove nothing."""
         self.open()
-        self._raise_a_toast()
-        self.assertGreater(
-            self.page.evaluate("() => document.querySelectorAll('.toast').length"), 0)
+        self.raise_a_toast()
+        self.assertIn("Pick a bug class or a CWE first", self.toasts())
 
     def test_every_toast_lives_in_one_named_region(self):
         self.open()
-        self._raise_a_toast()
+        self.raise_a_toast()
         state = self.page.evaluate("""() => {
           const regions = [...document.querySelectorAll('.toast-region')];
           return {
@@ -440,504 +651,1201 @@ class TestToastsShareOneLiveRegion(UITestCase):
             label: regions[0] && regions[0].getAttribute('aria-label'),
             strays: [...document.querySelectorAll('.toast')]
               .filter(t => !t.closest('.toast-region')).length,
+            errorRole: document.querySelector('.toast.is-error')?.getAttribute('role'),
           };
         }""")
-        self.assertEqual(state["regions"], 1,
-                         "there must be exactly one toast region, so exactly "
-                         "one live region")
+        self.assertEqual(state["regions"], 1)
         self.assertEqual(state["role"], "region")
         self.assertTrue(state["label"], "the toast region needs an accessible name")
-        self.assertEqual(state["strays"], 0,
-                         "a toast rendered outside the shared region")
+        self.assertEqual(state["strays"], 0)
+        self.assertEqual(state["errorRole"], "alert")
 
     def test_a_second_toast_joins_the_same_region(self):
         self.open()
-        self._raise_a_toast()
-        self.page.click("#auto-btn")
-        self.page.wait_for_timeout(400)
+        self.raise_a_toast()
+        self.page.click("#search-btn")
+        self.page.wait_for_function(
+            "() => document.querySelectorAll('.toast-region .toast').length >= 2")
+        self.assertEqual(self.page.evaluate(
+            "() => document.querySelectorAll('.toast-region').length"), 1)
+
+
+class TestTheRegister(UITestCase):
+    """The opening screen is the bug-class register: every class, by
+    family, each a toggle. It and the chips and the sheet's checkboxes are
+    three views of one selection, so they must never disagree -- if they
+    drift, the page shows one selection and searches another."""
+
+    def test_every_bug_class_is_on_the_opening_screen(self):
+        self.open()
         state = self.page.evaluate("""() => ({
-          regions: document.querySelectorAll('.toast-region').length,
-          toasts: document.querySelectorAll('.toast-region .toast').length,
+          entries: [...document.querySelectorAll('#class-map .register-entry')]
+            .map(b => b.dataset.class),
+          families: document.querySelectorAll('#class-map .register-family h4').length,
+          total: window.BOOT.CLASSES.length,
+          groups: new Set(window.BOOT.CLASSES.map(c => c.group)).size,
         })""")
-        self.assertEqual(state["regions"], 1,
-                         "a second toast must not create a second live region")
-        self.assertGreaterEqual(state["toasts"], 1)
+        self.assertEqual(len(state["entries"]), state["total"])
+        self.assertEqual(len(set(state["entries"])), state["total"], "a class is listed twice")
+        self.assertEqual(state["families"], state["groups"])
+        self.assertTrue(self.shown("#class-map"))
+
+    def test_each_class_states_how_many_cwes_it_covers(self):
+        self.open()
+        counts = self.page.eval_on_selector_all(
+            "#class-map .register-count", "els => els.map(e => e.textContent.trim())")
+        self.assertTrue(counts)
+        for text in counts:
+            self.assertRegex(text, r"^\d+ CWEs?$")
+
+    def test_the_register_chips_and_sheet_never_disagree(self):
+        self.open()
+        for key in ("xss", "sqli", "ssrf"):
+            self.click_class(key)
+            state = self.selection()
+            with self.subTest(after=key):
+                self.assertIn(key, state["boxes"])
+                self.assertEqual(state["pressed"], state["boxes"])
+                self.assertEqual(state["chips"], state["boxes"])
+
+    def test_ticking_in_the_sheet_reaches_the_register_and_the_chips(self):
+        self.open()
+        self.open_filters()
+        self.page.check('input[name=category][value="csrf"]')
+        self.page.uncheck('input[name=category][value="bac"]')
+        self.close_filters()
+        state = self.selection()
+        self.assertEqual(state["boxes"], ["csrf"])
+        self.assertEqual(state["pressed"], ["csrf"])
+        self.assertEqual(state["chips"], ["csrf"])
+
+    def test_a_second_click_removes_the_class(self):
+        """A one-way door with no visible way back is not a toggle."""
+        self.open()
+        self.click_class("xss")
+        self.assertIn("xss", self.selection()["boxes"])
+        self.click_class("xss")
+        state = self.selection()
+        self.assertNotIn("xss", state["boxes"])
+        self.assertNotIn("xss", state["chips"])
+
+    def test_picking_a_class_leaves_focus_where_it_was_clicked(self):
+        """The register is rebuilt on every change; focus must land back on
+        the entry, not on <body> or the finder across the page."""
+        self.open()
+        self.click_class("sqli")
+        self.assertEqual(self.page.evaluate("() => document.activeElement.dataset.class"), "sqli")
+
+    def test_the_register_is_operable_from_the_keyboard(self):
+        self.open()
+        self.page.focus('#class-map .register-entry[data-class="xss"]')
+        self.page.keyboard.press("Enter")
+        self.assertIn("xss", self.selection()["boxes"])
+        self.page.keyboard.press("Space")
+        self.assertNotIn("xss", self.selection()["boxes"])
+
+    def test_the_selection_states_its_size(self):
+        self.open()
+        self.assertRegex(self.text("#selection-count"), r"^\(\d+ CWEs\)$")
+        self.click_class("xss")
+        self.assertRegex(self.text("#selection-count"),
+                         r"^\(\d+ CWEs, 2 AI passes per advisory\)$")
+
+    def test_a_search_replaces_the_register_with_results(self):
+        """The register is the opening screen, not a permanent fixture."""
+        self.open()
+        self.search_and_wait()
+        self.assertEqual(self.page.eval_on_selector("#workspace", "el => el.dataset.view"),
+                         "results")
+        self.assertFalse(self.shown("#browse"))
+        self.assertTrue(self.shown("#results-view"))
+        # Changing the selection with the register off screen must not throw.
+        self.page.click('#selected-chips .chip-x[data-drop-class="bac"]')
+        self.assertEqual(self.selection()["boxes"], [])
 
 
-class TestClassFilter(UITestCase):
-    """The filter box lives inside the bug-class fold now, so each of these
-    opens it first -- the way an operator reaches it."""
+class TestChips(UITestCase):
+    def test_removing_a_chip_keeps_keyboard_focus_on_the_chips(self):
+        """The chip row is rebuilt on removal. Focus goes to the chip that
+        took the removed one's place, then the last one, then the finder --
+        never to <body>, which would send a keyboard user to the top."""
+        self.open()
+        self.click_class("xss")
+        self.click_class("ssrf")
+        self.assertEqual(self.selection()["chips"], ["bac", "ssrf", "xss"])
+        order = self.page.eval_on_selector_all(
+            "#selected-chips .chip-x", "els => els.map(x => x.dataset.dropClass)")
+        self.assertEqual(order, ["bac", "xss", "ssrf"], "chips follow the register order")
 
-    def open(self, records=None, max_results=100, classify=True, is_match=True):
-        super().open(records=records, max_results=max_results,
-                     classify=classify, is_match=is_match)
-        self.open_classes()
+        self.page.focus('#selected-chips .chip-x[data-drop-class="xss"]')
+        self.page.keyboard.press("Enter")
+        self.assertEqual(self.page.evaluate("() => document.activeElement.dataset.dropClass"),
+                         "ssrf", "focus moves to the chip that took its place")
+        self.page.keyboard.press("Enter")
+        self.assertEqual(self.page.evaluate("() => document.activeElement.dataset.dropClass"),
+                         "bac", "the last chip removed hands focus back one")
+        self.page.keyboard.press("Enter")
+        self.assertEqual(self.page.evaluate("() => document.activeElement.id"), "cwe-search",
+                         "with no chips left, focus goes to the finder")
+        self.assertEqual(self.selection(), {"pressed": [], "boxes": [], "chips": []})
+
+    def test_removing_a_cwe_chip_drops_it_from_the_query(self):
+        self.open()
+        self.page.fill("#cwe-search", "CWE-1321")
+        self.page.wait_for_selector("#cwe-options .combo-option")
+        self.page.press("#cwe-search", "Enter")
+        self.page.click('#selected-chips .chip-x[data-drop-cwe="1321"]')
+        self.search_and_wait()
+        self.assertEqual(self.searches[0]["categories"], ["bac"])
+
+    def test_the_query_sends_classes_and_cwes_as_one_list(self):
+        self.open()
+        self.page.fill("#cwe-search", "CWE-1321")
+        self.page.wait_for_selector("#cwe-options .combo-option")
+        self.page.press("#cwe-search", "Enter")
+        self.click_class("xss")
+        self.search_and_wait()
+        self.assertEqual(self.searches[0]["categories"], ["bac", "xss", "cwe:1321"])
+
+
+class TestTheTaxonomyIsOnScreenOnce(UITestCase):
+    """The old page printed all twenty-nine classes twice at rest: once as
+    the map and again as a rail list with a description under every label.
+    A second copy of the taxonomy is the same way in, printed twice. The
+    register is the taxonomy; the sheet's list is the control that edits
+    it, and it is not painted until the sheet is asked for."""
+
+    def painted_class_names(self):
+        """Nodes whose own text is exactly a class label, and painted."""
+        return self.page.evaluate("""() => {
+          const labels = new Set(window.BOOT.CLASSES.map(c => c.label));
+          const own = el => [...el.childNodes].filter(n => n.nodeType === 3)
+            .map(n => n.textContent.trim()).join(' ').trim();
+          return [...document.querySelectorAll('body *')].filter(el =>
+            labels.has(own(el)) && el.checkVisibility({checkVisibilityCSS: true})).length;
+        }""")
+
+    def test_a_class_name_is_painted_once_at_rest(self):
+        self.open()
+        total = self.page.evaluate("() => window.BOOT.CLASSES.length")
+        # A chip names a class by its short label; one that has no
+        # parenthesis spells the full label and is a second, meaningful place.
+        full_label_chips = self.page.evaluate("""() => {
+          const labels = new Set(window.BOOT.CLASSES.map(c => c.label));
+          return [...document.querySelectorAll('#selected-chips .chip-text')]
+            .filter(c => labels.has(c.textContent.trim())).length;
+        }""")
+        self.assertEqual(self.painted_class_names(), total + full_label_chips)
+
+    def test_the_sheet_list_is_painted_only_when_asked_for(self):
+        self.open()
+        self.assertFalse(self.shown("#taxonomy-list"))
+        self.open_filters()
+        self.assertTrue(self.shown("#taxonomy-list"))
+
+    def test_the_sheet_list_carries_one_line_per_class(self):
+        """A description under every label was the largest block of small
+        grey text on the old page. It is the entry's `title` now, and in
+        docs/bug-classes.md, which has the width for a sentence."""
+        self.open()
+        state = self.page.evaluate("""() => {
+          const items = [...document.querySelectorAll('#taxonomy-list .taxonomy-item')];
+          return {
+            items: items.length,
+            lines: items.filter(el => el.querySelectorAll('span').length === 1).length,
+            titled: items.filter(el => (el.getAttribute('title') || '').length > 20).length,
+            registerTitled: [...document.querySelectorAll('#class-map .register-entry')]
+              .filter(el => (el.getAttribute('title') || '').length > 20).length,
+          };
+        }""")
+        self.assertGreater(state["items"], 20)
+        self.assertEqual(state["lines"], state["items"])
+        self.assertEqual(state["titled"], state["items"])
+        self.assertEqual(state["registerTitled"], state["items"])
+
+
+class TestTheClassFilter(UITestCase):
+    """The filter box over the sheet's bug-class list."""
+
+    def visible_classes(self):
+        return self.page.eval_on_selector_all(
+            "#taxonomy-list .taxonomy-item",
+            "els => els.filter(e => getComputedStyle(e).display !== 'none')"
+            "         .map(e => e.dataset.key)")
+
+    def filter(self, query):
+        self.page.fill("#class-search", query)
+        self.page.wait_for_timeout(80)
 
     def test_filter_hides_rows_on_screen_not_just_in_the_dom(self):
         self.open()
+        self.open_filters()
         before = self.visible_classes()
-        self.assertGreaterEqual(len(before), 20, "expected the full taxonomy")
-        self.page.fill("#class-search", "prototype")
-        self.page.wait_for_timeout(150)
+        self.assertGreaterEqual(len(before), 20)
+        self.filter("prototype")
         after = self.visible_classes()
         self.assertIn("protopollution", after)
-        self.assertLess(len(after), len(before))
         self.assertNotIn("sqli", after)
+        self.assertLess(len(after), len(before))
+        self.assertRegex(self.text("#class-count"), r"^\d+ of \d+ shown$")
 
     def test_a_selected_class_is_never_hidden(self):
         self.open()
-        self.page.fill("#class-search", "prototype")
-        self.page.wait_for_timeout(150)
-        # 'bac' is preselected and does not match the filter.
-        self.assertIn("bac", self.visible_classes())
+        self.open_filters()
+        self.filter("prototype")
+        self.assertIn("bac", self.visible_classes(), "bac is selected and part of the query")
 
     def test_community_terms_are_searchable(self):
         self.open()
+        self.open_filters()
         for query, expected in (("__proto__", "protopollution"), ("toctou", "race"),
                                 ("samesite", "csrf"), ("webshell", "upload")):
-            self.page.fill("#class-search", query)
-            self.page.wait_for_timeout(120)
+            self.filter(query)
             self.assertIn(expected, self.visible_classes(), query)
 
-    def test_group_heading_is_shown_exactly_when_it_has_visible_rows(self):
+    def test_a_family_heading_shows_exactly_when_it_has_visible_rows(self):
         self.open()
-        self.page.fill("#class-search", "prototype")
-        self.page.wait_for_timeout(150)
+        self.open_filters()
+        self.filter("prototype")
         self.assertTrue(self.page.evaluate("""() => {
           const shown = el => getComputedStyle(el).display !== 'none';
           const items = [...document.querySelectorAll('#taxonomy-list .taxonomy-item')];
-          return [...document.querySelectorAll('.taxonomy-group')].every(h =>
+          return [...document.querySelectorAll('#taxonomy-list p[data-group]')].every(h =>
             shown(h) === items.some(i => shown(i) && i.dataset.group === h.dataset.group));
         }"""))
 
-
-class TestAiSpendRequiresConsent(UITestCase):
-    def test_keyboard_shortcut_runs_the_free_search(self):
+    def test_a_filter_with_no_match_says_so(self):
         self.open()
-        self.page.evaluate("() => document.activeElement.blur()")
-        self.page.keyboard.press("Control+Enter")
-        self.page.wait_for_selector(".card")
-        self.assertEqual(len(self.searches), 1)
-        self.assertEqual(self.classifies, [],
-                         "the shortcut is advertised on the free button")
+        self.open_filters()
+        self.page.uncheck('input[name=category][value="bac"]')
+        self.filter("zzzz-nothing")
+        self.assertEqual(self.visible_classes(), [])
+        self.assertTrue(self.shown("#taxonomy-empty"))
 
-    def test_confirmed_only_asks_before_scoring_and_reverts_on_cancel(self):
+
+class TestTheFiltersSheet(UITestCase):
+    """The settings a search rarely needs, in a modal sheet. Modal means
+    modal: focus goes in, stays in, the page behind cannot be reached, and
+    focus comes back to the button that opened it."""
+
+    def background_inert(self):
+        return self.page.evaluate(
+            "() => ['topbar', 'querybar', 'workspace']"
+            "  .map(id => document.getElementById(id).inert)")
+
+    def assert_closed_back_on_the_toggle(self):
+        self.page.wait_for_selector("#filters", state="hidden")
+        self.assertFalse(self.shown("#filters-scrim"))
+        self.assertEqual(self.background_inert(), [False, False, False])
+        self.assertEqual(self.page.evaluate("() => document.activeElement.id"),
+                         "filters-toggle")
+        self.assertEqual(self.page.get_attribute("#filters-toggle", "aria-expanded"), "false")
+
+    def test_opening_moves_focus_in_and_makes_the_page_inert(self):
+        self.open()
+        self.open_filters()
+        self.assertEqual(self.page.evaluate("() => document.activeElement.id"), "filters-close")
+        self.assertEqual(self.background_inert(), [True, True, True])
+        self.assertEqual(self.page.get_attribute("#filters-toggle", "aria-expanded"), "true")
+        self.assertEqual(self.page.get_attribute("#filters", "aria-modal"), "true")
+
+    def test_done_closes_and_returns_focus(self):
+        self.open()
+        self.open_filters()
+        self.page.click("#filters-done")
+        self.assert_closed_back_on_the_toggle()
+
+    def test_the_close_button_closes_and_returns_focus(self):
+        self.open()
+        self.open_filters()
+        self.page.click("#filters-close")
+        self.assert_closed_back_on_the_toggle()
+
+    def test_escape_closes_and_returns_focus(self):
+        self.open()
+        self.open_filters()
+        self.page.keyboard.press("Escape")
+        self.assert_closed_back_on_the_toggle()
+
+    def test_clicking_the_scrim_closes_and_returns_focus(self):
+        self.open()
+        self.open_filters()
+        self.page.mouse.click(60, 500)
+        self.assert_closed_back_on_the_toggle()
+
+    def test_tab_and_shift_tab_stay_inside_the_sheet(self):
+        self.open()
+        self.open_filters()
+        for key in ("Tab", "Shift+Tab"):
+            for _ in range(40):
+                self.page.keyboard.press(key)
+                self.assertTrue(
+                    self.page.evaluate("() => !!document.activeElement.closest('#filters')"),
+                    f"{key} let focus escape the modal sheet")
+
+    def test_the_sheet_is_opaque_at_every_width(self):
+        """The old phone drawer set position, z-index and a shadow and never
+        a background, so the page read straight through the controls."""
+        for width in (320, 390, 1440):
+            page = self.new_page(viewport={"width": width, "height": 844})
+            page.goto(self.base, wait_until="networkidle")
+            self.open_filters(page)
+            colour = page.eval_on_selector("#filters", "el => getComputedStyle(el).backgroundColor")
+            parts = re.findall(r"[\d.]+", colour)
+            alpha = float(parts[3]) if len(parts) > 3 else 1.0
+            self.assertGreaterEqual(alpha, 0.99, f"at {width}px the sheet paints {colour}")
+
+    def test_the_sheet_fits_a_phone(self):
+        page = self.new_page(viewport={"width": 320, "height": 640})
+        page.goto(self.base, wait_until="networkidle")
+        self.open_filters(page)
+        box = page.eval_on_selector("#filters", "el => el.getBoundingClientRect().toJSON()")
+        self.assertLessEqual(box["right"], 320.5)
+        self.assertGreaterEqual(box["left"], -0.5)
+        self.assertTrue(page.locator("#filters-done").is_visible(),
+                        "Done must be reachable without scrolling the sheet")
+
+
+class TestTheFiltersButtonStatesItsSettings(UITestCase):
+    """Folding settings away is only honest if they stay on screen: with
+    nothing saying so, a query could run against OSV's ~220MB npm export.
+    The More filters button names every setting that is not the default."""
+
+    def value(self):
+        return self.text("#filters-value")
+
+    def test_the_defaults_say_nothing(self):
+        self.open()
+        self.assertEqual(self.value(), "")
+
+    def test_each_non_default_setting_is_named(self):
+        self.open()
+        self.open_filters()
+        self.page.check("input[name=source][value=nvd]")
+        self.page.select_option("#max_results", "25")
+        self.page.select_option("#published", "30d")
+        self.page.select_option("#type", "unreviewed")
+        self.page.uncheck("#include_extended")
+        self.close_filters()
+        self.assertEqual(
+            self.value(),
+            "(GHSA + NVD, last 30 days, 25 results, unreviewed, core CWEs only)")
+
+    def test_no_source_at_all_is_named(self):
+        self.open()
+        self.open_filters()
+        self.page.uncheck("input[name=source][value=ghsa]")
+        self.close_filters()
+        self.assertEqual(self.value(), "(no source)")
+
+    def test_replaying_a_saved_search_rewrites_the_button(self):
+        """applyState() writes .value and .checked, which fire no change
+        event, so the button would otherwise describe the query the replay
+        just replaced."""
+        self.open()
+        self.open_filters()
+        self.page.select_option("#max_results", "25")
+        self.close_filters()
+        self.search_and_wait()
+        self.page.goto(self.base, wait_until="networkidle")   # home: the register
+        self.open_filters()
+        self.page.check("input[name=source][value=nvd]")
+        self.page.select_option("#max_results", "200")
+        self.close_filters()
+        self.assertEqual(self.value(), "(GHSA + NVD, 200 results)")
+        self.page.click("#history-list .history-run")
+        self.page.wait_for_selector("#results .row")
+        self.assertEqual(self.value(), "(25 results)")
+
+    def test_the_osv_re_download_is_named_and_lasts_one_search(self):
+        """It is a ~220MB request for npm. It turns itself off after the
+        search it was ticked for, and says so on the button while on."""
+        self.open()
+        self.open_filters()
+        self.page.check("#refresh_osv")
+        self.close_filters()
+        self.assertIn("OSV re-download", self.value())
+        self.search_and_wait()
+        self.assertTrue(self.searches[0]["refresh_osv"])
+        self.assertFalse(self.page.is_checked("#refresh_osv"))
+        self.assertNotIn("OSV re-download", self.value())
+        self.search_again()
+        self.assertEqual(len(self.searches), 2)
+        self.assertFalse(self.searches[1]["refresh_osv"])
+
+
+class TestSearch(UITestCase):
+    def test_no_bug_class_is_refused_with_a_toast_and_no_request(self):
+        self.open()
+        self.page.click('#selected-chips .chip-x[data-drop-class="bac"]')
+        self.page.click("#search-btn")
+        self.wait_for_toast("Pick a bug class or a CWE first")
+        self.assertEqual(self.searches, [])
+        self.assertEqual(self.page.eval_on_selector("#workspace", "el => el.dataset.view"),
+                         "browse", "a refused query never ran, so the page is still browsing")
+
+    def test_no_source_is_refused_with_a_toast_and_no_request(self):
+        self.open()
+        self.open_filters()
+        self.page.uncheck("input[name=source][value=ghsa]")
+        self.close_filters()
+        self.page.click("#search-btn")
+        self.wait_for_toast("Choose at least one source under More filters")
+        self.assertEqual(self.searches, [])
+        self.assertEqual(self.page.eval_on_selector("#workspace", "el => el.dataset.view"),
+                         "browse")
+
+    def test_the_query_on_screen_is_the_query_sent(self):
+        self.open()
+        self.page.select_option("#ecosystem", "npm")
+        self.page.select_option("#severity", "high")
+        self.page.select_option("#affects_pick", index=1)
+        package = self.page.input_value("#affects_pick")
+        self.search_and_wait()
+        sent = self.searches[0]
+        self.assertEqual((sent["ecosystem"], sent["severity"], sent["affects"]),
+                         ("npm", "high", package))
+        self.assertEqual(sent["sources"], ["ghsa"])
+        self.assertEqual(sent["max_results"], 100)
+
+    def test_rows_render_severity_id_package_and_date(self):
         self.open()
         self.search_and_wait()
-        prompts = []
+        rows = self.page.eval_on_selector_all("#results .row", """els => els.map(r => ({
+          role: r.getAttribute('role'), id: r.dataset.id,
+          sev: r.querySelector('.sev').textContent.trim(),
+          sevBand: r.dataset.sev,
+          ghsa: r.querySelector('.row-id').textContent.trim(),
+          title: r.querySelector('.row-title').textContent.trim(),
+          date: r.querySelector('time').textContent.trim(),
+          fix: r.querySelector('.row-meta').textContent.replace(/\\s+/g, ' '),
+        }))""")
+        self.assertEqual([r["id"] for r in rows], ["GHSA-0", "GHSA-1", "GHSA-2", "GHSA-3"])
+        first = rows[0]
+        self.assertEqual(first["role"], "option")
+        self.assertEqual((first["sev"], first["sevBand"]), ("critical", "critical"))
+        self.assertEqual(first["ghsa"], "GHSA-0")
+        self.assertEqual(first["title"], "advisory 0")
+        self.assertEqual(first["date"], "2026-01-01")
+        self.assertIn("org.example:lib0 → 1.2.0", first["fix"])
+        self.assertIn("4 advisories", self.text("#summary"))
 
-        def on_dialog(dialog):
-            prompts.append(dialog.message)
-            dialog.dismiss()
-        self.page.on("dialog", on_dialog)
-        self.page.click("#only_match")
-        self.page.wait_for_timeout(400)
-        self.assertEqual(len(prompts), 1, "no confirmation was shown")
-        self.assertIn("AI call", prompts[0])
-        self.assertEqual(self.classifies, [], "cancelling must not spend budget")
-        self.assertFalse(self.page.is_checked("#only_match"))
-
-    def test_a_failed_ai_pass_restores_the_raw_queue(self):
-        self.open(classify=False)
-        self.tolerated_errors.append("500 (Internal Server Error)")
-        self.page.route("**/api/ai/classify", lambda route: route.fulfill(
-            status=500, content_type="application/json",
-            body='{"error": "AI quota exhausted"}'))
+    def test_the_first_row_is_selected_and_the_detail_shows_it(self):
+        self.open()
         self.search_and_wait()
-        self.page.on("dialog", lambda d: d.accept())
-        self.page.click("#only_match")
-        self.page.wait_for_timeout(700)
-        self.assertFalse(self.page.is_checked("#only_match"))
-        self.assertEqual(self.page.locator(".card").count(), 4)
+        self.assertEqual(self.selected_row(), ["GHSA-0"])
+        self.assertEqual(self.page.get_attribute("#results .row >> nth=0", "tabindex"), "0")
+        self.assertEqual(self.page.get_attribute("#results .row >> nth=1", "tabindex"), "-1")
+        self.assertEqual(self.detail_id(), "GHSA-0")
+
+    def test_the_detail_shows_the_description_packages_and_safe_references(self):
+        self.open()
+        self.search_and_wait()
+        detail = self.page.evaluate("""() => {
+          const d = document.querySelector('#detail');
+          return {
+            title: d.querySelector('h2').textContent.trim(),
+            text: d.textContent.replace(/\\s+/g, ' '),
+            packages: [...d.querySelectorAll('.pkg-table tbody tr')]
+              .map(tr => [...tr.cells].map(td => td.textContent.trim())),
+            hrefs: [...d.querySelectorAll('.refs a')].map(a => a.getAttribute('href')),
+            cve: d.querySelector('a[href*="nvd.nist.gov"]')?.textContent.trim(),
+          };
+        }""")
+        self.assertEqual(detail["title"], "advisory 0")
+        self.assertIn("The full description of advisory 0.", detail["text"])
+        self.assertIn("Authorization Bypass", detail["text"])
+        self.assertEqual(detail["packages"], [["maven org.example:lib0", "< 1.2.0", "1.2.0"]])
+        self.assertEqual(detail["cve"], "CVE-2026-0")
+        self.assertIn("https://example.test/ref", detail["hrefs"])
+        for href in detail["hrefs"]:
+            self.assertTrue(href == "#" or href.startswith(("http://", "https://")),
+                            f"a reference became a {href!r} link")
+
+    def test_missing_epss_is_not_rendered_as_a_measured_zero(self):
+        """Number(null) is 0 and finite; it once printed 0.00% for a CVE
+        with no EPSS data at all."""
+        self.open(records=[
+            _advisory(0, epss_percentage=None, epss_percentile=None),
+            _advisory(1, epss_percentage=0.5, epss_percentile=0.9),
+        ])
+        self.search_and_wait()
+        first = self.page.text_content("#detail .facts") or ""
+        self.assertIn("no data", first)
+        self.assertNotIn("0.00%", first)
+        self.page.click('#results .row[data-id="GHSA-1"]')
+        second = self.page.text_content("#detail .facts") or ""
+        self.assertIn("50.00% chance of exploitation in 30 days", second)
+        self.assertIn("higher than 90% of CVEs", second)
+
+    def test_a_refused_search_keeps_the_previous_results(self):
+        """Validating after the results were cleared once left a spinner up
+        while export still acted on the old, invisible rows."""
+        self.open()
+        self.search_and_wait()
+        self.open_filters()
+        self.page.uncheck("input[name=source][value=ghsa]")
+        self.close_filters()
+        self.page.click("#search-btn")
+        self.wait_for_toast("Choose at least one source")
+        self.assertEqual(self.page.locator("#results .spinner").count(), 0)
+        self.assertEqual(self.page.locator("#results .row").count(), 4)
+
+    def test_a_failed_search_says_why_in_place(self):
+        self.tolerated_errors.append("502")
+        self.route(classify=False)
+        self.page.unroute("**/api/search")
+        self.page.route("**/api/search", lambda route: route.fulfill(
+            status=502, content_type="application/json",
+            body='{"error": "GHSA is unreachable"}'))
+        self.page.goto(self.base, wait_until="networkidle")
+        self.page.click("#search-btn")
+        self.page.wait_for_selector("#results .notice")
+        self.assertIn("GHSA is unreachable", self.text("#results .notice"))
+        self.assertEqual(self.text("#summary"), "The search failed.")
+        self.assertTrue(self.page.is_disabled("#ai-btn"))
 
 
-class TestVerdictsFollowTheQuery(UITestCase):
-    def test_changing_the_class_marks_verdicts_stale_and_blocks_the_filter(self):
+class TestMovingThroughResults(UITestCase):
+    def test_j_and_k_move_the_selection_and_the_detail_follows(self):
+        self.open()
+        self.search_and_wait()
+        self.page.keyboard.press("j")
+        self.assertEqual(self.selected_row(), ["GHSA-1"])
+        self.assertEqual(self.detail_id(), "GHSA-1")
+        self.page.keyboard.press("j")
+        self.page.keyboard.press("k")
+        self.assertEqual(self.selected_row(), ["GHSA-1"])
+        self.assertEqual(self.detail_id(), "GHSA-1")
+        self.assertEqual(self.page.evaluate("() => document.activeElement.dataset.id"), "GHSA-1",
+                         "the selected row takes focus, so arrows work next")
+
+    def test_arrows_home_and_end_move_the_selection_inside_the_list(self):
+        self.open()
+        self.search_and_wait()
+        self.page.focus('#results .row[aria-selected="true"]')
+        self.page.keyboard.press("ArrowDown")
+        self.assertEqual(self.selected_row(), ["GHSA-1"])
+        self.page.keyboard.press("End")
+        self.assertEqual(self.selected_row(), ["GHSA-3"])
+        self.assertEqual(self.detail_id(), "GHSA-3")
+        self.page.keyboard.press("ArrowDown")
+        self.assertEqual(self.selected_row(), ["GHSA-3"], "the last row stays selected")
+        self.page.keyboard.press("Home")
+        self.assertEqual(self.selected_row(), ["GHSA-0"])
+        self.page.keyboard.press("ArrowUp")
+        self.assertEqual(self.selected_row(), ["GHSA-0"])
+        roving = self.page.eval_on_selector_all(
+            "#results .row", "els => els.map(e => e.getAttribute('tabindex'))")
+        self.assertEqual(roving, ["0", "-1", "-1", "-1"], "one tab stop in the list")
+
+    def test_enter_on_a_row_moves_focus_into_the_detail(self):
+        self.open()
+        self.search_and_wait()
+        self.page.focus('#results .row[aria-selected="true"]')
+        self.page.keyboard.press("ArrowDown")
+        self.page.keyboard.press("Enter")
+        self.assertEqual(self.page.evaluate("() => document.activeElement.id"), "detail")
+        self.assertEqual(self.detail_id(), "GHSA-1")
+
+    def test_clicking_a_row_selects_it(self):
+        self.open()
+        self.search_and_wait()
+        self.page.click('#results .row[data-id="GHSA-2"]')
+        self.assertEqual(self.selected_row(), ["GHSA-2"])
+        self.assertEqual(self.detail_id(), "GHSA-2")
+        self.assertTrue(self.shown("#detail"), "beside the list on a wide screen")
+        self.assertIsNone(self.page.get_attribute("#detail", "data-open"),
+                          "a wide screen does not open the detail as a sheet")
+
+    def test_a_resort_keeps_the_selected_advisory_selected(self):
+        """A re-sort rebuilds every row. The advisory being read must stay
+        the selected one, wherever it moved to."""
+        records = [_advisory(i) for i in range(12)]
+        self.open(records=records)
+        self.search_and_wait()
+        self.page.click('#results .row[data-id="GHSA-7"]')
+        self.open_filters()
+        self.page.select_option("#sort", "cve_id")
+        self.close_filters()
+        self.assertEqual(self.selected_row(), ["GHSA-7"])
+        self.assertEqual(self.detail_id(), "GHSA-7")
+        self.assertIn("highest CVE ID first", self.text("#summary"))
+        order = self.page.eval_on_selector_all("#results .row", "els => els.map(e => e.dataset.id)")
+        self.assertEqual(order[:3], ["GHSA-11", "GHSA-10", "GHSA-9"], "CVE ids sort numerically")
+
+
+    def test_the_register_is_a_round_trip_from_the_results(self):
+        """After a search the register came back only through the wordmark,
+        which reloads the page and drops the results on screen."""
+        self.open()
+        self.search_and_wait()
+        self.page.keyboard.press("j")
+        self.page.click("#browse-btn")
+        self.assertTrue(self.shown("#browse"))
+        self.assertFalse(self.shown("#results-view"))
+        self.assertEqual(self.text("#results-back"), "Back to the 4 results")
+        self.assertEqual(self.page.evaluate("() => document.activeElement.id"), "results-back")
+        self.page.click("#results-back")
+        self.assertTrue(self.shown("#results-view"))
+        self.assertFalse(self.shown("#results-back"))
+        self.assertEqual(self.selected_row(), ["GHSA-1"], "the selection came back too")
+        self.assertEqual(self.page.evaluate("() => document.activeElement.dataset.id"), "GHSA-1")
+
+
+class TestTheDetailSheetOnAPhone(UITestCase):
+    """Below 72rem the detail is a full-screen sheet over the list."""
+
+    def phone(self):
+        page = self.new_page(viewport={"width": 390, "height": 844})
+        self.route(page=page)
+        page.goto(self.base, wait_until="networkidle")
+        self.search_and_wait(page)
+        return page
+
+    def is_open(self, page):
+        return page.get_attribute("#detail", "data-open") == "true"
+
+    def test_the_detail_is_not_on_screen_until_a_row_is_opened(self):
+        page = self.phone()
+        self.assertFalse(self.shown("#detail", page))
+
+    def test_clicking_a_row_opens_the_sheet_over_the_list(self):
+        page = self.phone()
+        page.click('#results .row[data-id="GHSA-2"]')
+        self.assertTrue(self.is_open(page))
+        box = page.eval_on_selector("#detail", "el => el.getBoundingClientRect().toJSON()")
+        self.assertEqual((round(box["left"]), round(box["top"]), round(box["width"])), (0, 0, 390))
+        self.assertGreaterEqual(box["height"], 843)
+        self.assertEqual(page.evaluate("() => document.activeElement.id"), "detail")
+        self.assertEqual(page.eval_on_selector("#detail article", "el => el.dataset.id"), "GHSA-2")
+        self.assertTrue(page.locator("[data-close-detail]").is_visible())
+
+    def test_back_to_results_closes_the_sheet_and_returns_to_the_row(self):
+        page = self.phone()
+        page.click('#results .row[data-id="GHSA-2"]')
+        page.click("[data-close-detail]")
+        self.assertFalse(self.is_open(page))
+        self.assertFalse(self.shown("#detail", page))
+        self.assertEqual(page.evaluate("() => document.activeElement.dataset.id"), "GHSA-2")
+
+    def test_escape_closes_the_sheet_and_returns_to_the_row(self):
+        page = self.phone()
+        page.click('#results .row[data-id="GHSA-1"]')
+        page.keyboard.press("Escape")
+        self.assertFalse(self.is_open(page))
+        self.assertEqual(page.evaluate("() => document.activeElement.dataset.id"), "GHSA-1")
+
+    def test_ids_are_never_broken_across_lines(self):
+        """"CWE-639" once broke after its hyphen in the Weakness list, where
+        the row shrank the id to make room for the name beside it."""
+        page = self.phone()
+        page.click('#results .row[data-id="GHSA-1"]')
+        broken = page.evaluate("""() => [...document.querySelectorAll('#detail .font-mono')]
+          .filter(el => /^(CWE|CVE|GHSA)-/.test(el.textContent.trim()))
+          .filter(el => {
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            const tops = new Set([...range.getClientRects()].map(r => Math.round(r.top)));
+            return tops.size > 1;
+          })
+          .map(el => el.textContent.trim())""")
+        self.assertEqual(broken, [])
+
+    def test_what_the_sheet_covers_cannot_take_focus(self):
+        """A full-screen sheet with the list still focusable under it sent
+        Tab to rows nobody could see."""
+        page = self.phone()
+        page.click('#results .row[data-id="GHSA-1"]')
+        covered = ("() => ['#topbar', '#querybar', '#results-view > section']"
+                   ".map(s => document.querySelector(s).inert)")
+        self.assertEqual(page.evaluate(covered), [True, True, True])
+        for _ in range(15):
+            page.keyboard.press("Tab")
+            self.assertFalse(
+                page.evaluate("() => !!document.activeElement.closest('#results, #querybar, #topbar')"),
+                "Tab reached a control under the detail sheet")
+        page.keyboard.press("Escape")
+        self.assertEqual(page.evaluate(covered), [False, False, False])
+
+
+class TestEverySpendAsksFirst(UITestCase):
+    """Every AI pass names its cost before it runs: advisories x bug
+    classes = calls. Cancel spends nothing."""
+
+    def test_classify_states_the_arithmetic_before_spending(self):
+        self.open(records=[_advisory(i) for i in range(5)])
+        self.click_class("xss")
+        self.click_class("ssrf")
+        self.search_and_wait()
+        self.assertEqual(self.text("#ai-btn"), "Classify 5 with AI")
+        self.page.click("#ai-btn")
+        said = self.spend_dialog()
+        self.assertEqual(said["body"], "5 advisories × 3 bug classes = about 15 AI calls.")
+        self.assertEqual(said["confirm"], "Classify (15 calls)")
+        self.answer_spend(False)
+
+    def test_cancel_spends_nothing(self):
         self.open()
         self.search_and_wait()
         self.page.click("#ai-btn")
-        self.page.wait_for_timeout(600)
-        self.assertTrue(self.page.evaluate(
-            "() => getComputedStyle(document.querySelector('#stale-banner'))"
-            "        .display === 'none'"))
+        self.spend_dialog()
+        self.answer_spend(False)
+        self.page.wait_for_timeout(300)
+        self.assertEqual(self.classifies, [], "cancelling must not spend budget")
+        self.assertEqual(self.provider.call_count, 0, "nor reach the provider")
+        self.assertEqual(self.page.locator("#results .verdict-mark").count(), 0)
+        self.assertFalse(self.page.is_disabled("#ai-btn"))
 
-        self.page.evaluate("""() => {
-          const boxes = [...document.querySelectorAll('input[name=category]')];
-          boxes[0].checked = false;
-          boxes[0].dispatchEvent(new Event('change', {bubbles: true}));
-          boxes[1].checked = true;
-          boxes[1].dispatchEvent(new Event('change', {bubbles: true}));
-        }""")
-        self.page.wait_for_timeout(200)
-        self.assertFalse(self.page.evaluate(
-            "() => getComputedStyle(document.querySelector('#stale-banner'))"
-            "        .display === 'none'"),
-            "stale verdicts were not flagged")
-        self.assertTrue(self.page.is_disabled("#only_match"),
-                        "filtering on stale verdicts must be blocked")
+    def test_escape_on_the_dialog_is_a_cancel(self):
+        self.open()
+        self.search_and_wait()
+        self.page.click("#ai-btn")
+        self.spend_dialog()
+        self.page.keyboard.press("Escape")
+        self.page.wait_for_selector("#spend-dialog", state="hidden")
+        self.page.wait_for_timeout(300)
+        self.assertEqual(self.classifies, [])
 
-    def test_a_partial_rescore_does_not_clear_the_stale_banner(self):
-        """Staleness used to be one global flag for the whole verdict map.
+    def test_the_dialog_opens_on_cancel_not_on_spend(self):
+        """Enter straight after the click must not be the expensive answer."""
+        self.open()
+        self.search_and_wait()
+        self.page.click("#ai-btn")
+        self.spend_dialog()
+        self.assertEqual(self.page.evaluate("() => document.activeElement.value"), "cancel")
 
-        Scoring ANY subset overwrote it. So: score everything against BAC,
-        switch the class, then hit "Retry failed" for the one advisory that
-        errored -- the flag became ['the new class'] and the banner vanished,
-        re-enabling "Confirmed only" while every other verdict still answered
-        "is this BAC?". The user then filters and exports verdicts the UI has
-        just told them are trustworthy. Staleness is per verdict now.
-        """
+    def test_confirm_classifies_and_verdicts_render_in_rows_and_detail(self):
+        self.open(is_match=_even_ids_match)
+        self.search_and_wait()
+        self.classify_all()
+        self.assertEqual(len(self.classifies), 1)
+        self.assertEqual(self.classifies[0]["categories"], ["bac"])
+        self.assertEqual(sorted(self.classifies[0]["advisory_ids"]),
+                         ["GHSA-0", "GHSA-1", "GHSA-2", "GHSA-3"])
+        marks = self.page.eval_on_selector_all("#results .row", """els => els.map(r => [
+          r.dataset.id, r.querySelector('.verdict-mark')?.textContent.trim()])""")
+        self.assertEqual(marks, [["GHSA-0", "Confirmed 90%"], ["GHSA-2", "Confirmed 90%"],
+                                 ["GHSA-1", "Not a match 90%"], ["GHSA-3", "Not a match 90%"]],
+                         "confirmed rows rise to the top, each marked")
+        self.assertEqual(self.text("#detail .verdict-state"), "Confirmed match")
+        self.page.click('#results .row[data-id="GHSA-1"]')
+        self.assertEqual(self.text("#detail .verdict-state"), "Not a match")
+        self.assertIn("Classified: 2 confirmed", self.toasts())
+        self.assertEqual(self.text("#ai-btn"), "Classify with AI", "nothing is left to classify")
+
+    def test_confirmed_only_asks_first_and_reverts_on_cancel(self):
+        self.open()
+        self.search_and_wait()
+        self.page.check("#only_match")
+        self.assertIn("4 advisories × 1 bug class", self.spend_dialog()["body"])
+        self.answer_spend(False)
+        self.page.wait_for_timeout(300)
+        self.assertEqual(self.classifies, [])
+        self.assertFalse(self.page.is_checked("#only_match"))
+        self.assertEqual(self.page.locator("#results .row").count(), 4)
+
+    def test_confirmed_only_confirmed_classifies_then_filters(self):
+        self.open(is_match=_even_ids_match)
+        self.search_and_wait()
+        self.page.check("#only_match")
+        self.spend_dialog()
+        self.answer_spend(True)
+        self.page.wait_for_function("() => document.querySelectorAll('#results .row').length === 2")
+        self.assertTrue(self.page.is_checked("#only_match"))
+        self.assertIn("2 of 4", self.text("#summary"))
+
+    def test_confirmed_only_on_classified_rows_spends_nothing_and_asks_nothing(self):
+        self.open(is_match=_even_ids_match)
+        self.search_and_wait()
+        self.classify_all()
+        self.page.check("#only_match")
+        self.page.wait_for_function("() => document.querySelectorAll('#results .row').length === 2")
+        self.assertFalse(self.shown("#spend-dialog"))
+        self.assertEqual(len(self.classifies), 1)
+
+
+    def test_a_retry_asks_first_and_cancel_spends_nothing(self):
+        """Retry used to spend without asking -- and after the classes
+        change it scores the failed rows against a question nobody
+        confirmed."""
         records = [_advisory(i) for i in range(3)]
-        self.searches = []
-        self.classifies = []
+        self.route(records=records, classify=False)
 
-        def on_search(route):
-            self.searches.append(json.loads(route.request.post_data or "{}"))
-            route.fulfill(status=200, content_type="application/json",
-                          body=_search_body(records, 100))
-        self.page.route("**/api/search", on_search)
-
-        # The first advisory always errors, so "Retry failed" stays available
-        # and re-scores exactly one row.
         def on_classify(route):
             payload = json.loads(route.request.post_data or "{}")
             self.classifies.append(payload)
-            categories = payload.get("categories", [])
-            verdicts = {}
-            for advisory_id in payload.get("advisory_ids", []):
-                if advisory_id == records[0]["advisory_id"]:
-                    verdicts[advisory_id] = {"error": "upstream refused",
-                                             "has_errors": True}
-                else:
-                    verdicts[advisory_id] = {
-                        "is_match": True, "confidence": 0.9, "vuln_type": "t",
-                        "reason": "r", "scored_categories": categories,
-                        "cached": False, "has_errors": False}
+            verdicts = {advisory_id: {"error": "upstream refused", "has_errors": True}
+                        for advisory_id in payload.get("advisory_ids", [])}
             route.fulfill(status=200, content_type="application/json",
-                          body=json.dumps({"categories": categories,
+                          body=json.dumps({"categories": payload.get("categories", []),
                                            "by_category": {}, "missing": [],
                                            "verdicts": verdicts}))
         self.page.route("**/api/ai/classify", on_classify)
         self.page.goto(self.base, wait_until="networkidle")
+        self.search_and_wait()
+        self.classify_all()
+        before = len(self.classifies)
+        for opener in ("#retry-btn", "#detail [data-retry]"):
+            with self.subTest(opener=opener):
+                self.page.click(opener)
+                said = self.spend_dialog()
+                self.assertIn("about", said["body"])
+                self.answer_spend(False)
+                self.page.wait_for_timeout(200)
+                self.assertEqual(len(self.classifies), before, f"{opener} spent after Cancel")
 
+
+class TestAFailedPass(UITestCase):
+    def open_failing(self):
+        self.tolerated_errors.append("500 (Internal Server Error)")
+        self.open(classify=False)
+        self.page.route("**/api/ai/classify", lambda route: route.fulfill(
+            status=500, content_type="application/json",
+            body='{"error": "AI quota exhausted"}'))
+
+    def test_a_failed_pass_restores_the_raw_queue(self):
+        self.open_failing()
+        self.search_and_wait()
+        self.page.check("#only_match")
+        self.spend_dialog()
+        self.answer_spend(True)
+        self.wait_for_toast("The AI pass failed")
+        self.assertFalse(self.page.is_checked("#only_match"))
+        self.assertEqual(self.page.locator("#results .row").count(), 4)
+        self.assertFalse(self.page.is_disabled("#ai-btn"), "the button comes back")
+
+    def test_a_failed_pass_is_not_recorded_as_zero_confirmed(self):
+        """"0 confirmed" in history reads as "nothing here is vulnerable"."""
+        self.open_failing()
         self.search_and_wait()
         self.page.click("#ai-btn")
-        self.page.wait_for_timeout(600)
-        self.assertTrue(self.page.evaluate(
-            "() => getComputedStyle(document.querySelector('#stale-banner'))"
-            "        .display === 'none'"),
-            "verdicts scored for the current selection are not stale")
+        self.spend_dialog()
+        self.answer_spend(True)
+        self.wait_for_toast("AI quota exhausted")
+        self.page.goto(self.base, wait_until="networkidle")
+        self.assertEqual(self.history_rows(), 1)
+        self.assertEqual(self.page.locator("#history-list .history-matches").count(), 0)
 
-        # Switch the query. Every verdict now answers the wrong question.
-        self.page.evaluate("""() => {
-          const boxes = [...document.querySelectorAll('input[name=category]')];
-          boxes[0].checked = false;
-          boxes[0].dispatchEvent(new Event('change', {bubbles: true}));
-          boxes[1].checked = true;
-          boxes[1].dispatchEvent(new Event('change', {bubbles: true}));
-        }""")
-        self.page.wait_for_timeout(200)
-        self.assertFalse(self.page.evaluate(
-            "() => getComputedStyle(document.querySelector('#stale-banner'))"
-            "        .display === 'none'"))
-
-        # Re-score ONLY the errored advisory against the new selection.
-        self.page.click("#retry-btn")
-        self.page.wait_for_timeout(700)
-        self.assertEqual(len(self.classifies[-1]["advisory_ids"]), 1,
-                         "retry should re-score only the failed advisory")
-        self.assertFalse(self.page.evaluate(
-            "() => getComputedStyle(document.querySelector('#stale-banner'))"
-            "        .display === 'none'"),
-            "a one-row rescore cleared the banner for rows still scored "
-            "against the previous selection")
-        self.assertTrue(self.page.is_disabled("#only_match"),
-                        "filtering on stale verdicts must stay blocked")
-
-    def test_summary_reports_the_visible_count(self):
-        self.open(records=[_advisory(i) for i in range(4)], is_match=False)
+    def test_a_completed_pass_with_no_matches_is_recorded(self):
+        """The other half: a real zero is a fact worth keeping."""
+        self.open(is_match=False)
         self.search_and_wait()
-        self.assertIn("4 advisories", self.page.text_content("#summary") or "")
+        self.classify_all()
+        self.page.goto(self.base, wait_until="networkidle")
+        self.assertEqual(self.text("#history-list .history-matches"), "0 confirmed")
+
+
+class TestVerdictsFollowTheQuery(UITestCase):
+    def test_changing_the_classes_marks_verdicts_stale_and_blocks_the_filter(self):
+        self.open()
+        self.search_and_wait()
+        self.classify_all()
+        self.assertFalse(self.shown("#stale-banner"))
+        self.tick_class("bac", on=False)
+        self.tick_class("xss")
+        self.assertTrue(self.shown("#stale-banner"), "stale verdicts were not flagged")
+        self.assertIn("Broken Access Control", self.text("#stale-banner"))
+        self.assertTrue(self.page.is_disabled("#only_match"))
+
+    def test_the_classify_button_counts_what_the_new_question_needs(self):
+        self.open()
+        self.search_and_wait()
+        self.classify_all()
+        self.tick_class("xss")
+        self.assertEqual(self.text("#ai-btn"), "Classify 4 with AI")
         self.page.click("#ai-btn")
-        self.page.wait_for_timeout(600)
-        self.page.on("dialog", lambda d: d.accept())
-        self.page.click("#only_match")
-        self.page.wait_for_timeout(400)
-        self.assertIn("0 of 4 shown", self.page.text_content("#summary") or "")
+        self.assertEqual(self.spend_dialog()["body"],
+                         "4 advisories × 2 bug classes = about 8 AI calls.")
+        self.answer_spend(True)
+        self.wait_for_toast("Classified")
+        self.assertFalse(self.shown("#stale-banner"))
+        self.assertFalse(self.page.is_disabled("#only_match"))
 
-
-class TestFocusSurvivesARerender(UITestCase):
-    """render() replaces all of #results in one innerHTML write.
-
-    A keyboard user who Tabbed to the Retry button on a card and pressed
-    Enter lost focus to <body>, lost their scroll position, and Tabbed from
-    the top of the document again -- with nothing announcing the retry had
-    worked. The toolbar buttons survive a re-render; the per-card one does
-    not, because it is destroyed by the write that follows it.
-    """
-
-    def _open_with_one_failing_verdict(self, count=12):
-        """One advisory always errors, so renderCard draws a real Retry."""
-        records = [_advisory(i) for i in range(count)]
-        self.searches, self.classifies = [], []
-
-        def on_search(route):
-            self.searches.append(json.loads(route.request.post_data or "{}"))
-            route.fulfill(status=200, content_type="application/json",
-                          body=_search_body(records, 100))
-        self.page.route("**/api/search", on_search)
+    def test_a_partial_rescore_does_not_clear_the_stale_banner(self):
+        """Staleness used to be one global flag. Score everything against
+        BAC, switch the class, retry the one advisory that errored -- the
+        flag became the new class and the banner vanished, re-enabling
+        "Confirmed only" while every other verdict still answered "is this
+        BAC?". Staleness is per verdict now."""
+        records = [_advisory(i) for i in range(3)]
+        self.route(records=records, classify=False)
 
         def on_classify(route):
             payload = json.loads(route.request.post_data or "{}")
             self.classifies.append(payload)
-            cats = payload.get("categories", [])
-            verdicts = {}
-            for advisory_id in payload.get("advisory_ids", []):
-                if advisory_id == records[0]["advisory_id"]:
-                    verdicts[advisory_id] = {"error": "upstream refused",
-                                             "has_errors": True}
-                else:
-                    verdicts[advisory_id] = {
-                        "is_match": True, "confidence": 0.9, "vuln_type": "t",
-                        "reason": "r", "scored_categories": cats,
-                        "cached": False, "has_errors": False}
+            categories = payload.get("categories", [])
+            verdicts = {
+                advisory_id: ({"error": "upstream refused", "has_errors": True}
+                              if advisory_id == records[0]["advisory_id"]
+                              else _verdict(categories))
+                for advisory_id in payload.get("advisory_ids", [])}
             route.fulfill(status=200, content_type="application/json",
-                          body=json.dumps({"categories": cats, "by_category": {},
+                          body=json.dumps({"categories": categories, "by_category": {},
                                            "missing": [], "verdicts": verdicts}))
         self.page.route("**/api/ai/classify", on_classify)
         self.page.goto(self.base, wait_until="networkidle")
         self.search_and_wait()
-        self.page.click("#ai-btn")
-        self.page.wait_for_timeout(700)
-        return records
+        self.classify_all()
+        self.assertFalse(self.shown("#stale-banner"))
+        self.assertEqual(self.text("#retry-btn"), "Retry 1 failed")
 
-    def test_the_card_retry_button_keeps_focus_across_the_rerender(self):
-        self.open()
-        self._open_with_one_failing_verdict()
-        found = self.page.evaluate("""() => {
-          const button = document.querySelector('#results .verdict-retry');
-          if (!button) return false;
-          button.focus();
-          return document.activeElement === button;
-        }""")
-        self.assertTrue(found, "no per-card Retry button was rendered")
+        self.tick_class("xss")
+        self.assertTrue(self.shown("#stale-banner"))
+        before = len(self.classifies)
+        self.mark_toasts()
+        self.page.click("#retry-btn")
+        # A retry is a spend: it asks first, with the count.
+        self.page.wait_for_selector("#spend-dialog[open]")
+        self.assertIn("1 advisory", self.text("#spend-body"))
+        self.page.click("#spend-confirm")
+        self.wait_for_toast("still failing")
+        self.assertEqual(len(self.classifies), before + 1)
+        self.assertEqual(self.classifies[-1]["advisory_ids"], [records[0]["advisory_id"]],
+                         "retry re-scores only the failed advisory")
+        self.assertTrue(self.shown("#stale-banner"),
+                        "a one-row rescore cleared the banner for rows still scored "
+                        "against the previous selection")
+        self.assertTrue(self.page.is_disabled("#only_match"))
 
-        # A sort change re-renders every card without changing the data.
-        self.set_option("#sort", "cve_id")
-        self.page.wait_for_timeout(300)
-
-        still = self.page.evaluate("""() => {
-          const active = document.activeElement;
-          return !!(active && active.classList
-                    && active.classList.contains('verdict-retry'));
-        }""")
-        self.assertTrue(still, "focus fell off the Retry button on re-render")
-
-    def test_a_rerender_does_not_jump_the_scroll_position(self):
-        self.open()
-        self._open_with_one_failing_verdict(count=40)
-        self.page.evaluate("() => window.scrollTo(0, 400)")
-        self.page.wait_for_timeout(100)
-        before = self.page.evaluate("() => Math.round(window.scrollY)")
-        self.page.evaluate("""() => {
-          const button = document.querySelector('#results .verdict-retry');
-          if (button) button.focus({preventScroll: true});
-        }""")
-        self.set_option("#sort", "cve_id")
-        self.page.wait_for_timeout(300)
-        after = self.page.evaluate("() => Math.round(window.scrollY)")
-        self.assertLess(abs(after - before), 200,
-                        f"scroll jumped from {before} to {after}")
-
-
-class TestSignIn(UITestCase):
-    """The page is served only to a signed-in browser. These drive the real
-    form from a browser with no cookie, rather than starting from the
-    session every other class shares -- which is also why signing out here
-    uses a session of its own."""
-
-    def _anonymous_page(self):
-        return self.browser.new_page(viewport={"width": 1400, "height": 1000})
-
-    @classmethod
-    def _restoring_page(cls):
-        """An anonymous page in a browser that keeps a back/forward cache.
-
-        Playwright launches Chromium with --disable-back-forward-cache, so in
-        the shared browser Back always re-requests the page and the server
-        answers it -- which hides exactly the restore these tests are about.
-        """
-        if getattr(cls, "restoring_browser", None) is None:
-            keep_cache = ["--disable-back-forward-cache"]
-            try:
-                cls.restoring_browser = cls.playwright.chromium.launch(
-                    ignore_default_args=keep_cache)
-            except Exception:
-                cls.restoring_browser = cls.playwright.chromium.launch(
-                    channel="chrome", ignore_default_args=keep_cache)
-            cls.addClassCleanup(cls.restoring_browser.close)
-        return cls.restoring_browser.new_page(viewport={"width": 1400, "height": 1000})
-
-    def test_signing_in_returns_to_the_page_that_asked(self):
-        page = self._anonymous_page()
-        try:
-            page.goto(self.base + "?from=e2e")
-            # A wrong password re-renders the form, and `next` must survive
-            # that round trip in its hidden field or the user lands on "/".
-            self.sign_in(page, password="not the password")
-            self.assertEqual(page.locator(".login-error").text_content(),
-                             "Incorrect email or password.")
-            page.fill("#login-password", E2E_PASSWORD)
-            page.click(".login-card button[type=submit]")
-            page.wait_for_url(self.base + "?from=e2e")
-            self.assertTrue(page.locator(".pill-signout").is_visible())
-        finally:
-            page.close()
-
-    def test_signing_out_closes_the_page_again(self):
-        page = self._anonymous_page()
-        try:
-            page.goto(self.base)
-            self.sign_in(page)
-            page.wait_for_url(self.base)
-            page.click(".pill-signout")
-            page.wait_for_url(re.compile(r"/login$"))
-            self.assertEqual(
-                [c for c in page.context.cookies()
-                 if c.get("name") == app_module.SESSION_COOKIE], [],
-                "signing out left the session cookie in the browser")
-            page.goto(self.base)
-            page.wait_for_url(SIGN_IN_URL)
-            self.assertTrue(page.locator("#login-password").is_visible())
-        finally:
-            page.close()
-
-    def test_back_after_signing_out_does_not_bring_the_page_back(self):
-        """Back after signing out redrew the signed-in page -- results,
-        verdicts, the account's email. `Cache-Control: no-store` keeps it
-        out of the HTTP cache, but Chrome restores even a no-store page from
-        the back/forward cache without asking the server, so app.js checks
-        the session itself when a page is restored."""
-        page = self._restoring_page()
-        try:
-            page.goto(self.base)
-            self.sign_in(page)
-            page.wait_for_url(self.base)
-            page.wait_for_load_state("networkidle")
-            page.click(".pill-signout")
-            page.wait_for_url(re.compile(r"/login$"))
-            # "commit": a restored page fires pageshow, never load.
-            page.go_back(wait_until="commit")
-            page.wait_for_url(SIGN_IN_URL, timeout=5000)
-            self.assertTrue(page.locator("#login-password").is_visible())
-            self.assertEqual(page.locator(".pill-signout").count(), 0)
-        finally:
-            page.close()
-
-    def test_back_while_still_signed_in_keeps_the_page_as_it_was(self):
-        """The check must not cost a signed-in user their results: a page
-        restored while the session holds is shown again untouched. It also
-        proves the browser above really restores pages, without which the
-        sign-out test would pass on the server's redirect alone."""
-        page = self._restoring_page()
-        try:
-            page.goto(self.base)
-            self.sign_in(page)
-            page.wait_for_url(self.base)
-            page.wait_for_load_state("networkidle")
-            page.evaluate("() => { window.__untouched = true; }")
-            page.goto(self.base + "api/docs")
-            page.go_back(wait_until="commit")
-            page.wait_for_url(self.base, wait_until="commit")
-            page.wait_for_function(
-                "() => document.documentElement.style.visibility === ''")
-            # True only if this is the same document, restored -- a reload
-            # would have started a fresh window.
-            self.assertTrue(page.evaluate("() => window.__untouched === true"),
-                            "the page was reloaded, not restored")
-            self.assertTrue(page.locator(".pill-signout").is_visible())
-        finally:
-            page.close()
-
-    def test_a_session_that_ends_under_the_page_sends_it_back_through_sign_in(self):
-        """Expired, signed out in another tab, or revoked: the next API call
-        is a 401, and leaving every control failing in place strands the
-        user. app.js sends them through sign-in and back here instead.
-
-        The session is really ended, not a 401 faked by a route: with the
-        cookie still valid, /login would bounce the browser straight back."""
-        page = self._anonymous_page()
-        try:
-            page.goto(self.base)
-            self.sign_in(page)
-            page.wait_for_url(self.base)
-            page.wait_for_load_state("networkidle")
-            cookie = next(c for c in page.context.cookies()
-                          if c.get("name") == app_module.SESSION_COOKIE)
-            accounts.end_session(cookie.get("value"))   # revoked elsewhere
-            page.click("#search-btn")                   # unrouted: the real server
-            page.wait_for_url(re.compile(r"/login\?next=%2F$"))
-            self.assertTrue(page.locator("#login-password").is_visible())
-        finally:
-            page.close()
-
-
-class TestFailureStates(UITestCase):
-    def test_search_without_a_source_keeps_the_previous_view(self):
-        self.open()
+    def test_the_summary_reports_the_visible_count(self):
+        self.open(is_match=False)
         self.search_and_wait()
-        self.page.evaluate(
-            "() => document.querySelectorAll('input[name=source]')"
-            ".forEach(b => { b.checked = false; })")
+        self.assertIn("4 advisories", self.text("#summary"))
+        self.classify_all()
+        self.page.check("#only_match")
+        self.page.wait_for_function("() => !document.querySelector('#results .row')")
+        self.assertIn("0 of 4 shown", self.text("#summary"))
+        self.assertIn("hidden by “Confirmed only”", self.text("#results"))
+
+    def test_retrying_from_the_detail_keeps_focus_in_the_detail(self):
+        """The detail is rebuilt when the retry lands. A keyboard user who
+        pressed Retry there lost focus to <body> and started Tabbing from
+        the top of the document again."""
+        records = [_advisory(i) for i in range(3)]
+        self.route(records=records, classify=False)
+
+        def on_classify(route):
+            payload = json.loads(route.request.post_data or "{}")
+            self.classifies.append(payload)
+            verdicts = {advisory_id: {"error": "upstream refused", "has_errors": True}
+                        for advisory_id in payload.get("advisory_ids", [])}
+            route.fulfill(status=200, content_type="application/json",
+                          body=json.dumps({"categories": payload.get("categories", []),
+                                           "by_category": {}, "missing": [],
+                                           "verdicts": verdicts}))
+        self.page.route("**/api/ai/classify", on_classify)
+        self.page.goto(self.base, wait_until="networkidle")
+        self.search_and_wait()
+        self.classify_all()
+        self.page.focus("#detail [data-retry]")
+        before = len(self.classifies)
+        self.page.keyboard.press("Enter")
+        self.page.wait_for_selector("#spend-dialog[open]")
+        # The retry runs after the dialog closes, asynchronously: wait for
+        # its request, or the button still reads "Retry" from before it.
+        with self.page.expect_response("**/api/ai/classify"):
+            self.page.click("#spend-confirm")
+        # 'Retrying…' while the request runs; 'Retry' again once the pane
+        # has been rebuilt around the new (still failing) verdict.
+        self.page.wait_for_function(
+            "() => document.querySelector('#detail [data-retry]')?.textContent.trim() === 'Retry'")
+        self.assertEqual(len(self.classifies), before + 1)
+        self.assertTrue(
+            self.page.evaluate("() => !!document.activeElement.closest('#detail')"),
+            "focus fell out of the detail when it was rebuilt")
+
+
+class TestSearchAndClassify(UITestCase):
+    """"Search and classify with AI" used to spend up to 500 calls on one
+    click. It searches, then asks with the number, then classifies, then
+    shows only what the AI confirmed."""
+
+    ai_configured = True
+
+    def test_it_asks_before_classifying_and_ends_on_confirmed_matches(self):
+        self.open(is_match=_even_ids_match)
+        self.page.click("#auto-btn")
+        said = self.spend_dialog()
+        self.assertEqual(len(self.searches), 1, "the search runs first and is free")
+        self.assertEqual(self.classifies, [], "nothing is classified before the answer")
+        self.assertEqual(said["body"], "4 advisories × 1 bug class = about 4 AI calls.")
+        self.answer_spend(True)
+        self.page.wait_for_function("() => document.querySelectorAll('#results .row').length === 2")
+        self.assertTrue(self.page.is_checked("#only_match"))
+        self.assertEqual(self.page.eval_on_selector_all(
+            "#results .row", "els => els.map(e => e.dataset.id)"), ["GHSA-0", "GHSA-2"])
+        self.assertEqual(len(self.classifies), 1)
+
+    def test_cancel_shows_the_results_unclassified_and_spends_nothing(self):
+        self.open()
+        self.page.click("#auto-btn")
+        self.spend_dialog()
+        self.answer_spend(False)
+        self.wait_for_toast("Showing the results unclassified")
+        self.assertEqual(self.classifies, [])
+        self.assertFalse(self.page.is_checked("#only_match"))
+        self.assertEqual(self.page.locator("#results .row").count(), 4)
+
+    def test_it_picks_sources_for_this_run_only(self):
+        """GHSA has the CWE-tagged advisories; OSV's untagged records are
+        the ones only the AI can catch. The user's own choice stays put."""
+        self.open()
+        self.page.click("#auto-btn")
+        self.spend_dialog()
+        self.answer_spend(False)
+        self.assertEqual(sorted(self.searches[0]["sources"]), ["ghsa", "osv-native"])
+        self.assertTrue(any("your sources are unchanged" in t for t in self.toasts()))
+        self.open_filters()
+        checked = self.page.eval_on_selector_all(
+            "input[name=source]:checked", "els => els.map(e => e.value)")
+        self.assertEqual(checked, ["ghsa"])
+
+    def test_the_status_says_ai_is_ready(self):
+        self.open()
+        self.assertEqual(self.text("#ai-test-state"), "ready")
+
+
+class TestSearchAndClassifyWithoutAI(UITestCase):
+    def test_without_a_provider_it_searches_and_says_why_it_stopped(self):
+        self.open()
+        self.page.click("#auto-btn")
+        self.wait_for_toast("AI is not configured")
+        self.assertEqual(len(self.searches), 1)
+        self.assertFalse(self.shown("#spend-dialog"))
+        self.assertEqual(self.classifies, [])
+        self.assertEqual(self.text("#ai-test-state"), "not configured")
+
+
+class TestExport(UITestCase):
+    def export(self, fmt):
+        self.page.click("#export-btn")
+        with self.page.expect_download() as info:
+            self.page.click(f'.export-menu [data-fmt="{fmt}"]')
+        download = info.value
+        path = download.path()
+        assert path is not None
+        with open(path, encoding="utf-8-sig") as handle:
+            return download.suggested_filename, handle.read()
+
+    def test_csv_carries_every_row_shown(self):
+        self.open(records=[_advisory(0, kev=True), _advisory(1), _advisory(2, kev=False)])
+        self.search_and_wait()
+        name, text = self.export("csv")
+        self.assertRegex(name, r"^vulnerability-advisories-[\d-]+\.csv$")
+        rows = list(csv.DictReader(io.StringIO(text)))
+        self.assertEqual([r["advisory_id"] for r in rows], ["GHSA-0", "GHSA-1", "GHSA-2"])
+        self.assertEqual([r["kev"] for r in rows], ["yes", "", "no"],
+                         "no KEV data is blank, not a claimed 'no'")
+        self.assertEqual(rows[0]["packages"], "maven:org.example:lib0@1.2.0")
+        self.assertTrue(any("Exported 3 rows as CSV" in t for t in self.toasts()))
+        self.assertFalse(self.page.eval_on_selector(".export-menu", "el => el.open"),
+                         "the menu closes after a pick")
+
+    def test_json_carries_full_records_with_verdicts(self):
+        self.open(is_match=_even_ids_match)
+        self.search_and_wait()
+        self.classify_all()
+        name, text = self.export("json")
+        self.assertRegex(name, r"\.json$")
+        data = json.loads(text)
+        self.assertEqual(len(data), 4)
+        self.assertEqual(data[0]["advisory_id"], "GHSA-0")
+        self.assertEqual(data[0]["description"], "The full description of advisory 0.")
+        self.assertEqual(data[0]["ai"]["scored_categories"], ["bac"])
+
+    def test_csv_of_confirmed_matches_carries_only_those(self):
+        self.open(is_match=_even_ids_match)
+        self.search_and_wait()
+        self.classify_all()
+        _, text = self.export("csv-matches")
+        rows = list(csv.DictReader(io.StringIO(text)))
+        self.assertEqual(sorted(r["advisory_id"] for r in rows), ["GHSA-0", "GHSA-2"])
+        self.assertEqual({r["ai_match"] for r in rows}, {"yes"})
+
+    def test_a_spreadsheet_formula_in_a_title_is_neutralised(self):
+        self.open(records=[_advisory(0, summary="=HYPERLINK(\"http://x\")")])
+        self.search_and_wait()
+        _, text = self.export("csv")
+        rows = list(csv.DictReader(io.StringIO(text)))
+        self.assertTrue(rows[0]["summary"].startswith("'="))
+
+    def test_export_is_not_offered_before_there_is_anything_to_export(self):
+        self.open(records=[])
         self.page.click("#search-btn")
-        self.page.wait_for_timeout(400)
-        self.assertFalse(self.page.evaluate(
-            "() => !!document.querySelector('#results .spinner')"),
-            "a rejected search left a spinner behind")
-        self.assertEqual(self.page.locator(".card").count(), 4)
-
-    def test_missing_epss_is_not_rendered_as_a_measured_zero(self):
-        self.open(records=[
-            _advisory(0, epss_percentage=None, epss_percentile=None),
-            _advisory(1),
-            _advisory(2, epss_percentage=0.5, epss_percentile=0.9),
-        ])
-        self.search_and_wait()
-        meters = self.page.eval_on_selector_all(
-            ".card", "els => els.map(e => e.querySelectorAll('.epss-meter').length)")
-        self.assertEqual(meters, [0, 0, 1],
-                         "Number(null) is 0 and finite — it must not print 0.00%")
+        self.page.wait_for_selector("#results >> text=No advisories matched")
+        self.assertEqual(self.page.get_attribute("#export-btn", "aria-disabled"), "true")
+        self.page.click("#export-btn")
+        self.assertFalse(self.page.eval_on_selector(".export-menu", "el => el.open"))
 
 
 class TestRecentSearches(UITestCase):
+    def go_home(self):
+        self.page.goto(self.base, wait_until="networkidle")
+
+    def test_a_search_is_listed_on_the_opening_screen(self):
+        self.open()
+        self.assertFalse(self.shown("#history-section"), "no history, no section")
+        self.search_and_wait()
+        self.go_home()
+        self.assertTrue(self.shown("#history-section"))
+        label = self.text("#history-list .history-label")
+        self.assertIn("Broken Access Control", label)
+        self.assertIn("maven", label)
+        self.assertIn("4 results", self.text("#history-list .history-meta"))
+
     def test_repeating_a_search_does_not_duplicate_the_entry(self):
         self.open()
         self.search_and_wait()
-        self.page.click("#search-btn")
-        self.page.wait_for_timeout(400)
-        self.assertEqual(
-            self.page.locator("#history-list .history-run").count(), 1)
+        self.search_again()
+        self.assertEqual(len(self.searches), 2)
+        self.go_home()
+        self.assertEqual(self.history_rows(), 1)
 
     def test_entries_are_keyed_by_signature_not_position(self):
         self.open()
         self.search_and_wait()
+        self.go_home()
         self.assertTrue(self.page.evaluate(
             "() => [...document.querySelectorAll('#history-list .history-run')]"
             ".every(r => r.dataset.sig && !r.dataset.index)"))
 
-    def test_restoring_reapplies_the_stored_filters(self):
+    def test_replaying_reapplies_the_stored_query(self):
+        self.open()
+        self.click_class("xss")
+        self.search_and_wait()
+        self.go_home()
+        # A reload starts from the page's defaults, not the last query.
+        self.assertEqual(self.selection()["boxes"], ["bac"])
+        self.page.select_option("#ecosystem", "npm")
+        self.page.click('#selected-chips .chip-x[data-drop-class="bac"]')
+        self.assertEqual(self.selection()["boxes"], [])
+        self.page.click("#history-list .history-run")
+        self.page.wait_for_selector("#results .row")
+        self.assertEqual(self.page.input_value("#ecosystem"), "maven")
+        self.assertEqual(self.selection()["boxes"], ["bac", "xss"])
+        self.assertEqual(self.searches[-1]["categories"], ["bac", "xss"])
+
+    def test_one_entry_can_be_forgotten_and_all_of_them(self):
         self.open()
         self.search_and_wait()
-        self.page.select_option("#ecosystem", "npm")
-        self.page.click("#history-list .history-run")
-        self.page.wait_for_selector(".card")
-        self.assertEqual(self.page.input_value("#ecosystem"), "maven")
+        self.page.select_option("#severity", "high")
+        self.search_again()
+        self.go_home()
+        self.assertEqual(self.history_rows(), 2)
+        self.page.click("#history-list .history-drop >> nth=0")
+        self.assertEqual(self.history_rows(), 1)
+        self.page.click("#history-clear")
+        self.assertEqual(self.history_rows(), 0)
+        self.assertFalse(self.shown("#history-section"))
 
     def test_another_account_on_the_same_browser_does_not_see_these_searches(self):
         """History was one global localStorage key, so whoever signed in
         next on the same browser was shown the previous account's searches."""
         self.open()
         self.search_and_wait()
-        self.assertEqual(self.page.locator("#history-list .history-run").count(), 1)
+        self.go_home()
+        self.assertEqual(self.history_rows(), 1)
         # Same context, so the same localStorage; only the account changes.
         # Cookies are cleared rather than signing out, which would end the
         # session every other test in this class starts from.
@@ -946,14 +1854,14 @@ class TestRecentSearches(UITestCase):
             accounts.create_user(other, E2E_PASSWORD)
         self.page.context.clear_cookies()
         self.page.goto(self.base)
-        self.page.wait_for_url(SIGN_IN_URL)
-        self.page.fill("#login-email", other)
-        self.page.fill("#login-password", E2E_PASSWORD)
-        self.page.click(".login-card button[type=submit]")
+        self.sign_in(self.page, email=other)
         self.page.wait_for_url(self.base)
         self.page.wait_for_load_state("networkidle")
-        self.assertEqual(self.page.locator("#history-list .history-run").count(), 0)
-        self.assertTrue(self.page.locator("#history-section").is_hidden())
+        self.assertEqual(self.history_rows(), 0)
+        self.assertFalse(self.shown("#history-section"))
+        keys = self.page.evaluate(
+            "() => Object.keys(localStorage).filter(k => k.startsWith('vulnsight_history'))")
+        self.assertEqual(len(keys), 1, "the first account's list is still under its own key")
 
     def test_the_old_shared_list_is_dropped_not_inherited(self):
         """It has no owner, so it must not become whoever loads first's."""
@@ -962,624 +1870,455 @@ class TestRecentSearches(UITestCase):
             JSON.stringify([{sig: 's', at: Date.now(), count: 1,
                              query: {categories: ['bac'], sources: ['ghsa']}}]))""")
         self.page.reload(wait_until="networkidle")
-        self.assertIsNone(self.page.evaluate(
-            "() => localStorage.getItem('vulnsight_history')"))
-        self.assertEqual(self.page.locator("#history-list .history-run").count(), 0)
+        self.assertIsNone(self.page.evaluate("() => localStorage.getItem('vulnsight_history')"))
+        self.assertEqual(self.history_rows(), 0)
+
+
+class TestSignIn(UITestCase):
+    """The page is served only to a signed-in browser. These drive the real
+    form from a browser with no cookie, rather than starting from the
+    session every other class shares -- which is also why signing out here
+    uses a session of its own."""
+
+    # A second browser, launched on first use by restoring_browser().
+    _restoring: Any = None
+
+    def anonymous(self, browser=None):
+        return self.new_page(signed_in=False, browser=browser)
+
+    def restoring_browser(self):
+        """A browser that keeps a back/forward cache.
+
+        Playwright launches Chromium with --disable-back-forward-cache, so in
+        the shared browser Back always re-requests the page and the server
+        answers it -- which hides exactly the restore these tests are about.
+        """
+        cls = type(self)
+        if cls._restoring is None:
+            cls._restoring = _launch(cls.playwright,
+                                     ignore_default_args=["--disable-back-forward-cache"])
+            cls.addClassCleanup(cls._restoring.close)
+        return cls._restoring
+
+    def sign_out(self, page):
+        page.click("#account button[type=submit]")
+        page.wait_for_url(re.compile(r"/login$"))
+
+    def test_signing_in_returns_to_the_page_that_asked(self):
+        # The wrong password is answered 401, which Chrome logs.
+        self.tolerated_errors.append("401")
+        page = self.anonymous()
+        page.goto(self.base + "?from=e2e")
+        # A wrong password re-renders the form, and `next` must survive that
+        # round trip in its hidden field or the user lands on "/".
+        self.sign_in(page, password="not the password")
+        page.wait_for_selector(".notice[role=alert]")
+        self.assertEqual(self.text(".notice[role=alert]", page), "Incorrect email or password.")
+        self.assertEqual(page.input_value("#login-email"), E2E_EMAIL, "the email is kept")
+        self.assertEqual(page.evaluate("() => document.activeElement.id"), "login-password",
+                         "focus is on the field to retype")
+        page.fill("#login-password", E2E_PASSWORD)
+        page.click("form button[type=submit]")
+        page.wait_for_url(self.base + "?from=e2e")
+        self.assertTrue(page.locator("#account button[type=submit]").is_visible())
+
+    def test_the_signed_in_account_is_shown(self):
+        self.open()
+        self.assertEqual(self.text("#account span"), E2E_EMAIL)
+        self.assertEqual(self.page.get_attribute("#account button", "aria-label"),
+                         f"Sign out {E2E_EMAIL}")
+
+    def test_signing_out_closes_the_page_again(self):
+        page = self.anonymous()
+        page.goto(self.base)
+        self.sign_in(page)
+        page.wait_for_url(self.base)
+        self.sign_out(page)
+        self.assertEqual([c for c in page.context.cookies()
+                          if c.get("name") == app_module.SESSION_COOKIE], [],
+                         "signing out left the session cookie in the browser")
+        page.goto(self.base)
+        page.wait_for_url(SIGN_IN_URL)
+        self.assertTrue(page.locator("#login-password").is_visible())
+
+    def test_back_after_signing_out_does_not_bring_the_page_back(self):
+        """Back after signing out redrew the signed-in page -- results,
+        verdicts, the account's email. `Cache-Control: no-store` keeps it
+        out of the HTTP cache, but Chrome restores even a no-store page from
+        the back/forward cache without asking the server, so the page checks
+        the session itself when it is restored."""
+        self.tolerated_errors.append("401")
+        page = self.anonymous(self.restoring_browser())
+        page.goto(self.base)
+        self.sign_in(page)
+        page.wait_for_url(self.base)
+        page.wait_for_load_state("networkidle")
+        self.sign_out(page)
+        # "commit": a restored page fires pageshow, never load.
+        page.go_back(wait_until="commit")
+        page.wait_for_url(SIGN_IN_URL, timeout=5000)
+        self.assertTrue(page.locator("#login-password").is_visible())
+        self.assertEqual(page.locator("#account").count(), 0)
+
+    def test_back_while_still_signed_in_keeps_the_page_as_it_was(self):
+        """The check must not cost a signed-in user their results: a page
+        restored while the session holds is shown again untouched. It also
+        proves the browser above really restores pages, without which the
+        sign-out test would pass on the server's redirect alone."""
+        page = self.anonymous(self.restoring_browser())
+        page.goto(self.base)
+        self.sign_in(page)
+        page.wait_for_url(self.base)
+        page.wait_for_load_state("networkidle")
+        page.evaluate("() => { window.__untouched = true; }")
+        page.goto(self.base + "api/docs")
+        page.go_back(wait_until="commit")
+        page.wait_for_url(self.base, wait_until="commit")
+        page.wait_for_function("() => document.documentElement.style.visibility === ''")
+        # True only if this is the same document, restored -- a reload would
+        # have started a fresh window.
+        self.assertTrue(page.evaluate("() => window.__untouched === true"),
+                        "the page was reloaded, not restored")
+        self.assertTrue(page.locator("#account button[type=submit]").is_visible())
+
+    def test_a_session_that_ends_under_the_page_restores_the_query_after_sign_in(self):
+        """Expired, signed out in another tab, or revoked: the next API call
+        is a 401. The page goes through sign-in and back, and the query
+        that was on screen comes back with it.
+
+        The session is really ended, not a 401 faked by a route: with the
+        cookie still valid, /login would bounce the browser straight back."""
+        self.tolerated_errors.append("401")
+        page = self.anonymous()
+        page.goto(self.base)
+        self.sign_in(page)
+        page.wait_for_url(self.base)
+        page.wait_for_load_state("networkidle")
+        self.click_class("xss", page)
+        page.select_option("#severity", "high")
+        cookie = next(c for c in page.context.cookies()
+                      if c.get("name") == app_module.SESSION_COOKIE)
+        accounts.end_session(cookie.get("value"))   # revoked elsewhere
+        page.click("#search-btn")                   # unrouted: the real server
+        page.wait_for_url(re.compile(r"/login\?next=%2F$"))
+        self.assertTrue(page.locator("#login-password").is_visible())
+        self.sign_in(page)
+        page.wait_for_url(self.base)
+        page.wait_for_selector(".toast:has-text('Your query is back')")
+        self.assertEqual(self.selection(page)["boxes"], ["bac", "xss"])
+        self.assertEqual(self.selection(page)["chips"], ["bac", "xss"])
+        self.assertEqual(page.input_value("#severity"), "high")
+        self.assertIsNone(page.evaluate(
+            "() => sessionStorage.getItem('vulnsight_pending_query')"),
+            "the parked query is used once")
+
+
+class TestTheCommandBarArrivesWithTheData(UITestCase):
+    """Classify, Confirmed only and Export are all dead until a result
+    exists, and dead controls above the fold read as a broken page rather
+    than an early one. They arrive with the results view."""
+
+    def test_the_bar_is_not_painted_before_a_search(self):
+        self.open()
+        self.assertEqual(self.page.eval_on_selector("#workspace", "el => el.dataset.view"),
+                         "browse")
+        self.assertFalse(self.shown("#result-command"))
+
+    def test_the_bar_arrives_with_the_results(self):
+        self.open()
+        self.search_and_wait()
+        self.assertTrue(self.shown("#result-command"))
+        self.assertFalse(self.page.is_disabled("#ai-btn"))
+        self.assertFalse(self.page.is_disabled("#only_match"))
+        self.assertEqual(self.page.get_attribute("#export-btn", "aria-disabled"), "false")
+        self.assertFalse(self.shown("#retry-btn"), "Retry appears only when something failed")
+
+    def test_an_empty_result_keeps_the_actions_disabled(self):
+        self.open(records=[])
+        self.page.click("#search-btn")
+        self.page.wait_for_selector("#results >> text=No advisories matched")
+        self.assertTrue(self.page.is_disabled("#ai-btn"))
+        self.assertTrue(self.page.is_disabled("#only_match"))
+        self.assertEqual(self.page.get_attribute("#ai-btn", "aria-describedby"),
+                         "needs-search-hint")
+
+
+class TestThemeAndWidths(UITestCase):
+    def background(self, page=None):
+        return (page or self.page).evaluate(
+            "() => getComputedStyle(document.documentElement).backgroundColor")
+
+    def test_the_theme_toggle_cycles_light_dark_system(self):
+        page = self.new_page(color_scheme="dark")
+        page.goto(self.base, wait_until="networkidle")
+        system = self.background(page)
+        seen = []
+        for _ in range(3):
+            page.click("#theme-toggle")
+            seen.append({
+                "theme": page.evaluate("() => document.documentElement.dataset.theme || ''"),
+                "stored": page.evaluate("() => localStorage.getItem('theme')"),
+                "label": page.get_attribute("#theme-toggle", "aria-label"),
+                "background": self.background(page),
+            })
+        self.assertEqual([s["theme"] for s in seen], ["light", "dark", ""])
+        self.assertEqual([s["stored"] for s in seen], ["light", "dark", None])
+        self.assertEqual([s["label"] for s in seen], [
+            "Theme: light. Switch to dark.",
+            "Theme: dark. Follow the system instead.",
+            "Theme: following the system. Switch to light.",
+        ])
+        self.assertNotEqual(seen[0]["background"], system, "light did not repaint")
+        self.assertEqual(seen[1]["background"], system, "dark should match a dark system")
+        self.assertEqual(seen[2]["background"], system, "system follows the OS again")
+
+    def test_a_stored_theme_applies_before_the_first_paint(self):
+        page = self.new_page(color_scheme="light")
+        page.goto(self.base, wait_until="networkidle")
+        light = self.background(page)
+        page.evaluate("() => localStorage.setItem('theme', 'dark')")
+        page.reload(wait_until="networkidle")
+        self.assertEqual(page.evaluate("() => document.documentElement.dataset.theme"), "dark")
+        self.assertNotEqual(self.background(page), light)
+        self.assertEqual(page.get_attribute('meta[name="theme-color"]', "content"),
+                         page.evaluate("() => getComputedStyle(document.documentElement)"
+                                       ".getPropertyValue('--vs-ground').trim()"))
+
+    def test_no_horizontal_scroll_at_any_width_in_either_theme(self):
+        for theme in ("light", "dark"):
+            for width in WIDTHS:
+                page = self.new_page(viewport={"width": width, "height": 844},
+                                     color_scheme=theme)
+                self.route(page=page)
+                page.goto(self.base, wait_until="networkidle")
+                for view in ("browse", "results"):
+                    if view == "results":
+                        self.search_and_wait(page)
+                    with self.subTest(theme=theme, width=width, view=view):
+                        state = page.evaluate(
+                            "() => ({sw: document.documentElement.scrollWidth, iw: innerWidth})")
+                        self.assertLessEqual(state["sw"], state["iw"],
+                                             f"the page scrolls sideways: {state}")
+                page.close()
+                self.pages.remove(page)
+
+
+class TestTopbarLayoutHolds(UITestCase):
+    """Only geometry catches this. The old top bar's wordmark painted under
+    the status pills at phone width -- "VulnSigh" with a badge over the
+    rest -- while every property-based check passed: right size, right
+    string, fine contrast."""
+
+    BOXES = """() => {
+      const painted = el => {
+        if (!el) return false;
+        const c = getComputedStyle(el);
+        if (c.display === 'none' || c.visibility === 'hidden') return false;
+        const b = el.getBoundingClientRect();
+        return b.width > 2 && b.height > 2;    // a visually-hidden 1px box paints nothing
+      };
+      const box = (name, el) => {
+        const b = el.getBoundingClientRect();
+        return {name, l: b.left, r: b.right, t: b.top, b: b.bottom, w: b.width};
+      };
+      const items = [
+        ['wordmark', document.querySelector('#topbar a[href="/"] > span')],
+        ['subtitle', document.querySelector('#topbar a[href="/"] > span + span')],
+        ['finder', document.querySelector('#finder')],
+        ...[...document.querySelectorAll('#topbar [role=group] > :not(form), #account > *')]
+          .map(el => [el.id || el.textContent.trim().slice(0, 24), el]),
+      ];
+      return {boxes: items.filter(([, el]) => painted(el)).map(([n, el]) => box(n, el)),
+              width: innerWidth};
+    }"""
+
+    def at(self, width):
+        page = self.new_page(viewport={"width": width, "height": 844})
+        page.goto(self.base, wait_until="networkidle")
+        return page
+
+    def test_nothing_in_the_top_bar_overlaps_at_any_width(self):
+        for width in WIDTHS:
+            page = self.at(width)
+            state = page.evaluate(self.BOXES)
+            names = [b["name"] for b in state["boxes"]]
+            with self.subTest(width=width):
+                # Either list being empty would make "no overlap" vacuous.
+                self.assertIn("wordmark", names)
+                self.assertIn("finder", names)
+                self.assertIn("theme-toggle", names)
+                self.assertIn("Sign out", names)
+                hits = [(a["name"], c["name"])
+                        for i, a in enumerate(state["boxes"])
+                        for c in state["boxes"][i + 1:]
+                        if a["l"] < c["r"] - 0.5 and c["l"] < a["r"] - 0.5
+                        and a["t"] < c["b"] - 0.5 and c["t"] < a["b"] - 0.5]
+                self.assertEqual(hits, [], f"at {width}px: {hits}")
+                outside = [b["name"] for b in state["boxes"]
+                           if b["l"] < -0.5 or b["r"] > state["width"] + 0.5]
+                self.assertEqual(outside, [], f"at {width}px these leave the screen")
+
+    def test_the_wordmark_is_never_clipped_where_it_is_shown(self):
+        """Hidden is fine; half-painted is not. No ancestor that clips may be
+        narrower than the name it holds."""
+        for width in WIDTHS:
+            page = self.at(width)
+            clipped = page.evaluate("""() => {
+              const mark = document.querySelector('#topbar a[href="/"] > span');
+              const m = mark.getBoundingClientRect();
+              const out = [];
+              for (let n = mark.parentElement; n && n.id !== 'topbar'; n = n.parentElement) {
+                const c = getComputedStyle(n);
+                if (c.overflowX === 'visible' && c.overflowY === 'visible') continue;
+                const b = n.getBoundingClientRect();
+                if (b.left > m.left + 0.5 || b.right < m.right - 0.5) out.push(n.tagName);
+              }
+              return {text: mark.textContent.trim(), width: m.width, out};
+            }""")
+            with self.subTest(width=width):
+                self.assertEqual(clipped["text"], "VulnSight")
+                self.assertGreater(clipped["width"], 60)
+                self.assertEqual(clipped["out"], [])
+
+    def test_the_finder_is_wide_enough_to_read_at_every_width(self):
+        """It is the command field. Squeezed beside the wordmark and Sign out
+        on a 320px phone it was 56px wide: one letter of the query showed,
+        and the list of matches was too narrow to read a CWE name."""
+        for width in WIDTHS:
+            page = self.at(width)
+            page.fill("#cwe-search", "sql")
+            page.wait_for_selector("#cwe-options .combo-option")
+            state = page.evaluate("""() => {
+              const field = document.querySelector('#cwe-search');
+              const style = getComputedStyle(field);
+              const pen = document.createElement('canvas').getContext('2d');
+              pen.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+              return {
+                field: field.getBoundingClientRect().width,
+                // The field must at least show what it is for.
+                needs: pen.measureText('Find a bug class or CWE').width,
+                list: document.querySelector('#cwe-options').getBoundingClientRect().width,
+              };
+            }""")
+            with self.subTest(width=width):
+                self.assertGreaterEqual(state["field"], state["needs"], f"{state}")
+                self.assertGreaterEqual(state["list"], 280, f"{state}")
+
+    def test_the_home_link_is_announced_in_full(self):
+        self.open()
+        self.assertEqual(self.page.get_attribute('#topbar a[href="/"]', "aria-label"),
+                         "VulnSight home")
 
 
 class TestAccessibility(UITestCase):
     def test_the_page_has_exactly_one_h1(self):
         self.open()
-        self.assertEqual(
-            self.page.evaluate("() => document.querySelectorAll('h1').length"), 1)
+        self.assertEqual(self.page.evaluate("() => document.querySelectorAll('h1').length"), 1)
 
     def test_labelled_containers_expose_their_label(self):
+        """aria-label is ignored on a bare <div>: role=generic prohibits it."""
         self.open()
-        # aria-label is ignored on a bare <div> (role=generic prohibits it).
-        self.assertTrue(self.page.evaluate("""() =>
-          [...document.querySelectorAll('div[aria-label]')].every(el => el.getAttribute('role'))
-        """))
+        self.search_and_wait()
+        self.assertTrue(self.page.evaluate(
+            "() => [...document.querySelectorAll('div[aria-label]')]"
+            "  .every(el => el.getAttribute('role'))"))
 
-    def test_mobile_panel_takes_focus_and_traps_it(self):
+    def test_the_result_list_is_a_listbox_with_one_selected_option(self):
         self.open()
-        page = self.new_page(viewport={"width": 390, "height": 844})
-        try:
-            page.goto(self.base, wait_until="networkidle")
-            page.click("#filters-toggle")
-            page.wait_for_function(
-                "() => document.activeElement.id === 'filters-close'", timeout=3000)
-            self.assertTrue(page.evaluate(
-                "() => document.querySelector('#workspace').inert"))
-            for _ in range(25):
-                page.keyboard.press("Tab")
-                self.assertTrue(page.evaluate(
-                    "() => !!document.activeElement.closest('#control-panel')"),
-                    "focus escaped the modal panel")
-        finally:
-            page.close()
-
-
-class TestTopbarLayoutHolds(UITestCase):
-    """The topbar's brand column is `minmax(0, 1fr)`, so it shrinks before
-    the status pills do. Nothing stopped the wordmark from painting outside
-    the box it had shrunk to, and at phone width it ran underneath the
-    pills: the page rendered "VulnSigh" with a badge over the rest. Every
-    property-based check passed while it did -- the element was the right
-    size, the text was the right string, contrast was fine. Only geometry
-    catches this, so assert on geometry."""
-
-    BOXES = """() => {
-      const pick = s => [...document.querySelectorAll(s)]
-        .filter(el => {
-          const c = getComputedStyle(el);
-          if (c.display === 'none' || c.visibility === 'hidden') return false;
-          // A visually-hidden element is clipped to 1px and paints nothing.
-          const b = el.getBoundingClientRect();
-          return b.width > 2 && b.height > 2;
-        })
-        .map(el => {
-          const b = el.getBoundingClientRect();
-          return {name: el.className || el.tagName,
-                  l: b.left, r: b.right, t: b.top, b: b.bottom};
-        });
-      // The logo as well as the wordmark: the brand column was
-      // minmax(0, 1fr), so at 320px it collapsed to 21px and the 32px mark
-      // painted straight over the first status pill.
-      // The sign-out <form> is display: contents -- no box of its own, so
-      // `> *` alone filtered it out and never looked at its button.
-      return {brand: pick('.topbar .brand-name, .topbar .logo'),
-              status: pick('.topbar .system-status > *, .topbar .signout > *')};
-    }"""
-
-    def _overlaps(self, page):
-        boxes = page.evaluate(self.BOXES)
-        hits = []
-        for a in boxes["brand"]:
-            for c in boxes["status"]:
-                if (a["l"] < c["r"] and c["l"] < a["r"]
-                        and a["t"] < c["b"] and c["t"] < a["b"]):
-                    hits.append((a["name"], c["name"]))
-        return hits, boxes
-
-    def _at(self, width, height=844):
-        page = self.new_page(viewport={"width": width, "height": height})
-        page.goto(self.base, wait_until="networkidle")
-        return page
-
-    # The signed-in topbar's Sign out pill used to cut the wordmark at
-    # 470-480 and 610-670px and put the logo under a pill at 490-570px.
-    def test_the_brand_never_paints_under_the_status_pills(self):
-        self.open()
-        # 520 and 640 sit inside the ranges the Sign out pill broke; the
-        # old samples stepped straight over both.
-        for width in (320, 360, 390, 414, 460, 480, 520, 640, 700, 900, 1400):
-            page = self._at(width)
-            try:
-                hits, boxes = self._overlaps(page)
-                # Either list being empty makes `hits` empty too, so hiding
-                # the brand entirely would satisfy "it never overlaps".
-                self.assertTrue(boxes["brand"], f"no brand painted at {width}px")
-                self.assertTrue(boxes["status"], f"no status pills at {width}px")
-                self.assertEqual(
-                    hits, [],
-                    f"at {width}px the brand overlaps the status pills: {hits}")
-                self.assertFalse(
-                    page.evaluate("() => document.documentElement.scrollWidth"
-                                  " > window.innerWidth + 1"),
-                    f"the page scrolls horizontally at {width}px")
-            finally:
-                page.close()
-
-    def test_the_wordmark_is_never_cut_off_where_it_is_shown(self):
-        """Hidden is fine; half-painted is not. Where the name is on screen
-        it must fit the box it is given."""
-        self.open()
-        shown_somewhere = False
-        for width in (320, 390, 414, 480, 520, 640, 700, 900, 1400):
-            page = self._at(width)
-            try:
-                state = page.evaluate("""() => {
-                  const el = document.querySelector('.brand-name');
-                  const b = el.getBoundingClientRect();
-                  return {shown: b.width > 2,
-                          scrollW: el.scrollWidth, clientW: el.clientWidth};
-                }""")
-                if state["shown"]:
-                    shown_somewhere = True
-                    self.assertLessEqual(
-                        state["scrollW"], state["clientW"] + 1,
-                        f"at {width}px the wordmark overflows its box")
-            finally:
-                page.close()
-        # Hiding it at every width would satisfy "never cut off where shown".
-        self.assertTrue(shown_somewhere,
-                        "the wordmark is never shown at any width")
-
-    def test_the_brand_link_is_still_announced_in_full_when_hidden(self):
-        """At narrow widths the name is clipped out of view rather than
-        removed, so the home link does not degrade to just "VS"."""
-        self.open()
-        page = self._at(390)
-        try:
-            self.assertIn("VulnSight", page.evaluate(
-                "() => document.querySelector('.brand').textContent"))
-        finally:
-            page.close()
-
-    def test_a_disabled_action_does_not_keep_its_warning_colour(self):
-        """`button.warn-btn` is declared after `button:disabled` at equal
-        specificity, so "Retry failed" stayed full amber while unclickable --
-        the loudest control on an empty page, and not clickable."""
-        self.open()
+        self.search_and_wait()
         state = self.page.evaluate("""() => {
-          const el = document.getElementById('retry-btn');
-          const faint = getComputedStyle(document.documentElement)
-            .getPropertyValue('--faint').trim();
-          const probe = document.createElement('span');
-          probe.style.color = faint;
-          document.body.appendChild(probe);
-          const want = getComputedStyle(probe).color;
-          probe.remove();
-          return {disabled: el.disabled, color: getComputedStyle(el).color,
-                  want, cursor: getComputedStyle(el).cursor};
+          const list = document.querySelector('#results');
+          const options = [...list.querySelectorAll('[role=option]')];
+          return {role: list.getAttribute('role'), label: list.getAttribute('aria-label'),
+                  options: options.length,
+                  selected: options.filter(o => o.getAttribute('aria-selected') === 'true').length,
+                  busy: list.getAttribute('aria-busy')};
         }""")
-        self.assertTrue(state["disabled"], "retry should be disabled with no results")
-        self.assertEqual(state["color"], state["want"],
-                         "a disabled button must not keep its accent colour")
-        self.assertEqual(state["cursor"], "not-allowed")
+        self.assertEqual(state, {"role": "listbox", "label": "Advisories", "options": 4,
+                                 "selected": 1, "busy": "false"})
+
+    def test_the_skip_link_leads_to_the_results(self):
+        self.open()
+        self.page.keyboard.press("Tab")
+        self.assertEqual(self.page.evaluate("() => document.activeElement.className"), "skip-link")
+        self.assertTrue(self.page.locator(".skip-link").is_visible(),
+                        "the skip link shows itself when focused")
+
+    def test_the_spend_dialog_is_a_labelled_modal(self):
+        self.open()
+        self.search_and_wait()
+        self.page.click("#ai-btn")
+        self.spend_dialog()
+        state = self.page.evaluate("""() => {
+          const d = document.querySelector('#spend-dialog');
+          return {modal: d.matches(':modal'), label: d.getAttribute('aria-labelledby'),
+                  title: document.getElementById(d.getAttribute('aria-labelledby')).textContent};
+        }""")
+        self.assertEqual(state, {"modal": True, "label": "spend-title",
+                                 "title": "Classify with AI?"})
+        self.answer_spend(False)
 
 
 class TestNothingLeaksToTheWindow(UITestCase):
-    """static/app.js had no wrapper, so every function and every piece of
-    its state was a property of `window`. That is not theoretical: `let AI
-    = {}` shares a name with the browser's own `AI` global, and anything
-    the platform adds later is free to collide with the other ~79."""
+    """The old static/app.js had no wrapper, so every function and every
+    piece of its state was a property of `window` -- `let AI = {}` shared a
+    name with the browser's own `AI` global. The bundle is an IIFE now."""
 
-    # Names the file defines at its top level. If the wrapper goes, these
-    # are the first things to appear on window.
-    EXPECTED_PRIVATE = [
-        "AI", "LAST", "SEARCH_META", "CLASSES", "POPULAR", "PICKED", "ENTRIES",
-        "search", "renderCard", "renderSummary", "renderHistory", "toast",
-        "esc", "safeUrl", "safeAttr", "classHaystack", "classEntries",
-        "scoreEntry", "pickEntry", "setFilterPanel", "focusAnchor",
-        "restoreFocus", "refreshPackages", "sanitizeCategories",
-        "stateSignature", "relativeTime", "publishedWindow", "refineAI",
+    PRIVATE = [
+        "CLASSES", "CLASS_KEYS", "catalog", "Catalog", "HISTORY_KEY", "ORIGIN",
+        "items", "verdicts", "selectedId", "pickedCwes", "comboMatches",
+        "search", "render", "renderDetail", "renderSummary", "renderHistory",
+        "selectRow", "moveSelection", "classifyAll", "classifyIds", "confirmSpend",
+        "searchAndClassify", "doExport", "applyState", "formState", "pickEntry",
+        "setFilters", "toast", "esc", "safeUrl", "apiPost", "trapTab", "rowHtml",
+        "detailHtml", "registerHtml", "loadHistory", "stateSignature",
     ]
 
-    def test_app_js_puts_nothing_on_window(self):
+    def test_the_bundle_puts_nothing_on_window(self):
         self.open()
         leaked = self.page.evaluate(
             "names => names.filter(n => Object.prototype.hasOwnProperty.call(window, n))",
-            self.EXPECTED_PRIVATE)
-        self.assertEqual(leaked, [], f"app.js leaked {leaked} onto window")
-
-    def test_the_page_still_works_under_strict_mode(self):
-        """The wrapper brought 'use strict' with it, which turns silent
-        failures (assigning to an undeclared name, writing a read-only
-        property) into thrown errors. If any of those existed, the page
-        would break where it previously limped."""
-        errors = []
-        self.page.on("pageerror", lambda e: errors.append(str(e)))
-        self.open()
-        # Exercise the paths that write state: the picker, a class tick, the
-        # theme cycle and the history list. Under sloppy mode an assignment
-        # to an undeclared or read-only name here would be silent.
-        self.page.fill("#cwe-search", "idor")
-        self.page.wait_for_timeout(250)
-        self.page.keyboard.press("Escape")
-        box = self.page.query_selector("#class-list input[type=checkbox]")
-        if box:
-            box.click()
-        toggle = self.page.query_selector("#theme-toggle")
-        if toggle:
-            for _ in range(3):
-                toggle.click()
-                self.page.wait_for_timeout(80)
-        self.page.wait_for_timeout(200)
-        self.assertEqual(errors, [], f"strict mode surfaced: {errors}")
+            self.PRIVATE)
+        self.assertEqual(leaked, [])
 
     def test_the_boot_payload_is_the_only_thing_the_server_sets(self):
         self.open()
-        self.assertTrue(self.page.evaluate(
-            "() => Object.prototype.hasOwnProperty.call(window, 'BOOT')"),
-            "window.BOOT is the server->client contract and must stay")
+        boot = self.page.evaluate("() => Object.keys(window.BOOT).sort()")
+        self.assertEqual(boot, ["AI_CALL_BUDGET", "AI_CONFIGURED", "CLASSES",
+                                "HISTORY_SCOPE", "OSV_SUPPORTED", "POPULAR"])
 
 
-class TestTheOpeningScreenIsTheTaxonomy(UITestCase):
-    """The workspace used to open on a centred card of instructions -- a
-    headline, a paragraph, three numbered steps and a tip telling you to go
-    and tick a class in a 320px rail you then had to scroll -- with the rest
-    of the pane empty. It opens on the classes themselves now, and picking
-    one is a click.
+class TestThePageKeepsItsPolicy(UITestCase):
+    """The CSP refuses inline styles and scripts without the nonce. A
+    violation is reported as a console error, which every test fails on --
+    this class proves that detector works, then drives a whole session
+    through it."""
 
-    These assert the behaviour, not the look: every class is offered, the
-    map and the rail cannot disagree, and the thing is operable by keyboard.
-    """
-
-    def _map(self):
-        return self.page.evaluate("""() => ({
-          tiles: [...document.querySelectorAll('.map-class')].map(b => b.dataset.class),
-          picked: [...document.querySelectorAll('.map-class.is-picked')]
-            .map(b => b.dataset.class).sort(),
-          pressed: [...document.querySelectorAll('.map-class[aria-pressed="true"]')]
-            .map(b => b.dataset.class).sort(),
-          boxes: [...document.querySelectorAll('input[name=category]:checked')]
-            .map(c => c.value).sort(),
-          groups: [...document.querySelectorAll('.map-group-name')]
-            .map(h => h.textContent.trim()),
-        })""")
-
-    def test_every_bug_class_is_on_the_opening_screen(self):
+    def test_the_detector_sees_a_violation(self):
+        self.tolerated_errors += ["CSP violation", "Content Security Policy"]
         self.open()
-        state = self._map()
-        count = self.page.evaluate("() => window.BOOT.CLASSES.length")
-        self.assertEqual(len(state["tiles"]), count,
-                         "the map does not offer every class")
-        self.assertEqual(len(set(state["tiles"])), count, "a class is listed twice")
-        self.assertTrue(state["groups"], "classes are not grouped by family")
-
-    def test_the_map_and_the_rail_can_never_disagree(self):
-        """Both are views of the same checkboxes. If they drift, the page
-        shows one selection and searches another."""
-        self.open()
-        for key in ("xss", "sqli", "ssrf"):
-            self.page.click(f'.map-class[data-class="{key}"]')
-            self.page.wait_for_timeout(150)
-            state = self._map()
-            with self.subTest(after=key):
-                self.assertEqual(state["picked"], state["boxes"])
-                self.assertEqual(state["pressed"], state["boxes"])
-                self.assertIn(key, state["boxes"])
-
-    def test_a_second_click_removes_the_class(self):
-        """A one-way door with no visible way back is not a toggle."""
-        self.open()
-        self.page.click('.map-class[data-class="xss"]')
-        self.page.wait_for_timeout(150)
-        self.assertIn("xss", self._map()["boxes"])
-        self.page.click('.map-class[data-class="xss"]')
-        self.page.wait_for_timeout(150)
-        self.assertNotIn("xss", self._map()["boxes"])
-
-    def test_picking_a_class_leaves_focus_where_it_was_clicked(self):
-        """pickEntry() hands focus to the rail's search box, which is right
-        when you got there by typing and wrong when you got there by
-        clicking a tile -- it throws a keyboard user across the page."""
-        self.open()
-        self.page.click('.map-class[data-class="sqli"]')
+        self.page.evaluate("() => document.body.setAttribute('style', 'color: red')")
         self.page.wait_for_timeout(200)
-        self.assertEqual(
-            self.page.evaluate("() => document.activeElement.dataset.class"), "sqli")
+        self.assertTrue(any("CSP violation: style-src" in e for e in self.errors),
+                        f"an inline style raised no violation: {self.errors}")
 
-    def test_the_map_is_operable_from_the_keyboard(self):
-        self.open()
-        picked = self.page.evaluate("""() => {
-          const tile = document.querySelector('.map-class[data-class="xss"]');
-          tile.focus();
-          return document.activeElement === tile;
-        }""")
-        self.assertTrue(picked, "a tile cannot take focus")
+    def test_a_whole_session_raises_no_violation_and_no_error(self):
+        self.open(is_match=_even_ids_match)
+        self.page.fill("#cwe-search", "idor")
+        self.page.wait_for_selector("#cwe-options .combo-option")
         self.page.keyboard.press("Enter")
-        self.page.wait_for_timeout(200)
-        self.assertIn("xss", self._map()["boxes"])
-
-    def test_each_class_states_how_many_cwes_it_covers(self):
-        """How wide a net the class casts, once you have found the one you
-        mean. It is the entry's second and last fact: the track that drew
-        the same number as a length is gone."""
-        self.open()
-        counts = self.page.evaluate(
-            "() => [...document.querySelectorAll('.map-count')].map(e => e.textContent.trim())")
-        self.assertTrue(counts)
-        for text in counts:
-            self.assertRegex(text, r"^\d+ CWEs?$", f"unreadable count: {text!r}")
-
-    def test_running_a_search_replaces_the_map_with_results(self):
-        """The map is the opening screen, not a permanent fixture."""
-        self.open()
-        self.page.evaluate("""() => {
-          document.querySelector('#results').innerHTML = '<div class="card"></div>';
-        }""")
-        self.assertEqual(
-            self.page.evaluate("() => document.querySelectorAll('.map-class').length"), 0)
-        # And re-rendering the selection must not crash with the map gone.
-        self.page.evaluate("""() => {
-          const box = document.querySelector('input[name=category]');
-          box.checked = !box.checked;
-          box.dispatchEvent(new Event('change', {bubbles: true}));
-        }""")
-        self.page.wait_for_timeout(150)
-
-
-class TestTheTaxonomyIsOnScreenOnce(UITestCase):
-    """At rest the page printed all twenty-nine bug classes twice: once as
-    the workspace map, and again as a rail list carrying a description
-    under every label.
-
-    Measured on the landing page before this changed: every class name
-    rendered twice over, fourteen family headings for seven families, 444
-    painted elements, 200 of which carried text and 188 of those at 13px
-    or smaller -- and 5542 characters of it inside a 320px rail, against
-    1415 in the workspace, which has five times the width to spend.
-
-    A second copy of the taxonomy is not a second way in; it is the same
-    way in, printed twice. So the map is the taxonomy and the rail list is
-    the control that edits it, shipped shut. The fold hides controls and
-    not state: what is ticked is named directly above it, as Query-target
-    chips."""
-
-    def _painted_class_names(self):
-        """Count the nodes whose own text is exactly a bug-class name.
-
-        checkVisibility, not a bounding box: a closed <details> hides its
-        content with content-visibility, under which descendants go on
-        reporting the box they last had -- so a rect-based probe counts a
-        folded list as painted and measures nothing at all."""
-        return self.page.evaluate("""() => {
-          const labels = new Set(window.BOOT.CLASSES.map(c => c.label));
-          const own = el => [...el.childNodes].filter(n => n.nodeType === 3)
-            .map(n => n.textContent.trim()).join(' ').trim();
-          return [...document.querySelectorAll('body *')].filter(el =>
-            labels.has(own(el)) && el.checkVisibility({
-              checkVisibilityCSS: true, contentVisibilityAuto: true,
-              opacityProperty: true, visibilityProperty: true})).length;
-        }""")
-
-    def test_a_class_name_is_painted_once_per_place_it_means_something(self):
-        self.open()
-        total = self.page.evaluate("() => window.BOOT.CLASSES.length")
-        chips = self.page.evaluate(
-            "() => document.querySelectorAll('#selected-chips .chip-class').length")
-        self.assertGreater(chips, 0, "the fixture starts with nothing selected")
-        self.assertEqual(
-            self._painted_class_names(), total + chips,
-            "the taxonomy is on screen more than once: a class name belongs "
-            "to the map, and a selected one also to its Query-target chip")
-
-    def test_the_rail_list_is_not_painted_until_it_is_asked_for(self):
-        self.open()
-        self.assertFalse(
-            self.page.eval_on_selector("#taxonomy-list", "el => el.checkVisibility()"),
-            "the rail's copy of the taxonomy is on screen at rest")
-        self.open_classes()
-        self.assertTrue(
-            self.page.eval_on_selector("#taxonomy-list", "el => el.checkVisibility()"),
-            "opening the fold does not reveal the list")
-
-    def test_the_folded_list_still_drives_the_query(self):
-        """A fold that quietly stopped working would look identical."""
-        self.open()
-        self.open_classes()
-        self.page.eval_on_selector(
-            'input[name=category][value="xss"]',
-            "el => { el.checked = true;"
-            "        el.dispatchEvent(new Event('change', {bubbles: true})); }")
-        self.page.wait_for_timeout(150)
-        self.assertTrue(
-            self.page.evaluate(
-                "() => !!document.querySelector("
-                "'.map-class[data-class=\"xss\"].is-picked')"),
-            "ticking in the rail did not reach the map")
-
-    def test_the_rail_list_carries_one_line_per_class(self):
-        """The description under every label -- up to five lines at 11px,
-        twenty-nine times -- was the largest block of small grey text on
-        the page. It is on `title`, on the map entry beside it, and in
-        docs/bug-classes.md, which has the width for a sentence."""
-        self.open()
-        self.open_classes()
-        state = self.page.evaluate("""() => ({
-          items: document.querySelectorAll('#taxonomy-list .taxonomy-item').length,
-          descriptions: document.querySelectorAll(
-            '#taxonomy-list .taxonomy-item .c-desc').length,
-          titled: [...document.querySelectorAll('#taxonomy-list .taxonomy-item')]
-            .filter(el => (el.getAttribute('title') || '').length > 20).length,
-        })""")
-        self.assertGreater(state["items"], 20)
-        self.assertEqual(state["descriptions"], 0,
-                         "the description block is back in the rail")
-        self.assertEqual(state["titled"], state["items"],
-                         "a class lost its description without gaining a title")
-
-    def test_labels_start_and_counts_end_on_the_same_line_in_a_row(self):
-        """The rhythm the tracks used to break.
-
-        Labels wrap to one line or two, so any single alignment leaves the
-        other end of the entry ragged: top-align and the counts scatter,
-        centre and both scatter by half a line. Pushed to the two edges,
-        every label in a row starts on one line and every count ends on
-        another -- which is what makes four columns read as a grid rather
-        than as 29 loose scraps."""
-        self.open()
-        rows = self.page.evaluate("""() => {
-          const rows = {};
-          document.querySelectorAll('.map-class').forEach(el => {
-            const box = el.getBoundingClientRect();
-            const key = `${el.closest('.map-grid').className}@${Math.round(box.top)}`;
-            const label = el.querySelector('.map-label').getBoundingClientRect();
-            const count = el.querySelector('.map-count').getBoundingClientRect();
-            (rows[key] = rows[key] || []).push(
-              {key: el.dataset.class, label: label.top, count: count.bottom});
-          });
-          return Object.values(rows).filter(r => r.length > 1);
-        }""")
-        self.assertTrue(rows, "no row holds more than one class to compare")
-        wrapped = [r for r in rows
-                   if max(e["count"] for e in r) - min(e["count"] for e in r) > 0.5
-                   or max(e["label"] for e in r) - min(e["label"] for e in r) > 0.5]
-        self.assertEqual(
-            [[e["key"] for e in r] for r in wrapped], [],
-            "a row's labels or counts sit on different lines")
-
-
-class TestTheFilterDrawerIsOpaque(UITestCase):
-    """Below the panel breakpoint the rail stops being a column of the page
-    and becomes a panel over it. The rule that makes that happen set
-    position, z-index and a shadow, and never a background -- so the base
-    `background: none`, which is right for a desktop column sharing the
-    page's surface, left the phone drawer transparent and the class map
-    read straight through the controls on top of it.
-
-    `--rail-bg` was declared in all four theme blocks and referenced
-    nowhere, which is how this survived: nothing looks at a colour token
-    with no users."""
-
-    def _drawer_background(self, page):
-        return page.eval_on_selector(
-            ".control-rail", "el => getComputedStyle(el).backgroundColor")
-
-    @staticmethod
-    def _alpha(colour):
-        parts = re.findall(r"[\d.]+", colour)
-        return float(parts[3]) if len(parts) > 3 else (1.0 if parts else 0.0)
-
-    def test_the_open_drawer_hides_the_page_behind_it(self):
-        self.open()
-        for width in (320, 390, 700, 899):
-            page = self.new_page(viewport={"width": width, "height": 844})
-            try:
-                page.goto(self.base, wait_until="networkidle")
-                page.click("#filters-toggle")
-                page.wait_for_selector(".control-rail", state="visible")
-                colour = self._drawer_background(page)
-                self.assertGreaterEqual(
-                    self._alpha(colour), 0.9,
-                    f"at {width}px the filter drawer paints {colour}; the "
-                    f"page shows through the controls")
-            finally:
-                page.close()
-
-    def test_the_desktop_rail_stays_part_of_the_page(self):
-        """The other half of the same decision: above the breakpoint the
-        rail must *not* pick up a fill, or it becomes a second surface."""
-        self.open()
-        self.assertEqual(self._alpha(self._drawer_background(self.page)), 0.0,
-                         "the desktop rail has grown a panel fill")
-
-
-class TestTheCommandBarArrivesWithTheData(UITestCase):
-    """Refine with AI, Retry failed, Confirmed only and Export were all on
-    screen and all disabled before anything had been searched for -- four
-    dead controls above the fold, which reads as a broken page rather than
-    an early one. They are absent now until a search has run."""
-
-    def _bar_is_painted(self):
-        return self.page.eval_on_selector(
-            ".result-command",
-            "el => getComputedStyle(el).display !== 'none'")
-
-    def test_the_bar_is_not_painted_before_a_search(self):
-        self.open()
-        self.assertEqual(
-            self.page.eval_on_selector("#workspace", "el => el.dataset.view"),
-            "browse")
-        self.assertFalse(self._bar_is_painted(),
-                         "the command bar is on screen with nothing to act on")
-
-    def test_the_bar_arrives_with_the_results(self):
-        self.open()
+        self.click_class("xss")
+        self.open_filters()
+        self.page.check("input[name=source][value=nvd]")
+        self.close_filters()
         self.search_and_wait()
-        self.assertEqual(
-            self.page.eval_on_selector("#workspace", "el => el.dataset.view"),
-            "results")
-        self.assertTrue(self._bar_is_painted(),
-                        "the command bar never arrived")
-
-    def test_a_refused_query_leaves_the_page_browsing(self):
-        """The switch fires when the search starts, which has to be after
-        the validation bail-outs: a query with no source selected never
-        runs, so the bar would arrive with nothing behind it and stay."""
-        self.open()
-        self.page.eval_on_selector_all(
-            "input[name=source]",
-            "els => els.forEach(el => { el.checked = false;"
-            "  el.dispatchEvent(new Event('change', {bubbles: true})); })")
-        self.page.click("#search-btn")
-        self.page.wait_for_selector(".toast")
-        self.assertEqual(
-            self.page.eval_on_selector("#workspace", "el => el.dataset.view"),
-            "browse", "a refused query switched the page to results")
-
-
-class TestAFoldedSectionStillStatesItsValue(UITestCase):
-    """Sources and Options ship collapsed. Folding a control away is only
-    honest if the setting stays on screen -- otherwise the rail hides state
-    rather than clutter, and a query can run against OSV's ~220MB npm
-    export with nothing in the rail saying so."""
-
-    def _fold_value(self, slot):
-        return self.page.eval_on_selector(slot, "el => el.textContent.trim()")
-
-    def test_the_shut_sections_name_their_current_setting(self):
-        self.open()
-        folded = self.page.eval_on_selector_all(
-            ".control-fold", "els => els.map(e => e.open)")
-        self.assertEqual(folded, [False, False, False],
-                         "the folding sections did not ship shut")
-        self.assertEqual(self._fold_value("#sources-value"), "GHSA")
-        self.assertIn("100 results", self._fold_value("#options-value"))
-
-    def test_the_fold_with_no_value_has_its_setting_on_screen_anyway(self):
-        """Three sections fold and only two carry a value, which looks like
-        the rule above being broken once. The rule is that a fold may hide
-        controls and never state -- and the bug-class fold's state is named
-        directly above it, as Query-target chips. A value on that heading
-        would be the third printing of one selection, which is the thing
-        this pass took off the page rather than added to it."""
-        self.open()
-        state = self.page.evaluate("""() => ({
-          has_value: !!document.querySelector('.class-fold .fold-value'),
-          chips: [...document.querySelectorAll('#selected-chips .chip-class')]
-            .map(c => c.textContent.replace(/\u00d7/g, '').trim())
-            .filter(Boolean),
-          ticked: [...document.querySelectorAll('input[name=category]:checked')]
-            .map(c => c.value),
-          labels: window.BOOT.CLASSES.reduce(
-            (m, c) => (m[c.key] = c.label, m), {}),
-        })""")
-        self.assertFalse(state["has_value"],
-                         "the bug-class fold grew a value its chips already say")
-        self.assertEqual(len(state["chips"]), len(state["ticked"]),
-                         "a ticked class has no chip naming it")
-        for key in state["ticked"]:
-            self.assertIn(state["labels"][key], state["chips"],
-                          f"{key} is ticked behind a shut fold and named nowhere")
-
-    def test_ticking_a_source_updates_the_heading(self):
-        self.open()
-        self.page.eval_on_selector(
-            "input[name=source][value=nvd]",
-            "el => { el.checked = true;"
-            "        el.dispatchEvent(new Event('change', {bubbles: true})); }")
-        self.assertEqual(self._fold_value("#sources-value"), "GHSA + NVD")
-
-    def test_replaying_a_saved_search_rewrites_the_headings(self):
-        """applyState() writes straight to .value and .checked, which fires
-        no change event, so the headings would otherwise still describe the
-        query the replay just replaced."""
-        self.open()
-        self.set_option("#max_results", "25")
-        self.page.eval_on_selector_all(
-            ".control-fold", "els => els.forEach(e => { e.open = false; })")
-        self.assertIn("25 results", self._fold_value("#options-value"))
-        # Record the search first; the history row is what gets replayed.
-        self.search_and_wait()
-
-        # Now move the controls behind the app's back -- .value and .checked
-        # fire no change event, which is exactly what applyState() does.
-        self.page.evaluate("""() => {
-          document.querySelector('#max_results').value = '200';
-          const nvd = document.querySelector('input[name=source][value=nvd]');
-          nvd.checked = true;
-          nvd.dispatchEvent(new Event('change', {bubbles: true}));
-        }""")
-        self.assertEqual(self._fold_value("#sources-value"), "GHSA + NVD")
-
-        # Replaying through the app's own path, not by poking the controls.
-        self.page.click("#history-list .history-run")
-        self.page.wait_for_selector(".card")
-        self.assertIn("25 results", self._fold_value("#options-value"))
-        self.assertEqual(self._fold_value("#sources-value"), "GHSA")
+        self.page.keyboard.press("j")
+        self.classify_all()
+        self.page.check("#only_match")
+        self.page.click("#theme-toggle")
+        self.page.click("#theme-toggle")
+        self.page.wait_for_timeout(300)
+        self.assertEqual(self.errors, [])
 
 
 if __name__ == "__main__":

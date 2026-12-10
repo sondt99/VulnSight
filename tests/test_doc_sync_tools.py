@@ -176,6 +176,9 @@ class TestModuleMapSync(unittest.TestCase):
                                ("cvss.py", "modules/cvss.py"),
                                ("app.js", "static/app.js"),
                                ("index.html", "templates/index.html"),
+                               ("build.mjs", "frontend/build.mjs"),
+                               ("src/main.ts", "frontend/src/main.ts"),
+                               ("styles/app.css", "frontend/styles/app.css"),
                                ("sync_module_map.py", "tools/sync_module_map.py")):
             with self.subTest(name=name):
                 path = sync_module_map.resolve(name)

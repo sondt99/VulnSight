@@ -1,0 +1,12 @@
+{
+  // Type-checks the frontend unit tests against the sources they import, so a
+  // changed signature fails here instead of passing a test with the wrong
+  // arguments. Node strips the types at run time without checking them.
+  //
+  //   npx tsc -p tests/frontend/tsconfig.json
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "types": ["node"]
+  },
+  "include": ["./**/*.ts", "../../frontend/src/**/*.ts"]
+}

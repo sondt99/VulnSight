@@ -13,6 +13,17 @@ function date(value: string | null | undefined): string {
   return esc((value ?? '').slice(0, 10));
 }
 
+/** A link when the URL is http(s); otherwise the text alone. A `javascript:`
+ * reference rendered as a link to "#" still looked clickable and did
+ * nothing, which reads as a broken page rather than a refused URL. */
+function linkOrText(url: unknown, text: string, origin: string, cls = ''): string {
+  const href = safeUrl(url, origin);
+  const attr = cls ? ` class="${cls}"` : '';
+  return href === '#'
+    ? `<span${attr}>${esc(text)}</span>`
+    : `<a${attr} href="${href}" target="_blank" rel="noopener noreferrer">${esc(text)}</a>`;
+}
+
 function percent(value: number): string {
   return `${(value * 100).toFixed(2)}%`;
 }
@@ -81,7 +92,7 @@ function verdictBlock(a: Advisory, v: Verdict | undefined): string {
     <div class="verdict-head">
       <span class="verdict-state">${state}</span>
       ${v.vuln_type ? `<span>${esc(v.vuln_type)}</span>` : ''}
-      <span class="ml-auto font-semibold tabular-nums">${pct}% confidence</span>
+      <span class="ml-auto font-semibold">${pct}% confidence</span>
     </div>
     <progress class="meter" max="100" value="${pct}" aria-label="AI confidence ${pct}%"></progress>
     ${v.reason ? `<p class="verdict-reason">${esc(v.reason)}</p>` : ''}
@@ -101,8 +112,8 @@ export function detailEmptyHtml(): string {
 export function detailHtml(a: Advisory, v: Verdict | undefined, origin: string): string {
   const sev = safeSeverity(a.severity);
   const cve = a.cve_id
-    ? `<a href="https://nvd.nist.gov/vuln/detail/${encodeURIComponent(a.cve_id)}" target="_blank" rel="noopener noreferrer">${esc(a.cve_id)}</a>`
-    : '<span class="text-muted">no CVE</span>';
+    ? `<a class="font-mono text-meta" href="https://nvd.nist.gov/vuln/detail/${encodeURIComponent(a.cve_id)}" target="_blank" rel="noopener noreferrer">${esc(a.cve_id)}</a>`
+    : '<span class="text-meta text-muted">no CVE</span>';
   const flags = [
     a.kev ? '<span class="flag flag-kev">Exploited in the wild (CISA KEV)</span>' : '',
     a.withdrawn_at ? `<span class="flag">Withdrawn ${date(a.withdrawn_at)}</span>` : '',
@@ -113,22 +124,24 @@ export function detailHtml(a: Advisory, v: Verdict | undefined, origin: string):
   const pkgs = (a.packages ?? []).map((p) => `<tr>
       <td><span class="text-muted">${esc(p.ecosystem)}</span> ${esc(p.name)}</td>
       <td class="font-mono text-meta">${esc(p.vulnerable_version_range || '')}</td>
-      <td class="font-mono text-meta">${esc(p.first_patched_version || 'none yet')}</td></tr>`).join('');
+      <td class="text-meta">${p.first_patched_version
+        ? `<span class="font-mono">${esc(p.first_patched_version)}</span>`
+        : '<span class="text-muted">none yet</span>'}</td></tr>`).join('');
   const cvss = finiteOrNull(a.cvss_score);
   const epss = finiteOrNull(a.epss_percentage);
   const percentile = finiteOrNull(a.epss_percentile);
   const bySource = Object.entries(a.severity_by_source ?? {})
     .map(([src, s]) => `${esc(src.toUpperCase())} ${esc(s)}`).join(', ');
   const refs = (a.references ?? []).slice(0, 25).map((r) =>
-    `<li><a href="${safeUrl(r, origin)}" target="_blank" rel="noopener noreferrer">${esc(r)}</a></li>`).join('');
+    `<li>${linkOrText(r, String(r ?? ''), origin)}</li>`).join('');
   const sources = (a.sources ?? [a.source]).filter(Boolean).map((s) => esc(String(s).toUpperCase())).join(', ');
   return `<article class="px-4 py-5 lg:px-8" data-id="${esc(a.advisory_id)}">
     <button class="btn btn-quiet -ml-2 mb-3 split:hidden" type="button" data-close-detail>Back to results</button>
     <div class="flex flex-wrap items-center gap-2"><span class="sev" data-sev="${sev}">${esc(sev)}</span>${flags}</div>
     <h2 class="mt-2 max-w-[48ch] font-serif text-detail tracking-tight">${esc(a.summary || a.advisory_id)}</h2>
     <div class="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-muted">
-      <a class="font-mono text-meta text-ink" href="${safeUrl(a.html_url, origin)}" target="_blank" rel="noopener noreferrer">${esc(a.ghsa_id || a.advisory_id)}</a>
-      <span class="font-mono text-meta">${cve}</span>
+      ${linkOrText(a.html_url, String(a.ghsa_id || a.advisory_id), origin, 'font-mono text-meta text-ink')}
+      ${cve}
       <span>Published <time datetime="${date(a.published_at)}">${date(a.published_at)}</time></span>
       ${a.updated_at ? `<span>Updated ${date(a.updated_at)}</span>` : ''}
     </div>

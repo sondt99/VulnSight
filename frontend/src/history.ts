@@ -29,12 +29,28 @@ export function stateSignature(state: SearchState): string {
   ]);
 }
 
+const QUERY_STRINGS = ['ecosystem', 'severity', 'affects', 'published', 'sort', 'direction', 'type'] as const;
+
+/** A stored query the page can label and replay without throwing. Checking
+ * only that one category survived let a numeric `sort` or a string `sources`
+ * through, and renderHistory() runs before the rest of the page starts. */
+function isQuery(value: unknown, classKeys: Set<string>): value is SearchState {
+  if (!value || typeof value !== 'object') return false;
+  const q = value as Record<string, unknown>;
+  const categories = q['categories'];
+  const sources = q['sources'];
+  return Array.isArray(categories) && categories.every((c) => typeof c === 'string')
+    && sanitizeCategories(categories, classKeys).length > 0
+    && Array.isArray(sources) && sources.every((s) => typeof s === 'string')
+    && QUERY_STRINGS.every((k) => q[k] === undefined || typeof q[k] === 'string');
+}
+
 export function loadHistory(storage: Storage | null, key: string, classKeys: Set<string>): HistoryEntry[] {
   try {
     const raw: unknown = JSON.parse(storage?.getItem(key) || '[]');
     if (!Array.isArray(raw)) return [];
     return raw.filter((e): e is HistoryEntry => Boolean(e) && typeof e.sig === 'string'
-      && Boolean(e.query) && sanitizeCategories(e.query.categories, classKeys).length > 0);
+      && isQuery(e.query, classKeys));
   } catch {
     return [];
   }

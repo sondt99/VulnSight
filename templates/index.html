@@ -25,15 +25,17 @@
   <h1 class="sr-only">VulnSight — vulnerability advisory search by bug class and CWE</h1>
 
   <header class="sticky top-0 z-30 border-b border-rule bg-ground/95 backdrop-blur" id="topbar">
-    <div class="mx-auto flex h-14 max-w-[100rem] items-center gap-4 px-4 lg:px-6">
+    <!-- Below sm the finder takes a row of its own: squeezed between the
+         wordmark and Sign out on a phone it was one letter wide. -->
+    <div class="mx-auto flex min-h-14 max-w-[100rem] flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2 sm:h-14 sm:flex-nowrap sm:py-0 lg:px-6">
       <a class="flex shrink-0 items-baseline gap-2 no-underline" href="/" aria-label="VulnSight home">
         <span class="font-serif text-heading font-semibold tracking-tight">VulnSight</span>
         <span class="hidden text-meta text-muted xl:inline">advisories by bug class</span>
       </a>
 
-      <div class="cwe-finder relative min-w-0 flex-1 md:max-w-xl" id="finder">
+      <div class="relative order-last w-full min-w-0 sm:order-none sm:w-auto sm:flex-1 md:max-w-xl" id="finder">
         <label class="sr-only" for="cwe-search">Find a bug class or CWE</label>
-        <div class="flex h-9 items-center gap-2 rounded-sm border border-rule-strong bg-panel px-3 focus-within:border-ink">
+        <div class="finder-field flex h-9 items-center gap-2 rounded-sm border border-rule-strong bg-panel px-3">
           <svg class="size-4 flex-none text-muted" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="m10.5 10.5 3 3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
           <input id="cwe-search" class="h-full min-w-0 flex-1 bg-transparent outline-none placeholder:text-faint"
                  type="text" role="combobox" autocomplete="off" spellcheck="false"
@@ -47,14 +49,17 @@
         <ul class="combo-list" id="cwe-options" role="listbox" aria-label="Matching bug classes and CWEs" hidden></ul>
       </div>
 
+      <!-- Between md and lg the state words are read out but not drawn: the
+           dot's shape (filled, or a ring) carries the state, and the width
+           goes to the finder, which was 128px wide at 768. -->
       <div class="ml-auto flex shrink-0 items-center gap-1" role="group" aria-label="Status and account">
         <span class="hidden items-center gap-1.5 px-2 text-meta md:flex" title="{{ 'GitHub CLI is authenticated' if gh_ok else 'GitHub CLI is not authenticated: GHSA searches will fail' }}">
           <span class="dot {{ 'dot-ok' if gh_ok else 'dot-bad' }}" aria-hidden="true"></span>
-          <span>GitHub <span class="text-muted">{{ 'connected' if gh_ok else 'not connected' }}</span></span>
+          <span>GitHub <span class="text-muted max-lg:sr-only">{{ 'connected' if gh_ok else 'not connected' }}</span></span>
         </span>
         <button class="btn btn-quiet hidden px-2 text-meta md:inline-flex" id="ai-test" type="button" title="Send one test request to the configured AI provider">
           <span class="dot {{ 'dot-ok' if ai_configured else 'dot-bad' }}" aria-hidden="true"></span>
-          <span>AI <span class="text-muted" id="ai-test-state">{{ 'ready' if ai_configured else 'not configured' }}</span></span>
+          <span>AI <span class="text-muted max-lg:sr-only" id="ai-test-state">{{ 'ready' if ai_configured else 'not configured' }}</span></span>
         </button>
         <button class="btn btn-quiet size-9 px-0" id="theme-toggle" type="button" aria-label="Toggle the colour theme">
           <span class="theme-icon" aria-hidden="true"></span>
@@ -118,6 +123,7 @@
       <div class="max-w-3xl">
         <h2 class="font-serif text-display tracking-tight">Search by how the bug works, not by its title.</h2>
         <p class="mt-2 max-w-[60ch] text-muted">Advisory titles are inconsistent; the CWE tags under them are not. Pick a bug class below, or find any of the {{ cwe_count }} CWEs by number, name or alias.</p>
+        <button class="btn mt-5" id="results-back" type="button" hidden>Back to the results</button>
       </div>
 
       <section class="mt-8 max-w-3xl" id="history-section" aria-labelledby="history-heading" hidden>
@@ -144,7 +150,8 @@
             <span class="sr-only" id="needs-search-hint">Run a search first</span>
             <button class="btn" id="ai-btn" type="button" disabled>Classify with AI</button>
             <button class="btn" id="retry-btn" type="button" disabled hidden>Retry failed</button>
-            <label class="check items-center px-1" id="only_match_label">
+            <button class="btn btn-quiet" id="browse-btn" type="button">Bug classes</button>
+            <label class="check min-h-9 items-center px-1" id="only_match_label">
               <input type="checkbox" id="only_match" disabled><span>Confirmed only</span>
             </label>
             <details class="export-menu relative ml-auto">

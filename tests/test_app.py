@@ -98,6 +98,40 @@ def _session_rows() -> int:
     return row["n"] if row else 0
 
 
+_FRONTEND_SRC = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "frontend", "src")
+# `$('#x')` / `$<T>('#x')` and the `input('x')` / `select('x')` shorthands
+# throw when the element is missing; `$maybe('#x')` tolerates it. The
+# lookbehinds keep `$$(...)` and `$maybe(...)` out of the first pattern.
+_REQUIRED_LOOKUPS = (
+    re.compile(r"(?<![\w$])\$(?:<[^>()]*>)?\('#([\w-]+)"),
+    re.compile(r"(?<![\w.$'\"])(?:input|select)(?:<[^>()]*>)?\('([\w-]+)'\)"),
+)
+_OPTIONAL_LOOKUP = re.compile(r"\$maybe(?:<[^>()]*>)?\('#([\w-]+)")
+
+
+def _controller_ids() -> tuple[set[str], set[str]]:
+    """The element ids frontend/src looks up: (required, optional)."""
+    required: set[str] = set()
+    optional: set[str] = set()
+    for name in sorted(os.listdir(_FRONTEND_SRC)):
+        if not name.endswith(".ts"):
+            continue
+        with open(os.path.join(_FRONTEND_SRC, name), encoding="utf-8") as handle:
+            source = handle.read()
+        for pattern in _REQUIRED_LOOKUPS:
+            required.update(pattern.findall(source))
+        optional.update(_OPTIONAL_LOOKUP.findall(source))
+    return required, optional
+
+
+def _opening_tag(html: str, element_id: str) -> str:
+    """The start tag of the element with this id, or "" when there is none."""
+    match = re.search(rf'<[a-z][a-z0-9]*\b[^>]*(?<![\w-])id="{re.escape(element_id)}"[^>]*>',
+                      html)
+    return match.group(0) if match else ""
+
+
 class _AppCase(PgTestCase, unittest.TestCase):
     """Shared fixture. Holds no tests, so subclasses do not re-run each other's."""
 
@@ -420,24 +454,40 @@ class TestFlaskApp(_AppCase):
         self.assertIn(b"style.css", r.data)
 
     def test_index_keeps_frontend_dom_contract(self):
-        """The visual shell may change, but app.js hooks must remain stable."""
+        """The visual shell may change, but every element the controller
+        looks up must be on the page exactly once.
+
+        Derived from frontend/src rather than hand-listed: the old list named
+        ids from the previous layout, so a rebuilt page could drop an element
+        main.ts throws without -- `$()` raises on a missing element and stops
+        the whole controller -- while this test checked ids nothing read."""
         with mock.patch("modules.ghsa_client.gh_auth_ok", return_value=False):
             html = self.client.get("/").get_data(as_text=True)
 
-        required_ids = [
-            "refresh_osv", "include_extended", "ecosystem",
-            "severity", "affects_pick", "published", "max_results", "sort",
-            "direction", "type", "auto-btn", "search-btn",
-            "cwe-search", "cwe-clear", "cwe-options", "selected-chips",
-            "selection-count", "selection-live",
-            "history-section", "history-list", "history-clear", "stale-banner",
-            "class-search", "class-count", "taxonomy-list", "taxonomy-empty",
-            "summary", "ai-btn", "retry-btn", "only_match", "export-btn",
-            "results", "ai-test-pill", "filters-toggle", "filters-close",
-            "filter-scrim",
-        ]
-        for element_id in required_ids:
-            self.assertEqual(html.count(f'id="{element_id}"'), 1, element_id)
+        required, optional = _controller_ids()
+        # A floor, so a refactor that renames the helpers cannot turn this
+        # into a loop over nothing.
+        self.assertGreaterEqual(len(required), 30,
+                                f"found only {sorted(required)} in frontend/src")
+        for element_id in sorted(required):
+            with self.subTest(required=element_id):
+                self.assertEqual(html.count(f'id="{element_id}"'), 1, element_id)
+        for element_id in sorted(optional - required):
+            with self.subTest(optional=element_id):
+                self.assertLessEqual(html.count(f'id="{element_id}"'), 1, element_id)
+
+        # Ids are unique page-wide, and every id an attribute points at
+        # exists: a label, a popup or a description that names a missing
+        # element is announced as nothing.
+        ids = re.findall(r'(?<![\w-])id="([^"]+)"', html)
+        self.assertEqual(sorted({i for i in ids if ids.count(i) > 1}), [],
+                         "duplicate ids on the page")
+        for attr, target in re.findall(
+                r'(?<![\w-])(for|aria-controls|aria-labelledby|aria-describedby)="([^"]+)"',
+                html):
+            for ref in target.split():
+                with self.subTest(attr=attr, ref=ref):
+                    self.assertIn(ref, ids, f'{attr}="{ref}" names no element')
 
         for name in ("category", "source"):
             self.assertIn(f'name="{name}"', html)
@@ -461,17 +511,22 @@ class TestFlaskApp(_AppCase):
         self.assertLess(len(html), 60000, "index page should stay lean")
         for export_format in ("csv", "json", "csv-matches"):
             self.assertIn(f'data-fmt="{export_format}"', html)
-        # app.js reads window.BOOT at load, so the data has to be defined
-        # above the tag. Match the tag itself: a bare "app.js" also matches any
-        # comment that happens to name the file, which made this pass or fail
-        # on prose rather than on script order.
+        # The bundle reads window.BOOT when it loads, so the data has to be
+        # defined above the tag. Match the tag itself: a bare "app.js" also
+        # matches any comment that happens to name the file, which made this
+        # pass or fail on prose rather than on script order.
         self.assertIn('<script src="/static/app.js">', html)
         self.assertLess(html.index("window.BOOT"),
                         html.index('<script src="/static/app.js">'))
-        self.assertIn('id="ai-test-pill" type="button"', html)
+        # Controls that act in place are type="button": inside a form, a bare
+        # <button> submits it.
+        for element_id in ("ai-test", "theme-toggle", "search-btn", "auto-btn",
+                           "filters-toggle", "ai-btn"):
+            with self.subTest(button=element_id):
+                self.assertRegex(_opening_tag(html, element_id),
+                                 r'^<button\b[^>]*\btype="button"')
         self.assertIn('value="epss_percentage"', html)
         self.assertIn('value="epss_percentile"', html)
-        self.assertIn('id="theme-toggle"', html)
 
     def test_static_assets_served(self):
         # send_file streams from an open file; `with` closes it.
@@ -482,6 +537,40 @@ class TestFlaskApp(_AppCase):
             self.assertEqual(js.status_code, 200)
             self.assertIn("function csvCell", js.get_data(as_text=True))
             self.assertIn("epss_percentage", js.get_data(as_text=True))
+
+    def test_every_asset_the_pages_reference_is_served(self):
+        """The build writes static/app.js, static/style.css and
+        static/fonts/, and the templates preload fonts by file name. A
+        renamed font file or a build that was not committed leaves the page
+        pointing at a 404 that no Python test would otherwise notice --
+        the CSP allows nothing but 'self', so there is no CDN to fall back on."""
+        anonymous = self.app.test_client()
+        with mock.patch("modules.ghsa_client.gh_auth_ok", return_value=False):
+            pages = {"/": self.client.get("/").get_data(as_text=True),
+                     "/login": anonymous.get("/login").get_data(as_text=True)}
+        expected = {"/static/app.js", "/static/style.css", "/static/favicon.svg"}
+        seen = set()
+        for page, html in pages.items():
+            refs = set(re.findall(r'\b(?:src|href)="(/static/[^"?#]+)"', html))
+            self.assertTrue(any(r.startswith("/static/fonts/") for r in refs),
+                            f"{page} preloads no self-hosted font")
+            seen |= refs
+            for ref in sorted(refs):
+                with self.subTest(page=page, ref=ref), self.client.get(ref) as r:
+                    self.assertEqual(r.status_code, 200)
+                    self.assertGreater(len(r.get_data()), 0)
+        self.assertEqual(expected - seen, set(), "a page stopped referencing a core asset")
+
+    def test_rendering_the_page_does_not_count_the_cache(self):
+        """The redesign dropped the "N cached" pill, and index() kept calling
+        cache.count_advisories() for it: a `count(*)` over the advisories
+        table on every page load, against a database that may be a hosted
+        round trip away, for a value no template read."""
+        with mock.patch("modules.ghsa_client.gh_auth_ok", return_value=False), \
+                mock.patch.object(cache, "count_advisories",
+                                  side_effect=AssertionError("index() counted the cache")):
+            r = self.client.get("/")
+        self.assertEqual(r.status_code, 200)
 
     def test_osv_status_endpoint(self):
         r = self.client.get("/api/osv/status")
@@ -688,6 +777,35 @@ class TestFlaskApp(_AppCase):
         nonce = html.split(marker, 1)[1].split('"', 1)[0]
         self.assertGreaterEqual(len(nonce), 20)
         self.assertIn(f"'nonce-{nonce}'", csp)
+
+    def test_the_pages_carry_nothing_the_csp_would_refuse(self):
+        """`script-src 'self' 'nonce-…'` and `style-src 'self'`: an inline
+        script without this response's nonce, a `<style>` block or a
+        `style="…"` attribute is dropped by the browser without a word, and
+        a stylesheet, script or font from another origin is refused. Both
+        pages have an inline script (the pre-paint theme), and the index a
+        second one (BOOT); each must carry the nonce the header names."""
+        anonymous = self.app.test_client()
+        with mock.patch("modules.ghsa_client.gh_auth_ok", return_value=False):
+            responses = {"/": self.client.get("/"), "/login": anonymous.get("/login")}
+        for page, r in responses.items():
+            html = r.get_data(as_text=True)
+            nonce = re.search(r"'nonce-([^']+)'", r.headers["Content-Security-Policy"])
+            self.assertIsNotNone(nonce, page)
+            assert nonce is not None
+            inline = re.findall(r"<script\b(?![^>]*\bsrc=)([^>]*)>", html)
+            self.assertGreaterEqual(len(inline), 2 if page == "/" else 1, page)
+            for attrs in inline:
+                with self.subTest(page=page, script=attrs):
+                    self.assertIn(f'nonce="{nonce.group(1)}"', attrs)
+            with self.subTest(page=page, check="styles"):
+                self.assertNotRegex(html, r"<style\b", "an inline <style> block")
+                self.assertNotRegex(html, r"\sstyle=", "an inline style attribute")
+            with self.subTest(page=page, check="origins"):
+                self.assertEqual(
+                    re.findall(r'<(?:script|link)\b[^>]*\b(?:src|href)="((?:https?:)?//[^"]*)"',
+                               html), [],
+                    "a script, stylesheet or font from another origin")
 
     def test_a_guard_blocked_response_still_carries_a_real_csp_nonce(self):
         """before_request hooks run in registration order, so with the nonce
@@ -1167,8 +1285,17 @@ class TestSignInIsMandatory(_AppCase):
         client = self._make()
         with mock.patch("modules.ghsa_client.gh_auth_ok", return_value=False):
             html = client.get("/").get_data(as_text=True)
-        self.assertRegex(html, r'<form class="signout" method="post" action="/logout">')
-        self.assertIn(f'title="Signed in as {EMAIL}"', html)
+        form = re.search(r'(<form\b[^>]*\baction="/logout"[^>]*>)(.*?)</form>', html, re.S)
+        self.assertIsNotNone(form, "no sign-out form on the page")
+        assert form is not None
+        opening, body = form.groups()
+        # A POST, so signing out is a state change the CSRF guard sees, not
+        # a link any page can trigger.
+        self.assertIn('method="post"', opening)
+        self.assertRegex(body, r'<button\b[^>]*\btype="submit"[^>]*>Sign out</button>')
+        # The account it belongs to is on screen, beside the button.
+        self.assertIn(f">{EMAIL}</span>", body)
+        self.assertIn(f'title="Signed in as {EMAIL}"', body)
         self.assertNotIn(self.session_token, html)
 
     def test_a_bearer_caller_gets_the_page_without_a_sign_out_form(self):
@@ -1192,7 +1319,10 @@ class TestLogin(_AppCase):
 
     @staticmethod
     def _error(response) -> str:
-        match = re.search(r'<p class="login-error"[^>]*>(.*?)</p>',
+        """The error the form shows. Found by its role, not a class name: the
+        alert role is what makes a screen reader announce it, and a restyle
+        renamed the class out from under this helper once already."""
+        match = re.search(r'<p\b[^>]*\brole="alert"[^>]*>(.*?)</p>',
                           response.get_data(as_text=True), re.S)
         return match.group(1).strip() if match else ""
 
@@ -1202,6 +1332,24 @@ class TestLogin(_AppCase):
         html = r.get_data(as_text=True)
         self.assertIn('name="password"', html)
         self.assertIn('<input type="hidden" name="next" value="/api/docs">', html)
+        # A clean visit shows no error.
+        self.assertEqual(self._error(r), "")
+
+    def test_the_sign_in_page_is_kept_out_of_search_engines(self):
+        html = self.client.get("/login").get_data(as_text=True)
+        self.assertIn('<meta name="robots" content="noindex">', html)
+
+    def test_what_the_form_echoes_back_is_escaped(self):
+        """The email a failed attempt typed and the `next` path are both
+        written back into the form. Either one unescaped is reflected XSS on
+        the one page every visitor is sent to."""
+        payload = '"><script>alert(1)</script>'
+        r = self._login(email=payload, password="wrong", next=f"/?q={payload}")
+        self.assertEqual(r.status_code, 401)
+        html = r.get_data(as_text=True)
+        self.assertNotIn("<script>alert(1)", html)
+        self.assertIn('value="&#34;&gt;&lt;script&gt;alert(1)&lt;/script&gt;"', html)
+        self.assertIn('name="next" value="/?q=&#34;&gt;&lt;script&gt;', html)
 
     def test_the_form_pages_let_their_own_posts_keep_origin(self):
         """Under `Referrer-Policy: no-referrer` a browser sends `Origin: null`

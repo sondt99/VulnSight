@@ -59,8 +59,13 @@ export function redirectToSignIn(pendingQuery?: unknown): void {
 }
 
 export class ApiError extends Error {
-  constructor(message: string, readonly status: number) {
+  // A declared field, not a parameter property: Node's type stripping, which
+  // the unit tests run under, refuses syntax that emits code.
+  readonly status: number;
+
+  constructor(message: string, status: number) {
     super(message);
+    this.status = status;
   }
 }
 

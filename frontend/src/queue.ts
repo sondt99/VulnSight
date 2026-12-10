@@ -109,7 +109,8 @@ export const DIRECTION_WORDS: Record<string, [string, string]> = {
 };
 
 export function orderWords(sort: string, direction: string): string {
-  const words = DIRECTION_WORDS[sort] ?? DIRECTION_WORDS['published']!;
+  const words = (Object.hasOwn(DIRECTION_WORDS, sort) ? DIRECTION_WORDS[sort] : undefined)
+    ?? DIRECTION_WORDS['published']!;
   return direction === 'asc' ? words[1] : words[0];
 }
 

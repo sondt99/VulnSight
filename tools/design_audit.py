@@ -11,7 +11,7 @@ This drives a real browser and measures:
     element's own size and weight;
   * tap targets on the real hit area -- the wrapping <label> where there is
     one, not the 16px checkbox inside it;
-  * horizontal overflow at phone width;
+  * horizontal overflow, at every width measured;
   * keyboard focus visibility, by pressing Tab;
   * uncaught JS errors and console errors;
   * the type scale and font stacks in use, so drift is visible.
@@ -59,51 +59,47 @@ from urllib.parse import urlsplit
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
-# (name, path, width, height, theme)
+# (name, path, width, height, theme, populate[, overlay])
 #
-# /api/docs is a second page with its own template and its own stylesheet.
-# It was outside every earlier audit, which only ever loaded "/", so nothing
-# had measured its contrast, its tap targets or its focus rings -- on the
-# one page an integrator reads before writing a client.
-# (name, path, width, height, theme, populate)
+# `populate` runs a search against stubbed sources before measuring, so the
+# results surface -- the list beside the detail, where the operator spends
+# the whole session -- is measured and not just the opening register.
+# `overlay` opens one more surface on top (see OVERLAYS) and is compared
+# against the plain state of the same shape, so an opener that silently
+# stopped working is reported instead of counted.
 #
-# `populate` runs a search against stubbed sources before measuring. Without
-# it this tool only ever saw the empty landing screen: the results surface,
-# which is where the operator spends the whole session, had never been
-# measured at any width in either theme -- and that is where the severity
-# badge, the EPSS bar, the per-card meta row and the warnings live. The
-# first look at it found an empty <code> painted after the count, severity
-# encoded twice, and a warning toast sitting on top of a card title.
+# /api/docs is a second page with its own template and stylesheet; it stays
+# in the table because nothing else measures the page an integrator reads
+# before writing a client.
 STATES = [
-    ("01-landing-dark", "", 1440, 900, "dark", False),
-    ("02-landing-light", "", 1440, 900, "light", False),
-    ("03-mobile-dark", "", 390, 844, "dark", False),
-    ("04-mobile-light", "", 390, 844, "light", False),
-    ("05-narrow", "", 320, 844, "dark", False),
-    ("06-tablet", "", 820, 1180, "dark", False),
-    ("07-wide", "", 1920, 1080, "light", False),
-    ("08-apidocs-dark", "api/docs", 1440, 900, "dark", False),
-    ("09-apidocs-light", "api/docs", 1440, 900, "light", False),
-    ("10-apidocs-mobile", "api/docs", 390, 844, "dark", False),
-    ("11-results-dark", "", 1440, 900, "dark", True),
-    ("12-results-light", "", 1440, 900, "light", True),
-    ("13-results-mobile", "", 390, 844, "dark", True),
-    ("14-results-narrow", "", 320, 844, "light", True),
-    # Overlays. Each floats above the page on its own surface -- two of
-    # them translucent -- so their contrast is a property of the stack, not
-    # of any rule in the sheet, and none of it had ever been measured. The
-    # filter drawer is worse than unmeasured: below 1180px it IS the only
-    # way to reach the controls, and its rules live solely inside a media
-    # query, so no desktop state could have touched them either.
-    ("15-filter-drawer", "", 390, 844, "dark", False, "drawer"),
-    ("16-cwe-combo", "", 1440, 900, "light", False, "combo"),
-    ("17-toast", "", 1440, 900, "dark", False, "toast"),
-    ("18-history", "", 1440, 900, "light", False, "history"),
-    # The sign-in page replaced the token dialog that floated over the
-    # workspace, and it is the one page every user meets first. At phone
-    # width, where a form is likeliest to break, and in light, which the
-    # dialog's state never measured.
-    ("19-sign-in", "login", 390, 844, "light", False),
+    # The opening screen: the bug-class register under the query bar.
+    ("01-browse-light", "", 1440, 900, "light", False),
+    ("02-browse-dark", "", 1440, 900, "dark", False),
+    ("03-browse-phone", "", 390, 844, "dark", False),
+    ("04-browse-narrow", "", 320, 844, "light", False),
+    ("05-browse-tablet", "", 768, 1024, "light", False),
+    # Results: list and detail side by side from 72rem, the list alone below.
+    ("06-results-light", "", 1440, 900, "light", True),
+    ("07-results-dark", "", 1440, 900, "dark", True),
+    ("08-results-phone", "", 390, 844, "dark", True),
+    ("09-results-narrow", "", 320, 844, "light", True),
+    # Surfaces that float above the page. Each composites onto whatever is
+    # beneath it, so its contrast is a property of the stack and has to be
+    # measured open. The finder is measured twice because on a phone it is
+    # a row of its own, which is the layout that once left it one letter wide.
+    ("10-finder", "", 1440, 900, "light", False, "combo"),
+    ("11-finder-phone", "", 390, 844, "dark", False, "combo"),
+    ("12-filters-sheet", "", 390, 844, "dark", False, "drawer"),
+    ("13-detail-sheet", "", 390, 844, "dark", True, "detail"),
+    ("14-spend-dialog", "", 1440, 900, "dark", True, "spend"),
+    ("15-history", "", 1440, 900, "light", False, "history"),
+    ("16-toast", "", 1440, 900, "dark", False, "toast"),
+    ("17-export-menu", "", 1440, 900, "light", True, "export"),
+    # The sign-in page, the one every user meets first, at phone width, where
+    # a form is likeliest to break.
+    ("18-sign-in", "login", 390, 844, "light", False),
+    ("19-apidocs-dark", "api/docs", 1440, 900, "dark", False),
+    ("20-apidocs-phone", "api/docs", 390, 844, "light", False),
 ]
 
 # Paths that answer without a session. Everything else is measured signed
@@ -115,31 +111,41 @@ PUBLIC_PATHS = frozenset({"login"})
 # selector that must be VISIBLE before anything is measured. The wait is
 # the point: without it a trigger that silently stopped working would let
 # the state measure the ordinary page underneath and report a clean pass
-# for a surface nobody had looked at. That is how "18-history" passed on
-# its first run here -- it waited for a button that is always present, so
-# it measured the results page twice and called it an overlay.
+# for a surface nobody had looked at. That is how the first recent-searches
+# state passed -- it waited for a button that is always present, so it
+# measured the results page twice and called it an overlay.
 OVERLAYS = {
-    "drawer": ".control-rail",
-    "combo": ".combo-list li",
-    "toast": ".toast",
-    "history": "#history-section .history-list li",
+    # The finder's list of matches under the command field.
+    "combo": "#cwe-options .combo-option",
+    # The More filters sheet. The key is the old name for the same job --
+    # the settings a search rarely needs, on a surface of their own.
+    "drawer": "#filters",
+    # Below 72rem the selected advisory is a full-screen sheet over the list.
+    "detail": "#detail[data-open=true] article",
+    # The dialog every AI spend goes through.
+    "spend": "#spend-dialog[open]",
+    "toast": ".toast-region .toast",
+    # Recent searches sit above the register, seeded per account.
+    "history": "#history-section .history-item",
+    # The Export popover. A closed <details> hides its content while the
+    # content goes on reporting the box it last had, so the three formats
+    # were once "measured" in every results state with the menu shut --
+    # and, once that was fixed, in none.
+    "export": ".export-menu[open] [data-fmt]",
 }
 
-# There is deliberately no "export" entry. open-findings.md listed the
-# export popover among the surfaces this tool never opened, on the reasoning
-# that a closed <details> gives its children zero-size rects. Measured, that
-# is false: its three format buttons and its label appear in the ordinary
-# results states whether the popover is open or shut, because the popover is
-# positioned rather than display:none. A state for it measured 223 text
-# nodes and 74 targets -- identical to 12-results-light, element for element
-# -- which is the duplicate-coverage false pass this file already learned
-# once from the recent-searches state. A state that measures nothing new is
-# worse than no state, because the count implies coverage.
-
-# One advisory per severity band, each carrying the fields the card renders:
-# a KEV flag, several sources, a CWE label, a package range and an EPSS
-# score. Stubbed at the network boundary, so no credentials and no requests.
+# One advisory per severity band, each carrying the fields the list and the
+# detail render: a KEV flag, several sources, a CWE label, a package range,
+# an EPSS score, references and a verdict. Stubbed at the network boundary,
+# so no credentials and no requests.
 _SEVERITIES = ("critical", "high", "medium", "low")
+
+_DESCRIPTION = (
+    "An authenticated user can read records belonging to another tenant by "
+    "changing the identifier in the request path. The handler loads the "
+    "record by id and returns it without checking that it belongs to the "
+    "caller's organisation.\n\nUpgrade to 4.17.21, which scopes every lookup "
+    "to the tenant of the session.")
 
 
 def _sample_advisory(index: int) -> dict:
@@ -151,15 +157,25 @@ def _sample_advisory(index: int) -> dict:
         "severity": severity,
         "summary": ("Improper access control allows an authenticated user to "
                     "read another tenant's records"),
-        "description": "d" * 280,
+        "description": _DESCRIPTION,
+        "references": ["https://github.com/advisories/GHSA-aaaa-bbbb",
+                       "https://nvd.nist.gov/vuln/detail/CVE-2026-1000"],
+        "severity_by_source": {"ghsa": severity, "nvd": severity},
+        "nvd_status": "Analyzed",
+        "withdrawn_at": "2026-09-20T00:00:00Z" if index == 5 else None,
         "cvss_score": (9.8, 8.1, 5.4, 3.1)[index % 4],
         "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
         "cwes": ["639"],
         "cwe_labels": [{"id": "639",
                         "label": "Authorization Bypass Through User-Controlled Key"}],
+        # Two packages on the first record, so the row's "+1" -- faint text
+        # on the selected row, the darkest surface it can sit on -- is measured.
         "packages": [{"ecosystem": "npm", "name": "lodash",
                       "vulnerable_version_range": "< 4.17.21",
-                      "first_patched_version": "4.17.21"}],
+                      "first_patched_version": "4.17.21"}]
+                    + ([{"ecosystem": "npm", "name": "lodash-es",
+                         "vulnerable_version_range": "< 4.17.21",
+                         "first_patched_version": "4.17.21"}] if index == 0 else []),
         "ecosystems": ["npm"],
         "sources": ["ghsa", "nvd"],
         "published_at": "2026-08-15T00:00:00Z",
@@ -169,12 +185,11 @@ def _sample_advisory(index: int) -> dict:
         "epss_percentile": (0.99, 0.78, 0.31, 0.05)[index % 4],
         "kev": index % 4 == 0,
         "aliases": [f"CVE-2026-{1000 + index}"],
-        # The verdict block is half the height of a scored card -- the
-        # coloured state dot, the confidence bar, the reason prose and the
-        # two notes on the score -- and none of it was measured, because
-        # the fixture stopped at the advisory. `a.ai` is the render
-        # fallback the UI already uses, so no endpoint needs stubbing.
-        # All four verdict classes appear across the six records.
+        # The verdict block in the detail -- state, confidence bar, reason
+        # prose and the notes on the score -- and the verdict mark on each
+        # row. `a.ai` is the render fallback the UI already uses, so no
+        # endpoint needs stubbing. All four verdict classes appear across the
+        # six records.
         "ai": _sample_verdict(index),
     }
 
@@ -209,26 +224,18 @@ def _stub_and_search(page) -> None:
     body = json.dumps({
         "results": records,
         "count": len(records),
-        "query": {"categories": ["bac"], "max_results": 100, "cwes": ["639"]},
-        # One warning, so the slot that used to be a toast is measured too.
+        "query": {"categories": ["bac"], "max_results": 100, "cwes": ["639"],
+                  "per_source": {"ghsa": 4, "nvd": 3}},
+        # One warning, so the slot under the summary is measured too.
         "warnings": ["NVD cannot filter by ecosystem, so its rows were "
                      "filtered locally."],
-        "stats": {"fetched_per_source": {"ghsa": 4, "nvd": 3},
-                  "after_merge": 6, "after_filter": 6, "truncated": False},
     })
     page.route("**/api/search", lambda route: route.fulfill(
         status=200, content_type="application/json", body=body))
-    page.evaluate("""() => {
-      const box = document.querySelector('input[name=category]');
-      box.checked = true;
-      box.dispatchEvent(new Event('change', {bubbles: true}));
-    }""")
-    # Clicked through the DOM: below the panel breakpoint the rail is a
-    # slide-over, so the button is off-screen and a real click cannot reach
-    # it -- which would make the two narrow states silently measure the
-    # empty page instead of the results.
+    # Through the DOM, so a control that moved behind a sheet at some width
+    # cannot make a narrow state silently measure the empty page instead.
     page.evaluate("() => document.querySelector('#search-btn').click()")
-    page.wait_for_selector(".card", timeout=20000)
+    page.wait_for_selector("#results .row", timeout=20000)
 
 # Two recent searches, in the shape loadHistory() accepts: it drops any
 # row whose categories do not survive sanitizeCategories(), so an invented
@@ -236,10 +243,10 @@ def _stub_and_search(page) -> None:
 _HISTORY = json.dumps([
     {"sig": "a", "at": 1763000000000, "count": 128, "matches": 31,
      "query": {"categories": ["bac"], "sources": ["ghsa", "nvd"],
-               "max_results": 100, "severity": [], "ecosystem": []}},
+               "max_results": 100, "severity": "any", "ecosystem": "maven"}},
     {"sig": "b", "at": 1762800000000, "count": 6, "matches": 0,
-     "query": {"categories": ["ssrf"], "sources": ["ghsa"],
-               "max_results": 50, "severity": ["critical"], "ecosystem": ["npm"]}},
+     "query": {"categories": ["ssrf", "cwe:918"], "sources": ["ghsa"],
+               "max_results": 50, "severity": "critical", "ecosystem": "npm"}},
 ])
 
 
@@ -261,31 +268,30 @@ def _open_overlay(page, kind: str) -> None:
         # Recent searches are read from localStorage at load, so they have
         # to be seeded before the page runs rather than after -- under the
         # signed-in account's own key. The page deletes the old global
-        # 'vulnsight_history' on load, so seeding that measured an empty
-        # panel, and the wait below timed out on a list that was never there.
+        # 'vulnsight_history' on load, so seeding that measures nothing.
         page.evaluate(
             "rows => localStorage.setItem("
             "'vulnsight_history:' + window.BOOT.HISTORY_SCOPE, rows)", _HISTORY)
         page.reload(wait_until="networkidle")
     elif kind == "combo":
         page.fill("#cwe-search", "sql")
+    elif kind == "detail":
+        # A row other than the first, by a real click: on a phone that is
+        # what opens the sheet.
+        page.click("#results .row >> nth=1")
+    elif kind == "spend":
+        # The sample verdicts were scored for no class, so every row still
+        # needs a pass and Classify has a cost to ask about.
+        page.click("#ai-btn")
+    elif kind == "export":
+        page.click("#export-btn")
     else:
         page.click("#filters-toggle")
     page.wait_for_selector(wanted, state="visible", timeout=8000)
     if kind == "drawer":
-        # Sources and Options ship folded, and a <details> that is shut
-        # renders nothing to measure -- so folding them would have quietly
-        # dropped every control inside from the contrast and tap-target
-        # counts, and this state is the only one that opens the rail at all.
-        # Expanding here keeps the drawer measuring the whole rail.
-        page.evaluate(
-            "() => document.querySelectorAll('.control-rail details')"
-            ".forEach(el => { el.open = true; })")
-        # A control from inside a fold, not the heading: the heading is
-        # visible whether the section is open or shut, so waiting on it
-        # would pass over a rail that never expanded -- and this state is
-        # the only one that opens the rail at all, so everything inside
-        # both folds would silently leave the counts.
+        # A control from inside the sheet's scrolling body, not its heading:
+        # a sheet that rendered its frame and nothing else would otherwise
+        # pass the wait above.
         page.wait_for_selector("#max_results", state="visible", timeout=8000)
 
 
@@ -293,21 +299,28 @@ MEASURE = r"""
 () => {
   const srgb = c => (c /= 255) <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
   const lum = ([r, g, b]) => 0.2126 * srgb(r) + 0.7152 * srgb(g) + 0.0722 * srgb(b);
-  // getComputedStyle returns two unrelated notations: rgb()/rgba() in 0-255,
-  // and color(srgb r g b) -- which is what color-mix() resolves to -- in
-  // 0-1. Reading the second as the first made #eff1f3 look almost black and
-  // reported 16:1 text as 1.17:1. Normalise before comparing anything.
+  // getComputedStyle answers in the notation the colour was written in:
+  // rgb() in 0-255, color(srgb r g b) in 0-1 (what color-mix() resolves
+  // to), and oklab() for Tailwind's opacity modifiers -- `bg-ground/95` on
+  // the top bar. Each was once read by a regex: the second made #eff1f3
+  // almost black and reported 16:1 text as 1.17:1; the third reported ink
+  // on the light top bar as 1.22:1. A canvas parses every notation the
+  // browser does, so the colour is read back as the pixel it paints.
+  // Always [r, g, b, alpha] with r, g, b in 0-255 and alpha in 0-1.
+  const pen = document.createElement('canvas').getContext('2d', {willReadFrequently: true});
   const parse = s => {
-    const n = (String(s).match(/[\d.]+/g) || []).slice(0, 4).map(Number);
-    if (/^color\(/i.test(String(s).trim())) {
-      return n.slice(0, 3).map(v => v * 255).concat(n.slice(3));
-    }
-    return n;
+    pen.clearRect(0, 0, 1, 1);
+    pen.fillStyle = 'rgba(0, 0, 0, 0)';
+    pen.fillStyle = String(s);          // an unparseable value leaves it clear
+    pen.fillRect(0, 0, 1, 1);
+    const [r, g, b, a] = pen.getImageData(0, 0, 1, 1).data;
+    return [r, g, b, a / 255];
   };
-  const shown = el => {
-    const s = getComputedStyle(el);
-    return s.display !== 'none' && s.visibility !== 'hidden' && s.opacity !== '0';
-  };
+  // checkVisibility, not the element's own display: text inside the closed
+  // filters sheet, the closed dialog or the hidden results view has a
+  // display of its own and was counted in the type scale as if on screen.
+  const shown = el => el.checkVisibility({checkVisibilityCSS: true})
+    && getComputedStyle(el).opacity !== '0';
   // The painted background is what the stack of ancestors actually composites
   // to, not the element's own `background-color`, which is usually
   // transparent.
@@ -317,27 +330,24 @@ MEASURE = r"""
   // it were the tint at full strength. That is wrong in both directions: it
   // invented a failure for accent-coloured text on a faint accent wash, and
   // it would equally have passed white text on a 5% black veil over white.
-  // Four surfaces in this sheet are translucent by design (--topbar-bg,
-  // --rail-bg, --empty-bg, --scrim-bg), so every contrast figure measured
-  // through one of them was approximate at best.
+  // The top bar (ground at 95%) and the result command bar are translucent
+  // by design, and so are the scrim and the dialog backdrop, so a figure
+  // measured through one of them is only right if the layers are composited.
   const bgOf = el => {
     const layers = [];
     for (let n = el; n; n = n.parentElement) {
-      const c = parse(getComputedStyle(n).backgroundColor);
-      if (c.length < 3) continue;
-      const a = c.length === 3 ? 1 : c[3];
+      const [r, g, b, a] = parse(getComputedStyle(n).backgroundColor);
       if (a <= 0) continue;
-      layers.push([c[0], c[1], c[2], a]);
-      if (a >= 1) break;          // nothing below an opaque layer shows
+      layers.push([r, g, b, a]);
+      if (a >= 0.999) break;      // nothing below an opaque layer shows
     }
     // Composite bottom-up, source-over. If no opaque layer was found the
-    // canvas shows through; `color-scheme` paints that white in light mode
-    // and near-black in dark, and the UA exposes it on the root.
-    const bottom = layers.length && layers[layers.length - 1][3] >= 1
+    // root's background shows through, and white if even that is clear.
+    const root = parse(getComputedStyle(document.documentElement).backgroundColor);
+    const bottom = layers.length && layers[layers.length - 1][3] >= 0.999
       ? layers.pop().slice(0, 3)
-      : parse(getComputedStyle(document.documentElement).backgroundColor)
-          .slice(0, 3);
-    let out = bottom.length >= 3 ? bottom : [255, 255, 255];
+      : (root[3] > 0 ? root.slice(0, 3) : [255, 255, 255]);
+    let out = bottom;
     for (let i = layers.length - 1; i >= 0; i--) {
       const [r, g, b, a] = layers[i];
       out = [r * a + out[0] * (1 - a),
@@ -350,6 +360,21 @@ MEASURE = r"""
     const [a, b] = [lum(fg), lum(bg)].sort((x, y) => y - x);
     return (a + 0.05) / (b + 0.05);
   };
+  // Text drawn at partial opacity -- the keyboard hints are at 70% -- is
+  // that much closer to its background. The product of the element's and
+  // its ancestors' opacity is applied to the text colour; the backgrounds
+  // between it and the dimmed group are taken at full strength, which is
+  // exact for the hints and errs towards a failure everywhere else.
+  const opacityOf = el => {
+    let a = 1;
+    for (let n = el; n; n = n.parentElement) a *= Number(getComputedStyle(n).opacity);
+    return a;
+  };
+  const textColour = (el, bg) => {
+    const [r, g, b, alpha] = parse(getComputedStyle(el).color);
+    const a = alpha * opacityOf(el);
+    return [r * a + bg[0] * (1 - a), g * a + bg[1] * (1 - a), b * a + bg[2] * (1 - a)];
+  };
 
   const text = [];
   const seen = new Set();
@@ -361,10 +386,13 @@ MEASURE = r"""
     if (!own) continue;
     const box = el.getBoundingClientRect();
     if (box.width < 2 || box.height < 2) continue;   // visually hidden
+    // WCAG exempts inactive controls: a disabled button is dimmed on purpose.
+    if (el.closest(':disabled, [aria-disabled="true"]')) continue;
     const style = getComputedStyle(el);
     const size = parseFloat(style.fontSize);
     const weight = Number(style.fontWeight) || 400;
-    const r = ratio(parse(style.color).slice(0, 3), bgOf(el));
+    const bg = bgOf(el);
+    const r = ratio(textColour(el, bg), bg);
     const large = size >= 24 || (size >= 18.66 && weight >= 700);
     const need = large ? 3.0 : 4.5;
     const key = `${own.slice(0, 40)}|${size}|${Math.round(r * 100)}`;
@@ -413,10 +441,11 @@ MEASURE = r"""
   // scan. Measured from the element's own font -- the `ch` unit is the
   // width of a zero, which for a proportional face is far wider than the
   // average glyph, so a CSS cap in `ch` does not tell you what you got.
-  // The AI's reasoning ran 150 characters a line at 1440 and 186 at 1920,
-  // which is the one block on the page that has to be read closely.
+  // The AI's reasoning once ran 150 characters a line at 1440 and 186 at
+  // 1920; the advisory description in the detail is the other block that
+  // has to be read closely rather than scanned.
   const prose = [];
-  for (const el of document.querySelectorAll('p, .desc, .lede, .search-warnings li, .hint')) {
+  for (const el of document.querySelectorAll('p, .desc, .lede, .note, .warning')) {
     const words = (el.innerText || '').trim();
     if (words.length < 70 || !shown(el)) continue;
     const box = el.getBoundingClientRect();
@@ -452,9 +481,12 @@ MEASURE = r"""
 # composed control, and checking only activeElement reports those as bare.
 FOCUS_RING = r"""
 () => {
+  // name=value as a last resort: the sheet's 29 class checkboxes have no
+  // id and no text, and keyed on those alone they counted as one stop.
   const ident = el => ({
     tag: el.tagName.toLowerCase(), id: el.id,
-    text: (el.textContent || el.getAttribute('aria-label') || '').trim().slice(0, 30),
+    text: (el.textContent || el.getAttribute('aria-label')
+           || (el.name ? `${el.name}=${el.value}` : '')).trim().slice(0, 30),
   });
   const el = document.activeElement;
   if (!el || el === document.body) return null;
@@ -563,10 +595,10 @@ def sign_in(browser, base: str, email: str, password: str):
         page.goto(base + "login", wait_until="networkidle")
         page.fill("#login-email", email)
         page.fill("#login-password", password)
-        page.click(".login-card button[type=submit]")
+        page.click("form button[type=submit]")
         page.wait_for_load_state("networkidle")
         if urlsplit(page.url).path.rstrip("/").endswith("/login"):
-            error = page.locator(".login-error")
+            error = page.locator(".notice[role=alert]")
             reason = error.text_content() if error.count() else "no error shown"
             raise RuntimeError(f"sign-in as {email} failed: {reason}")
         return context.storage_state()
@@ -691,6 +723,11 @@ def audit(base: str, out: pathlib.Path | None, states=None,
 
             data = page.evaluate(MEASURE)
             data["jsErrors"] = errors
+            # Before the focus walk below, which scrolls the page and closes
+            # whatever floats: the picture is of the state that was measured.
+            if out:
+                out.mkdir(parents=True, exist_ok=True)
+                page.screenshot(path=str(out / f"{name}.png"))
 
             no_ring, seen = [], set()
             for _ in range(40):
@@ -707,9 +744,6 @@ def audit(base: str, out: pathlib.Path | None, states=None,
             data["focusStops"] = len(seen)
             data["noFocusRing"] = no_ring
 
-            if out:
-                out.mkdir(parents=True, exist_ok=True)
-                page.screenshot(path=str(out / f"{name}.png"))
             report[name] = data
             page.close()
         browser.close()
@@ -769,7 +803,7 @@ def summarise(report: dict, problems: list, out: pathlib.Path | None) -> int:
 
     first = report.get(STATES[0][0])
     if first is not None:
-        print("\ntype scale (landing):",
+        print("\ntype scale (browse):",
               ", ".join(f"{px}px x{n}" for px, n in first["typeScale"][:8]))
         print("fonts:")
         for font in first["fonts"]:

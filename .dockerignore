@@ -21,10 +21,13 @@ docker-compose*.yml
 # Dev-only tooling. None of it is COPYed into the image, but everything
 # here is still uploaded to the daemon as build context on every build --
 # node_modules alone is 53 MB, which arrived unnoticed with package.json.
+# frontend/ is the source of static/; the image serves the committed build
+# and has no Node to rebuild it with.
 node_modules/
+frontend/
 package.json
 package-lock.json
-jsconfig.json
+tsconfig.json
 eslint.config.mjs
 .stylelintrc.json
 .coveragerc
