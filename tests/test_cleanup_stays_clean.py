@@ -27,6 +27,7 @@ import secrets
 import shutil
 import sys
 import tempfile
+import threading
 import textwrap
 import unittest
 from unittest import mock
@@ -44,6 +45,19 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 def _source(relative):
     with open(os.path.join(ROOT, relative), encoding="utf-8") as handle:
         return handle.read()
+
+
+def _reverted_files() -> set[str]:
+    """The files tools/revert_checks.py has deliberately broken for this run.
+
+    Empty outside the harness. Inside it, two tests here would otherwise go
+    red under *every* revert routed to this module -- one for the applied
+    check's own anchor, which is never in the tree while it is applied, one
+    for ruff over the reverted file -- and score each such check caught
+    whatever its real guard did. They skip exactly these files instead.
+    """
+    raw = os.environ.get("VULNSIGHT_REVERTED_FILES", "")
+    return {path for path in raw.split(os.pathsep) if path}
 
 
 class TestDeadCodeStaysDeleted(unittest.TestCase):
@@ -106,8 +120,10 @@ class TestDeadCodeStaysDeleted(unittest.TestCase):
         # a *live* noqa as unused, because the rule it suppresses is not
         # enabled in that run -- which is how a real E402 suppression got
         # deleted here once. Only the project's full config is truthful.
-        proc = subprocess.run(["ruff", "check", ".", "--output-format", "concise"],
-                              cwd=ROOT, capture_output=True, text=True, timeout=300)
+        argv = ["ruff", "check", ".", "--output-format", "concise"]
+        for path in sorted(_reverted_files()):
+            argv += ["--extend-exclude", path]      # broken on purpose, by the harness
+        proc = subprocess.run(argv, cwd=ROOT, capture_output=True, text=True, timeout=300)
         self.assertEqual(proc.returncode, 0,
                          f"ruff is not clean:\n{proc.stdout}\n{proc.stderr}")
         self.assertNotIn("RUF100", proc.stdout)
@@ -211,10 +227,26 @@ class TestThePerformanceFixesAreStillInPlace(unittest.TestCase):
 
     def test_the_picker_is_told_what_is_checked_rather_than_asking_the_dom(self):
         """isPicked() ran a document query per option, so opening a 944-row
-        catalog meant 944 DOM queries before a single keystroke."""
-        src = _source("static/app.js")
-        self.assertIn("function isPicked(entry, checked)", src)
-        self.assertIn("function checkedClassKeys(", src)
+        catalog meant 944 DOM queries before a single keystroke. The ticked
+        classes are read once per render, into a Set, and handed to it.
+
+        Read from frontend/src/main.ts: static/app.js is generated from it
+        now, and the hand-written names this used to look for are gone."""
+        src = _source("frontend/src/main.ts")
+        picked = re.search(r"\nfunction isPicked\(entry: CatalogEntry, classKeys: Set<string>\)"
+                           r"[^{]*\{(.*?)\n\}", src, re.S)
+        self.assertIsNotNone(picked, "isPicked no longer takes the checked set")
+        assert picked is not None
+        self.assertNotRegex(picked.group(1), r"\$\$?\(|selectedClassKeys|classBoxes|document\.",
+                            "isPicked reads the DOM itself again")
+        render = re.search(r"\nfunction renderCombo\(\).*?\n\}", src, re.S)
+        self.assertIsNotNone(render, "renderCombo is gone from main.ts")
+        assert render is not None
+        body = render.group(0)
+        hoisted = body.find("const classKeys = new Set(selectedClassKeys());")
+        self.assertGreater(hoisted, -1, "the checked classes are not read once per render")
+        self.assertLess(hoisted, body.find("comboMatches.map("),
+                        "the checked classes are read per option, inside the map")
 
     def test_the_osv_export_is_parsed_once_per_ecosystem(self):
         """Eight concurrent searches each parsed the whole export, which is
@@ -494,8 +526,38 @@ class TestTheTestAuditorsDetectorsCanFire(unittest.TestCase):
         "        self.assertAddsUp([1, 2], 3)\n"
     )
 
+    ASSERTS_THROUGH_A_HELPER = (
+        "import unittest\n"
+        "import subprocess\n"
+        "class T(unittest.TestCase):\n"
+        "    def _run(self, *argv):\n"
+        "        proc = subprocess.run(argv)\n"
+        "        if proc.returncode != 0:\n"
+        "            self.fail('exited non-zero')\n"
+        "    def test_lint(self):\n"
+        "        self._run('npm', 'run', 'lint')\n"
+    )
+    CALLS_A_HELPER_THAT_CHECKS_NOTHING = (
+        "import unittest\n"
+        "import subprocess\n"
+        "class T(unittest.TestCase):\n"
+        "    def _run(self, *argv):\n"
+        "        return subprocess.run(argv)\n"
+        "    def test_lint(self):\n"
+        "        self._run('npm', 'run', 'lint')\n"
+    )
+
     def test_a_test_that_never_touches_the_product_is_flagged(self):
         self.assertIn("self-fulfilling", self._flags(self.SELF_FULFILLING))
+
+    def test_a_test_that_asserts_through_a_helper_has_an_assertion(self):
+        """The frontend toolchain tests each make one call, `self._run(...)`,
+        which fails the test when the tool exits non-zero. Reading only
+        names that look like assertions reported all six as having none."""
+        self.assertNotIn("no-assertion", self._flags(self.ASSERTS_THROUGH_A_HELPER))
+
+    def test_a_helper_that_checks_nothing_is_not_an_assertion(self):
+        self.assertIn("no-assertion", self._flags(self.CALLS_A_HELPER_THAT_CHECKS_NOTHING))
 
     def test_a_custom_assertion_that_reaches_the_product_is_read(self):
         """`self.assertSameAsNaive(...)` builds the product's keyword
@@ -572,7 +634,7 @@ class TestTheHarnessCannotReportAnUnmeasuredPass(unittest.TestCase):
 
         tree = self._toy_tree()
         with mock.patch.object(revert_checks, "suite_is_green",
-                               lambda module, t: False):
+                               lambda module, t, **_: False):
             results, unrestored = revert_checks.run_checks(
                 [("a label", [("subject.py", "VALUE = 1", "VALUE = 2")],
                   "test_subject")], tree)
@@ -588,7 +650,7 @@ class TestTheHarnessCannotReportAnUnmeasuredPass(unittest.TestCase):
         tree = self._toy_tree()
         seen = []
 
-        def green(module, _tree):
+        def green(module, _tree, **_):
             seen.append(module)
             return len(seen) == 1       # green on the baseline, red after
 
@@ -601,6 +663,58 @@ class TestTheHarnessCannotReportAnUnmeasuredPass(unittest.TestCase):
         self.assertEqual([s for _, s, _ in results], ["caught"] * 3)
         self.assertEqual(seen.count("test_subject"), 4,
                          "expected 1 baseline run plus 3 patched runs")
+
+    def test_parallel_workers_never_see_each_others_reverts(self):
+        """--jobs gives each worker a private copy of the tree. Sharing one,
+        two reverts would each be measured with the other applied, and a
+        check could be scored by the wrong edit."""
+        from tools import revert_checks
+
+        tree = self._toy_tree()
+        seen_values: dict[str, str] = {}
+
+        def green(module, run_tree, **_):
+            text = (run_tree / "subject.py").read_text(encoding="utf-8")
+            if text == "VALUE = 1\n":
+                return True                         # a baseline, or restored
+            seen_values[module] = text
+            return False                            # the revert is caught
+
+        checks = [(f"check {n}", [("subject.py", "VALUE = 1", f"VALUE = {n + 2}")],
+                   f"test_subject_{n}") for n in range(6)]
+        with mock.patch.object(revert_checks, "suite_is_green", green):
+            results, unrestored = revert_checks.run_checks(checks, tree, jobs=3)
+        self.assertEqual([label for label, _, _ in results], [c[0] for c in checks],
+                         "results must come back in the checks' order")
+        self.assertEqual([s for _, s, _ in results], ["caught"] * 6)
+        # Each module saw exactly its own revert, never another check's.
+        self.assertEqual(seen_values, {f"test_subject_{n}": f"VALUE = {n + 2}\n"
+                                       for n in range(6)})
+        self.assertEqual(unrestored, [])
+        self.assertEqual((tree / "subject.py").read_text(encoding="utf-8"), "VALUE = 1\n",
+                         "the caller's tree must be untouched in parallel mode")
+
+    def test_parallel_baselines_each_get_their_own_tree(self):
+        """A suite can edit the tree it runs in (test_cleanup_stays_clean
+        runs this harness inside its cwd). Baselines sharing one tree were
+        measured against each other's half-edited files and came back red."""
+        from tools import revert_checks
+
+        tree = self._toy_tree()
+        trees: list[pathlib.Path] = []
+        lock = threading.Lock()
+
+        def green(module, run_tree, **_):
+            with lock:
+                trees.append(run_tree)
+            return True
+
+        modules = [f"test_m{n}" for n in range(4)]
+        with mock.patch.object(revert_checks, "suite_is_green", green):
+            baseline = revert_checks._baselines(modules, tree, jobs=4)
+        self.assertEqual(baseline, dict.fromkeys(modules, True))
+        self.assertEqual(len(set(trees)), 4, "every parallel baseline needs its own copy")
+        self.assertNotIn(tree, trees)
 
     def test_the_sandbox_copy_leaves_the_operators_credentials_behind(self):
         """copytree preserved the 0600 mode, so this was never a
@@ -691,6 +805,200 @@ class TestTheHarnessCannotReportAnUnmeasuredPass(unittest.TestCase):
     # red on exactly the run that closes them, which makes this module red,
     # which produces the gap. It lives in tests/test_records.py, which no
     # check targets, so it cannot be its own fixed point.
+
+
+class TestAFrontendRevertIsMeasuredAgainstItsOwnBuild(unittest.TestCase):
+    """The browser runs static/app.js and static/style.css, built from
+    frontend/. The sandbox had no node_modules, so a reverted source was
+    never rebuilt: the browser suite measured the bundle from before the
+    revert, and the build-drift test went red for a reason that had nothing
+    to do with the guard. And a revert that broke the type-check or a lint
+    rule was scored "caught" by the tool that refused it."""
+
+    SOURCE = "frontend/src/subject.ts"
+
+    def _toy_tree(self):
+        tmp = tempfile.mkdtemp(prefix="revert-harness-test-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        tree = pathlib.Path(tmp)
+        (tree / "frontend" / "src").mkdir(parents=True)
+        (tree / "static").mkdir()
+        (tree / self.SOURCE).write_text("const value = 1;\n", encoding="utf-8")
+        (tree / "static" / "app.js").write_text("built from: const value = 1;\n",
+                                                encoding="utf-8")
+        (tree / "static" / "style.css").write_text("/* built */\n", encoding="utf-8")
+        (tree / "subject.py").write_text("VALUE = 1\n", encoding="utf-8")
+        return tree
+
+    @staticmethod
+    def _build(run_tree):
+        """Stands in for `node frontend/build.mjs`: the bundle names its source."""
+        source = (run_tree / TestAFrontendRevertIsMeasuredAgainstItsOwnBuild.SOURCE)
+        (run_tree / "static" / "app.js").write_text(
+            "built from: " + source.read_text(encoding="utf-8"), encoding="utf-8")
+        (run_tree / "static" / "style.css").write_text("/* rebuilt */\n", encoding="utf-8")
+        return True
+
+    def _check(self):
+        return ("a frontend label", [(self.SOURCE, "value = 1", "value = 2")], "test_ui")
+
+    def test_the_bundle_is_rebuilt_from_the_revert_and_put_back_after(self):
+        from tools import revert_checks
+
+        tree = self._toy_tree()
+        measured: list[str] = []
+        builds: list[pathlib.Path] = []
+
+        def green(module, run_tree, **_):
+            bundle = (run_tree / "static" / "app.js").read_text(encoding="utf-8")
+            if bundle == "built from: const value = 1;\n":
+                return True                       # the baseline
+            measured.append(bundle)
+            return False
+
+        def build(run_tree):
+            builds.append(run_tree)
+            return self._build(run_tree)
+
+        with mock.patch.object(revert_checks, "suite_is_green", green), \
+             mock.patch.object(revert_checks, "_frontend_gate", return_value=None), \
+             mock.patch.object(revert_checks, "_rebuild", build):
+            results, unrestored = revert_checks.run_checks([self._check()], tree)
+        self.assertEqual([s for _, s, _ in results], ["caught"])
+        self.assertEqual(measured, ["built from: const value = 2;\n"],
+                         "the module ran against a bundle not built from the revert")
+        self.assertEqual(len(builds), 1, "built once for the revert; restored, not rebuilt")
+        self.assertEqual(unrestored, [])
+        self.assertEqual((tree / "static" / "app.js").read_text(encoding="utf-8"),
+                         "built from: const value = 1;\n", "the reverted bundle was left behind")
+        self.assertEqual((tree / "static" / "style.css").read_text(encoding="utf-8"),
+                         "/* built */\n")
+        self.assertEqual((tree / self.SOURCE).read_text(encoding="utf-8"), "const value = 1;\n")
+
+    def test_a_revert_the_toolchain_refuses_is_unclean_and_never_measured(self):
+        """A check scored caught because the edit failed ESLint measured the
+        edit, not the guard."""
+        from tools import revert_checks
+
+        tree = self._toy_tree()
+        runs: list[str] = []
+
+        def green(module, run_tree, **_):
+            runs.append((run_tree / self.SOURCE).read_text(encoding="utf-8"))
+            return True
+
+        with mock.patch.object(revert_checks, "suite_is_green", green), \
+             mock.patch.object(revert_checks, "_frontend_gate", return_value="eslint"), \
+             mock.patch.object(revert_checks, "_rebuild", self._build), \
+             mock.patch("sys.stderr"):
+            results, unrestored = revert_checks.run_checks([self._check()], tree)
+        self.assertEqual([s for _, s, _ in results], ["UNCLEAN REVERT"])
+        self.assertEqual(runs, ["const value = 1;\n"], "only the baseline may run")
+        self.assertEqual(unrestored, [])
+        self.assertEqual((tree / self.SOURCE).read_text(encoding="utf-8"), "const value = 1;\n")
+
+    def test_a_revert_that_does_not_build_is_unclean_and_its_half_build_undone(self):
+        from tools import revert_checks
+
+        tree = self._toy_tree()
+
+        def broken_build(run_tree):
+            (run_tree / "static" / "app.js").write_text("half a bundle", encoding="utf-8")
+            return False
+
+        with mock.patch.object(revert_checks, "suite_is_green", return_value=True), \
+             mock.patch.object(revert_checks, "_frontend_gate", return_value=None), \
+             mock.patch.object(revert_checks, "_rebuild", broken_build), \
+             mock.patch("sys.stderr"):
+            results, _ = revert_checks.run_checks([self._check()], tree)
+        self.assertEqual([s for _, s, _ in results], ["UNCLEAN REVERT"])
+        self.assertEqual((tree / "static" / "app.js").read_text(encoding="utf-8"),
+                         "built from: const value = 1;\n")
+
+    def test_a_backend_revert_is_neither_linted_nor_built(self):
+        from tools import revert_checks
+
+        tree = self._toy_tree()
+        with mock.patch.object(revert_checks, "suite_is_green",
+                               side_effect=[True, False]), \
+             mock.patch.object(revert_checks, "_frontend_gate") as gate, \
+             mock.patch.object(revert_checks, "_rebuild") as build:
+            results, _ = revert_checks.run_checks(
+                [("a backend label", [("subject.py", "VALUE = 1", "VALUE = 2")], "test_m")],
+                tree)
+        self.assertEqual([s for _, s, _ in results], ["caught"])
+        gate.assert_not_called()
+        build.assert_not_called()
+
+    def test_a_patched_run_is_told_which_revert_it_measures(self):
+        """Two tests in this module react to any revert at all; told which
+        files are broken on purpose, they skip those. A baseline is told
+        nothing, and inherits nothing from a harness running around it."""
+        from tools import revert_checks
+
+        tree = self._toy_tree()
+        seen: list[tuple[str | None, str | None]] = []
+
+        def fake_run(*args, **kwargs):
+            env = kwargs.get("env") or {}
+            seen.append((env.get("VULNSIGHT_REVERTED_CHECK"), env.get("VULNSIGHT_REVERTED_FILES")))
+            return subprocess.CompletedProcess(args, 0, "", "\nOK\n")
+
+        outer = {"VULNSIGHT_REVERTED_CHECK": "outer", "VULNSIGHT_REVERTED_FILES": "outer.py"}
+        with mock.patch.dict(os.environ, outer), \
+             mock.patch("tools.revert_checks.subprocess.run", fake_run):
+            revert_checks.run_checks(
+                [("a backend label", [("subject.py", "VALUE = 1", "VALUE = 2")], "test_m")], tree)
+        self.assertEqual(seen, [(None, None), ("a backend label", "subject.py")],
+                         "the baseline must carry nothing; the patched run its own revert")
+
+    def test_every_frontend_input_is_recognised(self):
+        """templates/ is an input too: Tailwind builds the classes it names."""
+        from tools import revert_checks
+
+        for path in ("frontend/src/main.ts", "frontend/styles/app.css",
+                     "frontend/build.mjs", "templates/index.html",
+                     "tests/frontend/text.test.ts", "static/apidocs.css"):
+            with self.subTest(path=path):
+                self.assertTrue(revert_checks._is_frontend(path))
+        for path in ("app.py", "modules/db.py", "static/app.js", "tests/test_app.py"):
+            with self.subTest(path=path):
+                self.assertFalse(revert_checks._is_frontend(path))
+
+    def test_no_check_edits_the_build_output(self):
+        """static/app.js and static/style.css are generated. A check that
+        edits them runs against a bundle the build-drift test calls stale, so
+        it is caught for the wrong reason -- and nothing reverted the code
+        the bundle is built from. One such check survived the redesign
+        because its anchor text happened to survive in the bundle."""
+        from tools import revert_checks
+        from tools.checks import all_checks
+
+        offenders = sorted({label for label, edits, _ in all_checks()
+                            for path, _, _ in edits if path in revert_checks.BUILT_FILES})
+        self.assertEqual(offenders, [], "these revert the build output, not the source")
+
+    def test_the_sandbox_links_the_real_node_modules(self):
+        """Linked, not copied (it is hundreds of megabytes), and to the
+        resolved path, so a sandbox of a sandbox -- the nested run this module
+        makes -- still reaches it after the first copy is gone."""
+        from tools import revert_checks
+
+        root = pathlib.Path(tempfile.mkdtemp(prefix="revert-harness-test-")) / "repo"
+        self.addCleanup(shutil.rmtree, root.parent, True)
+        (root / "node_modules" / ".bin").mkdir(parents=True)
+        (root / "app.py").write_text("", encoding="utf-8")
+        real = (root / "node_modules").resolve()
+        first = revert_checks.sandbox(root)
+        self.addCleanup(shutil.rmtree, first.parent, True)
+        link = first / "node_modules"
+        self.assertTrue(link.is_symlink(), "node_modules was not linked")
+        self.assertEqual(link.resolve(), real)
+        second = revert_checks.sandbox(first)
+        self.addCleanup(shutil.rmtree, second.parent, True)
+        shutil.rmtree(first.parent)
+        self.assertTrue((second / "node_modules" / ".bin").is_dir(),
+                        "the nested sandbox lost node_modules with the first copy")
 
 
 class TestTheGeneratorsCannotTruncateWhatTheyRewrite(unittest.TestCase):
@@ -967,10 +1275,13 @@ class TestARevertPutsTheWholeBugBack(unittest.TestCase):
         sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
         from tools.checks import all_checks
 
+        reverted = _reverted_files()
         repeated = 0
         for label, edits, _module in all_checks():
             for path, find, _replace in edits:
-                text = pathlib.Path(path).read_text(encoding="utf-8")
+                if path in reverted:
+                    continue        # broken on purpose, by the harness
+                text = pathlib.Path(ROOT, path).read_text(encoding="utf-8")
                 self.assertIn(find, text, f"{label}: anchor is gone from {path}")
                 if text.count(find) > 1:
                     repeated += 1

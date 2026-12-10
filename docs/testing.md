@@ -1,7 +1,7 @@
 # Testing
 
 ```bash
-.venv/bin/python -m unittest discover -s tests        # 1198 tests: 1133 offline + 65 browser
+.venv/bin/python -m unittest discover -s tests        # 1293 tests: 1160 offline + 133 browser
 .venv/bin/python -m unittest discover -s tests -v     # with names
 .venv/bin/python tests/test_app.py                    # a single file
 ```
@@ -16,30 +16,31 @@ GHSA, NVD, OSV and the AI provider are all mocked.
 
 | File | Tests | Covers |
 |---|---|---|
-| `test_search_service.py` | 104 | query parsing, merge/dedupe, sort, filters, per-source degradation |
+| `test_search_service.py` | 107 | query parsing, merge/dedupe, sort, filters, per-source degradation |
 | `test_ai_classifier.py` | 134 | prompt fence, verdict aggregation, key rotation, cooldowns kept in the database, the stored provider winning over the environment, cost cap |
-| `test_app.py` | 111 | routes, guards, `/api/v1` aliases, job endpoints, JSON errors, DOM contract; sign-in, the session cookie, bearer tokens, the auth check on every route, `503` when the database drops mid-request |
+| `test_app.py` | 116 | routes, guards, `/api/v1` aliases, job endpoints, JSON errors; every element `frontend/src` looks up is on the page once, the pages carry nothing the CSP refuses and every asset they name is served; sign-in, the session cookie, bearer tokens, the auth check on every route, `503` when the database drops mid-request |
 | `test_cwe_categories.py` | 47 | taxonomy invariants, `cwe:<id>`, picker catalog, keyword precision |
 | `test_security.py` | 40 | CSRF origin check, token parsing and comparison, the shared rate limiter and its in-process fallback, proxy trust, the debug guard |
 | `test_nvd_client.py` | 48 | date windowing, normalisation, rate-limit and 403 handling |
 | `test_http_retry.py` | 32 | the one retry policy: backoff, `Retry-After`, deadlines, what retries |
 | `test_osv_client.py` | 54 | normalisation, download cap, ingest as a diff, the compression dictionary, keyword tags, paged newest-first queries, the stale-index fallback, a read across an ingest |
-| `test_ui_e2e.py` | 65 | the real UI in a browser — *optional*, see below |
+| `test_ui_e2e.py` | 133 | the real UI in a browser — *optional*, see below |
 | `test_cache.py` | 21 | advisories and AI verdicts in PostgreSQL: upserts, batched reads, fingerprinted verdicts across categories |
 | `test_doc_sync_tools.py` | 34 | the module-map, bug-class and testing-doc generators: rewrite, `--check`, alignment, failure paths |
 | `test_jobs.py` | 51 | job lifecycle, orphan reconciliation by heartbeat across processes, error redaction, pruning, queue depth |
 | `test_ghsa_client.py` | 32 | `gh` invocation, cursor pagination, `Link` parsing |
 | `test_generate_cwe_catalog.py` | 24 | generated Python compiles, and XML attributes cannot inject code |
-| `test_docs.py` | 21 | doc/code agreement: quoted numbers, routes, env vars, links, counts |
+| `test_docs.py` | 21 | doc/code agreement: quoted numbers, routes, env vars, links, counts, the design doc's tokens against `frontend/styles/app.css` |
 | `test_deployment.py` | 55 | Dockerfile, compose, entrypoint and run.sh: compose's own `db` service, refusing to start without `DATABASE_URL`, `*_FILE` secrets, the user it drops to, exact pins, head parity |
-| `test_cleanup_stays_clean.py` | 50 | the fixes no revert can reach: dead code gone, extractions callable, caches consulted |
+| `test_cleanup_stays_clean.py` | 62 | the fixes no revert can reach: dead code gone, extractions callable, caches consulted |
 | `test_records.py` | 16 | the shared per-record guard: one bad advisory costs one advisory |
 | `test_cvss.py` | 12 | v3.0/3.1 base scores against spec vectors |
 | `test_epss_client.py` | 23 | batching, malformed responses |
 | `test_openapi.py` | 22 | spec/route agreement, and real responses against the schemas |
 | `test_config.py` | 9 | `.env` parsing and its quirks, loaded before any module derives a constant from it |
 | `test_query_filters.py` | 9 | shared published/affects/severity predicates |
-| `test_frontend_js.py` | 33 | runs every `tests/*.js` under node |
+| `test_frontend_js.py` | 39 | the frontend toolchain — tsc over the sources and over the unit tests, eslint, stylelint, build drift — skipped only without Node; and the design rules no linter states, read from `app.css`, the templates and `frontend/src` |
+| `test_frontend_unit.py` | 1 | the node unit tests, alone, so a red run means a behaviour changed and never that an edit failed a linter — skipped only without Node |
 | `test_db.py` | 32 | the test runner never reaches the `.env` database, transactions, migrations: idempotent, checksummed, refused when edited, applied once by two instances booting together |
 | `test_crypto.py` | 23 | AES-256-GCM bound to its row, `VULNSIGHT_SECRET_KEY` validation, scrypt hashing and rehash, token hashing |
 | `test_accounts.py` | 26 | users, sign-in that costs the same for an unknown account, sessions, API tokens |
@@ -76,19 +77,38 @@ with the two options above in the message. A test that skips itself when its
 dependency is missing is a test that can no longer fail, and a suite that
 reports green because nothing ran is worse than one that reports red.
 
-## Frontend helper tests (node)
+## Frontend unit tests (node)
 
-Pure helpers are lifted straight out of `static/app.js` and executed, so the
-tested source is always the shipped source:
+```bash
+npm ci          # once: Node 22 or newer
+npm test        # node --test "tests/frontend/*.test.ts"
+```
 
-- `test_frontend_security.js` — CSV escaping, including formula-injection
-  neutralisation.
-- `test_frontend_finder.js` — CWE-finder ranking, history sanitisation,
-  `stateSignature` dedupe, `relativeTime`, `publishedWindow`.
+Every module in `frontend/src` except the controller (`main.ts`) and the
+type declarations has a `tests/frontend/<module>.test.ts`. The pure ones —
+`finder.ts`, `history.ts`, `queue.ts`, `text.ts`, and the string builders in
+`render.ts` — import nothing from the DOM, so their tests import them straight
+from `frontend/src` and run under Node's own test runner, which strips the
+types itself: no bundler, no test framework, no copy of the code under test.
+`dom.test.ts` is the exception: `dom.ts` uses TypeScript syntax Node's type
+stripping refuses, so that test compiles it with esbuild first and drives the
+session-expiry and fetch paths against fakes. `fixtures.ts` holds the shared
+data (classes shaped like `app.py`'s `BOOT`, a slice of the CWE catalog,
+advisories, an in-memory `Storage`) and is not a test file.
+`tests/frontend/tsconfig.json` type-checks the tests against the sources they
+import, so a changed signature fails there rather than passing a test with
+the wrong arguments.
 
-`test_frontend_js.py` discovers and runs them inside the Python suite, and skips
-if `node` is unavailable. They earn their keep: the finder tests caught a null
-timestamp rendering as *"20685d ago"*.
+`test_frontend_unit.py` runs the same suite inside the Python one, and
+`test_frontend_js.py` the rest of `npm run check` and that type-check of the
+tests; both skip only where Node or `node_modules` is missing, as on the
+service image. They are two modules so that a red unit-test run means a
+behaviour changed: `tools/revert_checks.py` routes the reverts of the pure
+modules there, and holds every frontend revert to the type-check and the
+linters first, so none is scored caught by a linter.
+
+They earn their keep: their predecessors caught a null timestamp rendering
+as *"20685d ago"*, and `text.test.ts` still pins that case.
 
 ## Browser tests (optional)
 
@@ -98,7 +118,7 @@ a third-party dependency and it **skips itself** unless both pieces are present:
 ```bash
 pip install -r requirements-dev.txt
 playwright install chromium          # or rely on a system Chrome
-.venv/bin/python -m unittest discover -s tests    # the 65 e2e tests join in
+.venv/bin/python -m unittest discover -s tests    # the 133 e2e tests join in
 ```
 
 Hiding the import makes every class in that module report itself skipped,
@@ -111,47 +131,58 @@ an account there, and signs in through the real `/login` form before its
 first test — so the sign-in path is exercised on every run, not only by the
 group written for it. The developer's `.env` is pinned out (no API token, no
 `Secure` cookie, no rate limit), and scrypt runs at a test cost rather than
-the production 128 MiB per hash.
+the production 128 MiB per hash. No test can spend AI budget: the browser's
+`/api/ai/classify` is answered by a route inside the page, and on the server
+the provider call itself is replaced by a recorder that refuses — every test
+ends by asserting it was never reached.
 
-It exists because `static/app.js` decides what the user *believes* — which
+It exists because the frontend decides what the user *believes* — which
 advisories are hidden, which verdict belongs to which advisory, and when real
 budget is spent — and none of that is reachable from a Python unit test. Each
 test corresponds to a defect that actually shipped:
 
 | Group | Asserts |
 |---|---|
-| `TestCweFinder` | alias → CWE with its full official name, exact-id ranking, `Enter` adds without searching, popup closes on `Tab` |
-| `TestClassFilter` | the filter hides rows **on screen**, a selected class is never hidden, community terms match, group headings track their contents |
-| `TestAiSpendRequiresConsent` | `⌘↵` runs the free search, `Confirmed only` asks first and reverts on cancel, a failed pass restores the raw queue |
-| `TestVerdictsFollowTheQuery` | changing the class flags verdicts stale and blocks the filter; the summary reports the visible count |
-| `TestFailureStates` | a source-less search keeps the previous view; missing EPSS is not rendered as `0.00%` |
-| `TestRecentSearches` | no duplicate entries, signature-keyed rows, restore reapplies filters |
-| `TestAccessibility` | exactly one `<h1>`, labelled containers expose their label, the mobile panel takes and traps focus |
-| `TestFocusSurvivesARerender` | a per-card retry keeps focus and scroll position instead of dropping to `<body>` |
-| `TestSignIn` | signing in returns to the page that asked, signing out closes the page again, and a session that ends under an open page sends it back through sign-in rather than failing in place |
-| `TestTopbarLayoutHolds` | the wordmark never paints under the status pills, is never cut off where it is shown, and is still announced in full where it is clipped; a disabled action loses its warning colour — asserted on geometry, because every property was right while the text ran underneath a badge |
-| `TestNothingLeaksToTheWindow` | `app.js` defines nothing on `window`; it is one strict-mode IIFE, and its top-level names are the first things that would appear if the wrapper went |
-| `TestTheComboboxSaysWhatEnterWillDo` | a match is highlighted before any key is pressed, and the "no matches" row is not announced as an option |
+| `TestTheFinder` | alias → CWE with its full official name, exact-id ranking, a match highlighted before any key, `Enter` (and `Ctrl`+`Enter`) adds without searching, `Esc` keeps the text, the list closes on `Tab`, a picked entry says `added`, the "no matches" row is not an option |
+| `TestKeyboardShortcuts` | `/` focuses the finder without typing a slash, but is a character in any other field and leaves a select alone; `Ctrl`+`Enter` runs the free search and spends nothing; `J`/`K` do nothing while typing |
 | `TestToastsShareOneLiveRegion` | every toast lands in one named live region, so two at once do not compete |
-| `TestTheOpeningScreenIsTheTaxonomy` | every class is offered, the map and the rail cannot disagree, and picking one keeps focus on the tile |
-| `TestTheTaxonomyIsOnScreenOnce` | a class name is painted once per place it means something, the rail's copy stays folded until it is asked for, opening it still drives the query, and a row's labels start on one line while its counts end on another |
-| `TestTheFilterDrawerIsOpaque` | the phone slide-over actually paints a background, and the desktop rail still does not — the drawer rule set position and a shadow but no fill, so the page read straight through the controls |
-| `TestTheCommandBarArrivesWithTheData` | the four result controls are absent until a search has run, arrive with it, and a query refused for having no source leaves the page browsing |
-| `TestAFoldedSectionStillStatesItsValue` | a shut section names its current setting, a ticked source updates it, and replaying a saved search rewrites it — `applyState()` writes `.value` directly and fires no change event |
+| `TestTheRegister` | every class is on the opening screen with its CWE count; the register, the chips and the sheet's checkboxes never disagree; a second click removes, focus stays on the entry, it works from the keyboard, and a search replaces it with results |
+| `TestChips` | removing a chip keeps keyboard focus on the chips and drops it from the query; classes and CWEs are sent as one list |
+| `TestTheTaxonomyIsOnScreenOnce` | a class name is painted once at rest; the sheet's copy is painted only when asked for, one line per class |
+| `TestTheClassFilter` | the filter hides rows **on screen**, a selected class is never hidden, community terms match, family headings track their rows, no match says so |
+| `TestTheFiltersSheet` | the sheet is modal — focus in, `Tab` trapped, the page behind inert, focus back to the opener on Done, `×`, `Esc` or the scrim — and it is opaque and fits a phone |
+| `TestTheFiltersButtonStatesItsSettings` | More filters names every non-default setting, "no source" included; replaying a saved search rewrites it; the OSV re-download is named and lasts one search |
+| `TestSearch` | no class or no source is refused with a toast and no request; the query on screen is the query sent; rows and the detail render what the record holds, references made safe; missing EPSS is not a measured `0.00%`; a refused search keeps the previous results and a failed one says why in place |
+| `TestMovingThroughResults` | `J`/`K`, the arrows, `Home` and `End` move the selection and the detail follows; `Enter` moves focus into the detail; a re-sort keeps the selected advisory |
+| `TestTheDetailSheetOnAPhone` | below 72rem the detail is a sheet that opens on a row, closes on **Back to results** or `Esc` back to that row, and leaves nothing behind it focusable |
+| `TestEverySpendAsksFirst` | Classify states `advisories × classes = calls` first; cancel (or `Esc`) spends nothing; the dialog opens with Cancel focused, so a stray `Enter` is never the expensive answer; **Confirmed only** asks first, reverts on cancel, and asks nothing when every row is already classified |
+| `TestAFailedPass` | a failed pass restores the raw queue and is not remembered as "0 confirmed"; a completed pass with no matches is |
+| `TestVerdictsFollowTheQuery` | changing the classes flags verdicts stale and blocks the filter; the Classify button counts what the new question needs; a partial re-score keeps the banner; the summary reports the visible count; a retry from the detail keeps focus there |
+| `TestSearchAndClassify` | it asks before classifying and ends on confirmed matches; cancel shows the results unclassified and spends nothing; its sources are for that run only |
+| `TestSearchAndClassifyWithoutAI` | with no provider it still searches, and says why it stopped |
+| `TestExport` | CSV carries every row shown, JSON the full records with verdicts, the matches CSV only those; a formula in a title is neutralised; nothing is offered before there is something to export |
+| `TestRecentSearches` | listed on the opening screen, no duplicates, keyed by signature, replay reapplies the stored query, one or all can be forgotten, another account on the same browser sees none of them, the old shared list is dropped |
+| `TestSignIn` | signing in returns to the page that asked and shows the account; signing out closes the page, and Back does not bring it back (while Back when still signed in keeps it as it was); a session that ends under the page restores the query after sign-in |
+| `TestTheCommandBarArrivesWithTheData` | Classify, Confirmed only and Export are not painted before a search, arrive with the results, and stay disabled on an empty one |
+| `TestThemeAndWidths` | the theme toggle cycles light → dark → system, a stored theme applies before first paint, and no width scrolls sideways in either theme |
+| `TestTopbarLayoutHolds` | nothing in the top bar overlaps at any width, the wordmark is never clipped where it is shown and is announced in full, and the finder stays wide enough to read — asserted on geometry, because every property was right while the old wordmark ran underneath a badge |
+| `TestAccessibility` | exactly one `<h1>`, labelled containers expose their label, the results are a listbox with one selected option, the skip link reaches them, the spend dialog is a labelled modal |
+| `TestNothingLeaksToTheWindow` | the bundle defines nothing on `window`; `BOOT` is the only thing the server sets there |
+| `TestThePageKeepsItsPolicy` | a CSP violation is a console error every test fails on — proven by provoking one — and a whole session raises none |
 
 ### Assert on what is rendered
 
 These tests check `getComputedStyle(el).display`, not `el.hidden`. That is not
-style preference. A `.cat { display: grid }` rule beat the UA stylesheet's
-`[hidden] { display: none }`, so the class filter set `hidden` on every row and
-**changed nothing on screen** — while a property-based assertion stayed green.
-One declaration does that work -- `[hidden] { display: none !important; }` --
-because the UA stylesheet's own version loses to any rule with a class
-selector, and several components set display (`.combo-list` is flex, `.cat`
-is grid). Delete it and the CWE popup stays painted with `hidden=true` on it,
-over the controls beneath it, and the class filter goes back to hiding rows
-nobody can see disappear. `tests/test_frontend_js.py` guards the rule in
-milliseconds and a revert check proves the guard bites.
+style preference. In an earlier layout a `.cat { display: grid }` rule beat
+the UA stylesheet's `[hidden] { display: none }`, so the class filter set
+`hidden` on every row and **changed nothing on screen** — while a
+property-based assertion stayed green. One declaration in
+`frontend/styles/app.css` does that work -- `[hidden] { display: none
+!important; }` -- because the UA stylesheet's own version loses to any rule
+with a class selector, and the components the page hides and shows set a
+display of their own (the bug-class rows in the filter sheet are flex). Delete
+it and the class filter goes back to hiding rows nobody can see disappear;
+`tests/test_frontend_js.py` guards the rule in milliseconds.
 
 Also useful: each test declares expected console noise via
 `self.tolerated_errors`; anything else fails the test, so a stray JS exception
@@ -163,8 +194,7 @@ cannot hide inside a passing run.
 .venv/bin/python -m unittest discover -s tests   # everything
 ruff check .                                     # lint (config in ruff.toml)
 pyright                                          # types (config in pyrightconfig.json)
-node tests/test_frontend_security.js             # JS helpers, lifted from app.js
-node tests/test_frontend_finder.js
+npm run check                                    # the frontend: see below
 ```
 
 **Lint.** `ruff.toml` selects the bug-finding rules (pyflakes, bugbear, bandit,
@@ -198,34 +228,47 @@ anyone running coverage by hand.
 
 ## The frontend
 
-`static/app.js` and `static/style.css` are served exactly as written -- no
-bundler, no build step -- so for a long time nothing checked them beyond
-`node --check`, which only parses. There are four checkers now, all dev-only
-(`package.json` devDependencies; nothing here is served):
+The browser code is TypeScript in `frontend/src` and Tailwind in
+`frontend/styles`, built into the committed `static/app.js`, `static/style.css`
+and `static/fonts/` ([why it is committed](architecture.md#frontend)). Its
+checkers are dev-only (`package.json` devDependencies; nothing here is served
+and the image has no Node):
 
 ```bash
-npm install          # once
-npm run check        # eslint + stylelint + tsc + the node helper tests
+npm ci                 # once
+npm run check          # all five below, in this order
+npm run typecheck      # tsc over frontend/src
+npm run lint           # eslint
+npm run lint:css       # stylelint
+npm test               # the node unit tests
+npm run build:check    # static/ is what a fresh build of frontend/ produces
 ```
 
-**eslint** (`eslint.config.mjs`) selects bug-finding rules -- undeclared
-names, unreachable code, shadowed bindings, `==` vs `===`, `eval` -- and not
-a formatting opinion. Its first run found that `app.js` had no wrapper at
-all: ~79 functions and every piece of state were true globals, indented four
-spaces as a leftover from when the code lived inside a `<script>` tag in the
-template. `let AI = {}` shares a name with the browser's own `AI` global.
-The file is one IIFE in strict mode now, and
-`TestNothingLeaksToTheWindow` asserts nothing reaches `window`.
+**tsc** (`tsconfig.json`) is the only thing that enforces the types: esbuild
+strips them without looking. `strict` plus `noUncheckedIndexedAccess` makes
+every index and record lookup `T | undefined` until proven otherwise, and
+`types.ts` writes down the `window.BOOT` and API shapes the code relies on —
+the JSDoc version of that contract immediately showed two shapes the code
+assumed that were not the shapes the server sends.
 
-**tsc** (`jsconfig.json`, `checkJs`) type-checks the JSDoc. It is not a
-compile step: `noEmit` is on. Writing down the `window.BOOT` contract
-immediately showed that two of the shapes the code assumed were not the
-shapes the server sends.
+**eslint** (`eslint.config.mjs`) runs typescript-eslint's recommended set over
+`frontend/src` and `tests/frontend`, plus bug-finding rules — unreachable
+code, shadowed bindings, `==` vs `===`, `eval` — and no formatting opinion.
+`static/app.js` is generated, so it is not linted; its source is. Its first run, back when the
+code was one hand-written file, found ~79 functions and every piece of state
+living as true globals; the bundle is one IIFE and declares nothing on
+`window`.
 
-**stylelint** (`.stylelintrc.json`) runs the standard config minus its
-formatting opinions -- the compact one-line rules in `style.css` are
-deliberate. What is left is substantive: it found `button` styled in two
-blocks 700 lines apart.
+**stylelint** (`.stylelintrc.json`) runs the standard config over
+`frontend/styles/*.css` and `static/apidocs.css`, without its formatting
+opinions and with Tailwind's at-rules (`@theme`, `@source`, `@utility`)
+allowed. What is left is substantive: it once found `button` styled in
+two blocks 700 lines apart.
+
+**build:check** rebuilds into a temporary directory and fails, naming the
+files, when any committed file in `static/` differs. It is the guard on the
+cost of committing build output: a change to `frontend/` that was never built,
+or an edit made to `static/` directly, cannot pass it.
 
 ### Measuring the design instead of looking at it
 
@@ -233,14 +276,14 @@ blocks 700 lines apart.
 python tools/design_audit.py --out /tmp/shots
 ```
 
-Starts the app, drives a real browser across nineteen viewport/theme states,
+Starts the app, drives a real browser across twenty viewport/theme states,
 and measures text contrast against the painted background, tap-target sizes,
 keyboard focus visibility, horizontal overflow and console errors. It exits
 non-zero when something fails, and writes screenshots and `report.json`.
 The app it starts runs on the same throwaway PostgreSQL as the suite, never
 the database in `.env`, and the audit signs in with an account it creates
 there, so the signed-in states are measured as a user sees them
-([details](design.md#what-is-measured-and-where)).
+([Design](design.md) says what each state is for).
 
 A screenshot proves a page rendered; it does not prove the page is any good,
 and a reviewer eyeballing one gets contrast wrong almost every time. Three
@@ -257,11 +300,12 @@ before it was understood:
   the first reported 16:1 text as 1.17:1 and produced a page of
   contrast "failures" that did not exist.
 
-Real findings it did produce: the wordmark painted underneath the status
-pills below ~420px (and the logo did the same at 320px), `Retry failed` kept
-its full amber while disabled, and `/favicon.ico` 404'd on every first load
-because no icon was declared. All three are now covered by
-`TestTopbarLayoutHolds` and the revert checks.
+Real findings it produced on the previous layout: the wordmark painted
+underneath the status pills below ~420px (and the logo did the same at
+320px), `Retry failed` kept its full amber while disabled, and `/favicon.ico`
+404'd on every first load because no icon was declared. The top-bar geometry
+is still asserted at every width by `TestTopbarLayoutHolds`, and the icon by
+`tests/test_app.py`, which requests every asset the pages name.
 
 ## Proving a fix is actually locked
 
@@ -274,7 +318,7 @@ not test the broken behaviour.
 .venv/bin/python tools/revert_checks.py cooldown   # one, by label
 ```
 
-For each of 257 named bugs it re-introduces the bug in the working tree, runs the
+For each of 276 named bugs it re-introduces the bug in the working tree, runs the
 test module that should notice, and requires the suite to go **red**, then
 restores the file. A revert that leaves the suite green means that fix is not
 covered, whatever any summary claims. It runs in a disposable copy of the tree, so your checkout is never
@@ -286,6 +330,16 @@ compose file that was mid-revert and publishing on every interface, and
 baked both into an image. `--in-place` restores the old behaviour and says
 loudly that it is doing so; `tests/test_cleanup_stays_clean.py` hashes three
 source files around a destructive run and fails if any of them moved.
+
+The browser runs a build, so a revert of `frontend/` or `templates/` is held
+to two more rules. It must pass what `npm run check` asks of the sources
+besides behaviour — the type-check of the sources and of the unit tests,
+ESLint, Stylelint — so it is caught by a test of what the code does and never
+by a linter; and `static/` is rebuilt from it before the module runs, so the
+browser suite measures the reverted code rather than the bundle built before
+it. A revert that fails either is reported `UNCLEAN REVERT` and counts as not
+caught. Each copy of the tree links the real `node_modules` for this. Add
+`--jobs=8` to run eight checks at a time, each in a private copy.
 
 It earns its keep. Its first run found three uncovered fixes. Two were real
 gaps: GHSA record degradation was never driven through `run_search`, and the

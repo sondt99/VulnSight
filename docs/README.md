@@ -5,7 +5,8 @@ Start at the top if you are new; each page is self-contained otherwise.
 ## Running it
 
 - **[Getting started](getting-started.md)** — requirements, Docker Compose,
-  `run.sh`, a hosted PostgreSQL, the first account, and your first search.
+  `run.sh`, a hosted PostgreSQL, the first account, your first search, and
+  rebuilding the interface after changing it.
 - **[Configuration](configuration.md)** — every environment variable the tool
   reads, with its default and what happens when you leave it unset.
 - **[Operations](operations.md)** — exposing the port safely, what is stored
@@ -14,8 +15,10 @@ Start at the top if you are new; each page is self-contained otherwise.
 
 ## Using it
 
-- **[Using the UI](usage.md)** — the left rail control by control, the result
-  card, the AI pass, exports, and the keyboard shortcuts.
+- **[Using the UI](usage.md)** — the finder, the query bar and More filters,
+  the bug-class register and recent searches, the result list beside the
+  advisory detail, the AI pass and what it asks before spending, exports, and
+  the keyboard shortcuts.
 - **[Bug classes](bug-classes.md)** — the 29 shipped classes, what each one
   means, and the invariants a new class has to satisfy.
 - **[CWE catalog](cwe-catalog.md)** — the full MITRE catalog, how search ranking

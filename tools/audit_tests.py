@@ -74,13 +74,36 @@ def _is_assertion(node: ast.AST) -> bool:
     return False
 
 
-def _assertions(fn: ast.AST) -> list[ast.AST]:
+def _asserting_helper(node: ast.AST, methods: Methods | None,
+                      seen: frozenset[str]) -> bool:
+    """A call to `self.<m>(...)` where m is a method of the class that asserts.
+
+    The frontend toolchain tests each make one call, `self._run(...)`, whose
+    body calls `self.fail()` when the tool exits non-zero. Reading only
+    names that look like assertions reported all six as having none -- six
+    false alarms in a gate that is only trusted while it is right. Followed
+    once per method, so a helper that calls itself cannot loop.
+    """
+    if not (methods and isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name) and node.func.value.id == "self"):
+        return False
+    name = node.func.attr
+    helper = methods.get(name)
+    if helper is None or name in seen:
+        return False
+    return bool(_assertions(helper, methods, seen | {name}))
+
+
+def _assertions(fn: ast.AST, methods: Methods | None = None,
+                seen: frozenset[str] = frozenset()) -> list[ast.AST]:
     """Assertions in this function, not in functions nested inside it.
 
     `ast.walk` descended into nested `def`s, so a test that *defines* a
     helper full of assertions and never calls it counted as asserting --
     which is the shape of a test that has been commented out from the
-    inside.
+    inside. A helper *called* through `self` is followed (see
+    _asserting_helper): that is where such a test does its asserting.
     """
     found: list[ast.AST] = []
     stack: list[ast.AST] = [fn]
@@ -89,7 +112,7 @@ def _assertions(fn: ast.AST) -> list[ast.AST]:
         for child in ast.iter_child_nodes(node):
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue          # a nested def is its own scope
-            if _is_assertion(child):
+            if _is_assertion(child) or _asserting_helper(child, methods, seen):
                 found.append(child)
             stack.append(child)
     return found
@@ -283,7 +306,7 @@ def audit_function(source: str,
     check that needs the raw text should not reintroduce that read.
     """
     flags = []
-    asserts = _assertions(fn)
+    asserts = _assertions(fn, methods, frozenset({fn.name}))
 
     if not asserts:
         # Not-raising is a real assertion when the function under test is

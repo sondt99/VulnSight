@@ -7,12 +7,17 @@
 | Python | 3.11+ (`typing.LiteralString`; psycopg 3.3 itself needs 3.10) |
 | PostgreSQL | 14+ — the one `docker compose` starts, one you run, or a hosted one (Neon, Supabase). **Required**: every piece of state lives there |
 | [`gh` CLI](https://cli.github.com/) | authenticated (`gh auth login`) — **every** GHSA fetch shells out to it |
-| AI credentials | optional; only the "Refine with AI" pass needs them |
+| AI credentials | optional; only the AI pass (**Classify with AI**, **Search and classify with AI**) needs them |
 | `NVD_API_KEY` | optional; without it NVD costs ~7 s per CWE instead of ~0.7 s |
 
 `requirements.txt` is Flask and click, psycopg 3 with its connection pool, and
 `cryptography` for the AI keys stored in the database — exact pins, so a
 rebuild is reproducible. Everything else is standard library.
+
+Node is **not** a requirement. The browser code ships already built in
+`static/`, and both the image and `run.sh` serve it as committed; only someone
+changing the interface needs Node — see
+[Changing the interface](#changing-the-interface).
 
 ## Run it in Docker
 
@@ -191,18 +196,43 @@ skipped and counted.
 ## Your first search
 
 1. Open the app and sign in. **Broken Access Control** and **maven** are
-   preselected.
-2. Type `idor` into **Find a bug**. You get the BAC class and `CWE-639`
-   (*Authorization Bypass Through User-Controlled Key*) with its aliases.
+   preselected; the query bar lists the class under **Searching for**.
+2. Type `idor` into the finder in the top bar (`/` jumps there). You get the
+   BAC class and `CWE-639` (*Authorization Bypass Through User-Controlled
+   Key*) with its aliases.
 3. Press `Enter` to add whichever you want, or just leave the preselection.
-4. Click **Search raw advisories** (free) — or `⌘/Ctrl + Enter`, the same thing.
-5. Click **Refine with AI** if you configured credentials. The button tells you
-   the cost first: *N selected · N AI passes per advisory*.
+4. Click **Search** (free) — or `Ctrl + Enter` (`⌘ + Enter` on a Mac), the same
+   thing.
+5. Click **Classify with AI** if you configured credentials. It asks first,
+   with the number: *100 advisories × 1 bug class = about 100 AI calls.*
 6. Tick **Confirmed only** to keep the AI-confirmed matches, then **Export**.
 
-**Run intelligent scan** does steps 4–6 in one click and picks the sources for
-you; it costs AI budget, which is why it is the loud button and the free search
-is the quiet one.
+**Search and classify with AI** does steps 4–6 in one go and picks the sources
+for you. It still asks before it spends anything.
 
 Next: [Using the UI](usage.md) for the details, or
 [Data sources](data-sources.md) to understand what each source adds.
+
+## Changing the interface
+
+Operators can skip this: nothing in it runs on a host that serves VulnSight.
+
+The browser code is TypeScript in `frontend/src/` and Tailwind CSS in
+`frontend/styles/`. `npm run build` compiles them into `static/app.js`,
+`static/style.css` and `static/fonts/` (the fonts are self-hosted, because the
+CSP is `default-src 'self'`), and those built files are committed, so the
+Python service never needs Node. With Node 22 — 22.18 or later, which runs the
+TypeScript tests without a flag:
+
+```bash
+npm ci                 # once: exactly what package-lock.json pins
+npm run build          # after every change under frontend/; commit static/ with it
+npm run build:check    # fails if static/ is not what the sources build to
+npm run check          # typecheck, eslint, stylelint, the node tests, then build:check
+```
+
+The server only ever serves `static/`, so an edit under `frontend/` without a
+rebuild changes nothing on screen, and `build:check` is what catches a commit
+that forgot one. Why the output is committed and what the CSP means for the
+code: [Architecture](architecture.md). The frontend tests:
+[Testing](testing.md).

@@ -24,6 +24,7 @@ from . import hardening
 from . import hardening2
 from . import qa
 from . import redesign
+from . import register
 from . import runtime
 from . import search
 from . import simplify
@@ -45,6 +46,7 @@ GROUPS: dict[str, list[Check]] = {
     "declutter": declutter.CHECKS,
     "storage": storage.CHECKS,
     "qa": qa.CHECKS,
+    "register": register.CHECKS,
 }
 
 

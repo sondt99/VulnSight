@@ -43,9 +43,13 @@ one such as Neon works — use its pooled connection string), then:
 ```
 
 Needs Python 3.11+ and the [`gh` CLI](https://cli.github.com/) authenticated
-(`gh auth login`) — every GHSA fetch goes through it. Coming from the SQLite
-version? `python -m modules.admin import-legacy` moves your advisories and AI
-verdicts across — [the steps](docs/operations.md#upgrading-from-the-sqlite-version).
+(`gh auth login`) — every GHSA fetch goes through it. Not Node: the browser
+code ships built in `static/`, and only changing the interface takes Node 22 —
+`npm ci && npm run build`, then commit `static/`
+([details](docs/getting-started.md#changing-the-interface)). Coming from the
+SQLite version? `python -m modules.admin import-legacy` moves your advisories
+and AI verdicts across —
+[the steps](docs/operations.md#upgrading-from-the-sqlite-version).
 [Docker, hosted databases and AI keys →](docs/getting-started.md)
 
 ## What you get
@@ -53,7 +57,8 @@ verdicts across — [the steps](docs/operations.md#upgrading-from-the-sqlite-ver
 - **The whole CWE catalog is searchable.** Type a code (`639`), MITRE's official
   name ("prototype pollution"), or a community alias (`IDOR`, `BOLA`, `SSRF`,
   `XXE`) and pick from all **956 weaknesses of CWE 5.0**. The catalog is
-  searched in the browser — ~0.5 ms per keystroke, no round trip.
+  searched in the browser — well under a millisecond per keystroke, no round
+  trip.
 - **29 curated bug classes** in 7 groups, each with a high-precision *core* CWE
   set, a wider *extended* set, and the terms people actually type (`toctou`,
   `__proto__`, `md5`, `webshell`). Any single CWE also works as an ad-hoc class
@@ -66,7 +71,7 @@ verdicts across — [the steps](docs/operations.md#upgrading-from-the-sqlite-ver
   letting them filter your results.
 - **Costs are stated before they are spent.** The AI pass is metered
   (`categories × advisories`), capped server-side, and every control that would
-  spend budget says so first.
+  spend budget asks first, with the number of calls.
 - **Exports that stand on their own** — CSV/JSON including which class matched
   and whether scoring partially failed.
 
@@ -97,10 +102,10 @@ verdicts across — [the steps](docs/operations.md#upgrading-from-the-sqlite-ver
 .venv/bin/python -m unittest discover -s tests
 ```
 
-The 1133 offline tests need no network and no credentials, only a PostgreSQL
+The 1160 offline tests need no network and no credentials, only a PostgreSQL
 the harness can reach: it starts a throwaway Docker container, or uses the
 server named by `VULNSIGHT_TEST_DATABASE_URL`, and never the database in
-`.env`. The 65 browser tests in `tests/test_ui_e2e.py` skip themselves unless
+`.env`. The 133 browser tests in `tests/test_ui_e2e.py` skip themselves unless
 Playwright and a browser are installed — see [Testing](docs/testing.md).
 
 ## Status and limits

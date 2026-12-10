@@ -28,12 +28,12 @@ checkout; the numbers are from the last run.
 
 | What | Command | Result |
 |---|---|---|
-| Tests | `python -m unittest discover -s tests -p "test_*.py"` | 1198 pass |
-| Frontend | `node tests/test_frontend_security.js && node tests/test_frontend_finder.js` | pass |
+| Tests | `python -m unittest discover -s tests -p "test_*.py"` | 1293 pass |
+| Frontend | `npm ci && npm run check` (types, eslint, stylelint, node tests, build drift) | pass |
 | Lint | `ruff check .` | clean |
 | Types | `pyright` | 0 errors |
 | Coverage | `python -m coverage run -m unittest discover -s tests && python -m coverage report` | 91% (branch) |
-| **Fixes are really locked** | `python tools/revert_checks.py` | **257/257 caught** |
+| **Fixes are really locked** | `python tools/revert_checks.py` | **276/276 caught** |
 
 The `caught` figure is read from `docs/revert-results.json`, which
 `tools/revert_checks.py` writes when it runs the whole battery.
@@ -50,7 +50,7 @@ module unpatched first now and reports `BASELINE RED` instead.
 The last row is the one that matters. A green suite says nothing about
 *which* fixes it defends: the suite was green before these fixes too, because
 it did not test the broken behaviour. `tools/revert_checks.py` re-introduces
-each of 257 named bugs in the working tree, runs the test module that is
+each of 276 named bugs in the working tree, runs the test module that is
 supposed to notice, and requires it to go **red**. A fix whose revert leaves
 the suite green is not covered, whatever this table says — that check found
 three such gaps on its first run, and they were closed rather than argued
@@ -299,13 +299,13 @@ must report all of them caught.
 
 <!-- begin generated check index -->
 
-## The 257 checks, by area
+## The 276 checks, by area
 
 Generated from `tools/checks/` by `tools/sync_check_counts.py`; a
 test fails if it drifts. Each line is a bug that was really in this
 codebase and the test module that now refuses to let it back in.
 
-### First pass: security, merge, sources, taxonomy, docs (27)
+### First pass: security, merge, sources, taxonomy, docs (25)
 
 | Reverting this | is caught by |
 |---|---|
@@ -332,12 +332,10 @@ codebase and the test module that now refuses to let it back in.
 | verdict shape stops being uniform | `tests/test_ai_classifier.py` |
 | module map rewrite eats the newline before the closing fence | `tests/test_doc_sync_tools.py` |
 | testing-doc counts stop being derived | `tests/test_doc_sync_tools.py` |
-| the brand paints on top of the status pills | `tests/test_ui_e2e.py` |
-| a disabled button keeps its warning colour again | `tests/test_ui_e2e.py` |
 | app.js loses its scope wrapper | `tests/test_frontend_js.py` |
 | module-map drift test stops deriving | `tests/test_docs.py` |
 
-### HTTP layer, jobs, cache, config, AI classifier (42)
+### HTTP layer, jobs, cache, config, AI classifier (46)
 
 | Reverting this | is caught by |
 |---|---|
@@ -379,9 +377,13 @@ codebase and the test module that now refuses to let it back in.
 | the revert harness stops checking a green baseline | `tests/test_cleanup_stays_clean.py` |
 | the sandbox copies the operator's .env into /tmp again | `tests/test_cleanup_stays_clean.py` |
 | the sandboxed suite inherits an exported production DATABASE_URL | `tests/test_cleanup_stays_clean.py` |
+| the sandbox has no node_modules, so no frontend revert is rebuilt | `tests/test_cleanup_stays_clean.py` |
+| a frontend revert is measured against the bundle built before it | `tests/test_cleanup_stays_clean.py` |
+| a revert that fails ESLint or the type-check is scored caught | `tests/test_cleanup_stays_clean.py` |
+| the reverted bundle is left in the tree for the next check | `tests/test_cleanup_stays_clean.py` |
+| a module run under a revert is not told which files it breaks | `tests/test_cleanup_stays_clean.py` |
 | one revert that hangs ends the whole battery | `tests/test_cleanup_stays_clean.py` |
 | the caught figure goes back to being asserted, not measured | `tests/test_cleanup_stays_clean.py` |
-| the status pill state is unannounced at 480px again | `tests/test_frontend_js.py` |
 | the unreachable-source dot differs only by colour again | `tests/test_frontend_js.py` |
 
 ### Search pipeline and source clients (28)
@@ -417,17 +419,16 @@ codebase and the test module that now refuses to let it back in.
 | a failing later page discards the advisories already fetched | `tests/test_ghsa_client.py` |
 | EPSS is queried with the publisher's casing | `tests/test_epss_client.py` |
 
-### CWE taxonomy and the browser code (19)
+### CWE taxonomy and the browser code (17)
 
 | Reverting this | is caught by |
 |---|---|
 | the global [hidden] rule is removed | `tests/test_frontend_js.py` |
 | the opening screen stops offering the classes | `tests/test_ui_e2e.py` |
-| the map stops following the rail | `tests/test_ui_e2e.py` |
-| picking a class throws focus back to the rail | `tests/test_ui_e2e.py` |
+| the register stops following a selection made elsewhere | `tests/test_ui_e2e.py` |
+| picking a class drops keyboard focus out of the register | `tests/test_ui_e2e.py` |
 | a hard-coded size hides inside clamp() | `tests/test_frontend_js.py` |
 | the API page goes back to its own ad-hoc sizes | `tests/test_frontend_js.py` |
-| the two stylesheets disagree about the scale | `tests/test_frontend_js.py` |
 | CWE-436 separated from its own child again | `tests/test_cwe_categories.py` |
 | 'acl' returns as a bare substring trap | `tests/test_cwe_categories.py` |
 | junk short forms come back into the derived keywords | `tests/test_cwe_categories.py` |
@@ -435,18 +436,16 @@ codebase and the test module that now refuses to let it back in.
 | the type scale goes back to hard-coded sizes | `tests/test_frontend_js.py` |
 | a declared type token stops being used | `tests/test_frontend_js.py` |
 | two spellings of the same pill radius come back | `tests/test_frontend_js.py` |
-| safeAttr throws on a non-string again | `tests/test_frontend_js.py` |
-| esc stops coercing its argument | `tests/test_frontend_js.py` |
+| esc stops coercing its argument | `tests/test_frontend_unit.py` |
 | Enter commits an option nothing highlighted | `tests/test_ui_e2e.py` |
 | an empty listbox row stops being presentational | `tests/test_ui_e2e.py` |
 | toasts stop sharing one live region | `tests/test_ui_e2e.py` |
 
-### Removals, extractions and caches (property-asserted) (17)
+### Removals, extractions and caches (property-asserted) (16)
 
 | Reverting this | is caught by |
 |---|---|
 | search tests write their fixtures into the real cache | `tests/test_cleanup_stays_clean.py` |
-| the job tests let the worker reach the real GitHub API | `tests/test_cleanup_stays_clean.py` |
 | a generator truncates the file it rewrites | `tests/test_cleanup_stays_clean.py` |
 | the atomic write stops being atomic | `tests/test_cleanup_stays_clean.py` |
 | a test's only assertion hides behind an if | `tests/test_cleanup_stays_clean.py` |
@@ -491,7 +490,7 @@ codebase and the test module that now refuses to let it back in.
 | a conditional request with a tag list re-serves the whole body | `tests/test_app.py` |
 | a 304 drops the validators that make the next request conditional | `tests/test_app.py` |
 
-### Deployment, the published contract, and tools that could not fail (23)
+### Deployment, the published contract, and tools that could not fail (24)
 
 | Reverting this | is caught by |
 |---|---|
@@ -505,6 +504,7 @@ codebase and the test module that now refuses to let it back in.
 | a 415 from the shared body helper goes back undocumented | `tests/test_openapi.py` |
 | the test auditor stops detecting a self-fulfilling test | `tests/test_cleanup_stays_clean.py` |
 | the test auditor stops detecting a recomputed expectation | `tests/test_cleanup_stays_clean.py` |
+| the test auditor reports a test that asserts through a helper as asserting nothing | `tests/test_cleanup_stays_clean.py` |
 | the test auditor takes a custom assertion helper for unittest's | `tests/test_cleanup_stays_clean.py` |
 | the test auditor reports a clean sweep of nothing | `tests/test_cleanup_stays_clean.py` |
 | write_atomic narrows every file it touches to 0600 | `tests/test_cleanup_stays_clean.py` |
@@ -525,9 +525,9 @@ codebase and the test module that now refuses to let it back in.
 |---|---|
 | the search warnings are swallowed by the media query above them | `tests/test_frontend_js.py` |
 | the KEV badge is painted in the HIGH severity colour | `tests/test_frontend_js.py` |
-| the KEV badge shouts its label | `tests/test_frontend_js.py` |
-| the withdrawn badge shouts its label | `tests/test_frontend_js.py` |
-| the no-CWE badge shouts its label | `tests/test_frontend_js.py` |
+| the KEV badge shouts its label | `tests/test_frontend_unit.py` |
+| the withdrawn badge shouts its label | `tests/test_frontend_unit.py` |
+| the no-CWE badge shouts its label | `tests/test_frontend_unit.py` |
 | the result summary goes back to one string joined by middle dots | `tests/test_frontend_js.py` |
 | the design audit never opens the surfaces that float above the page | `tests/test_frontend_js.py` |
 | the audit fixture stops at the advisory, so no verdict is measured | `tests/test_frontend_js.py` |
@@ -543,7 +543,7 @@ codebase and the test module that now refuses to let it back in.
 | a revert that undoes one of three copies is scored as a full revert | `tests/test_cleanup_stays_clean.py` |
 | a shutdown request can never be withdrawn by the inline search path | `tests/test_jobs.py` |
 
-### Taking the chrome off the workspace: views, folds, ranks (8)
+### Taking the chrome off the workspace: views, folds, ranks (7)
 
 | Reverting this | is caught by |
 |---|---|
@@ -551,23 +551,21 @@ codebase and the test module that now refuses to let it back in.
 | the view never switches, so the results arrive with no controls | `tests/test_ui_e2e.py` |
 | a query refused for having no source switches the page to results | `tests/test_ui_e2e.py` |
 | a folded section hides the setting along with the controls | `tests/test_ui_e2e.py` |
-| ticking a source leaves the folded heading describing the old query | `tests/test_ui_e2e.py` |
 | replaying a saved search leaves the headings on the query it replaced | `tests/test_ui_e2e.py` |
 | the phone filter drawer is transparent and the page reads through it | `tests/test_ui_e2e.py` |
 | a type step is declared with nothing on the page using it | `tests/test_frontend_js.py` |
 
-### One taxonomy, not two: the map, the fold, the entry (8)
+### One taxonomy, not two: the map, the fold, the entry (7)
 
 | Reverting this | is caught by |
 |---|---|
-| the rail prints the whole taxonomy a second time, at rest | `tests/test_ui_e2e.py` |
+| the sheet prints the whole taxonomy a second time, at rest | `tests/test_ui_e2e.py` |
 | the description block comes back under all twenty-nine labels | `tests/test_ui_e2e.py` |
 | a class loses its description without gaining a title | `tests/test_ui_e2e.py` |
-| the bug-class fold grows a value its own chips already say | `tests/test_ui_e2e.py` |
-| the mono code comes back to every map entry | `tests/test_frontend_js.py` |
-| the comparison bar comes back under every map entry | `tests/test_frontend_js.py` |
-| a .map-* rule outlives the markup it styled | `tests/test_frontend_js.py` |
-| the map entry hangs its label and its count from one edge | `tests/test_ui_e2e.py` |
+| the More filters button restates the bug classes its chips already show | `tests/test_ui_e2e.py` |
+| the mono code comes back to every register entry | `tests/test_frontend_unit.py` |
+| the comparison bar comes back under every register entry | `tests/test_frontend_unit.py` |
+| a .register-* rule outlives the markup it styled | `tests/test_frontend_js.py` |
 
 ### PostgreSQL, mandatory sign-in and encrypted AI keys (27)
 
@@ -621,5 +619,31 @@ codebase and the test module that now refuses to let it back in.
 | a withdrawn GHSA advisory is shown as live | `tests/test_ghsa_client.py` |
 | one OSV record with a NUL in a column fails the whole ingest | `tests/test_osv_client.py` |
 | a record a refresh moved between pages is returned twice | `tests/test_osv_client.py` |
+
+### The rebuilt interface: spends that ask, lookups, the detail sheet (21)
+
+| Reverting this | is caught by |
+|---|---|
+| Classify with AI spends without asking first | `tests/test_ui_e2e.py` |
+| Confirmed only classifies without asking first | `tests/test_ui_e2e.py` |
+| Search and classify with AI spends without asking first | `tests/test_ui_e2e.py` |
+| the toolbar Retry spends without asking first | `tests/test_ui_e2e.py` |
+| the Retry in the detail panel spends without asking first | `tests/test_ui_e2e.py` |
+| Re-download the OSV export stays on after the search it was for | `tests/test_ui_e2e.py` |
+| a failed AI pass is recorded in history as 0 confirmed | `tests/test_ui_e2e.py` |
+| one malformed history entry stops the page starting | `tests/test_frontend_unit.py` |
+| a query on screen when the session ends is lost at sign-in | `tests/test_ui_e2e.py` |
+| the register is a dead end: a search's results are only a reload away | `tests/test_ui_e2e.py` |
+| focus falls to the page when the detail is rebuilt after a retry | `tests/test_ui_e2e.py` |
+| Tab reaches the rows under the phone detail sheet | `tests/test_ui_e2e.py` |
+| the finder is squeezed to one letter beside the wordmark on a phone | `tests/test_ui_e2e.py` |
+| the CSV says no KEV where the source has no KEV data | `tests/test_frontend_unit.py` |
+| a severity named after an Object method passes as a severity | `tests/test_frontend_unit.py` |
+| a severity named after an Object method ranks as a function | `tests/test_frontend_unit.py` |
+| a Published choice named after an Object method breaks the date filter | `tests/test_frontend_unit.py` |
+| a sort field named after an Object method breaks the order words | `tests/test_frontend_unit.py` |
+| a refused URL renders as a dead link to # | `tests/test_frontend_unit.py` |
+| a short CWE row makes "undefined" searchable | `tests/test_frontend_unit.py` |
+| the GHSA cannot-rank warning fires when nothing was cut | `tests/test_search_service.py` |
 
 <!-- end generated check index -->

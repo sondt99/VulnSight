@@ -150,7 +150,7 @@ key) into the database and activates it. After that they can be deleted from
 `<PREFIX>` is `ANTHROPIC` or `GLM`; each provider reads its own prefixed
 variable and falls back to the generic `AI_*` name, so both can live in one
 `.env`. Without a key, a model and a base URL — from either source — the AI
-pass reports itself unconfigured and the header shows `AI OFF`.
+pass reports itself unconfigured and the top bar shows **AI not configured**.
 
 The active provider is read from the database at most once every 30 seconds
 per process, so a change made with the admin commands reaches a running

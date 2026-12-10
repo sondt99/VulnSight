@@ -22,7 +22,7 @@ shared token.
 **Do not open a public GitHub issue** for an exploitable finding (auth bypass,
 CSRF that spends keys, secret leakage, RCE, SSRF, and similar).
 
-1. Use [GitHub private vulnerability reporting](https://github.com/sondt99/VulnSight/security/advisories/new)
+1. Use [GitHub private vulnerability reporting](https://github.com/vinsoc-cyber/VulnSight/security/advisories/new)
    on this repository.
 2. If that form is unavailable, email the maintainer at the address on
    [sondt99's GitHub profile](https://github.com/sondt99). Put `VulnSight`
@@ -200,9 +200,12 @@ Relevant knobs ([Configuration](docs/configuration.md) has them all):
   and logged without a traceback, so an anonymous request cannot fake an
   outage or page the operator; anything else is a `500` logged with its
   traceback.
-- CSP (`script-src 'self'` + per-response nonce, `form-action 'self'`),
+- CSP (`default-src 'self'`, `script-src 'self'` + per-response nonce,
+  `style-src 'self'` with no inline styles, `form-action 'self'`),
   `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, a restrictive
-  `Permissions-Policy`.
+  `Permissions-Policy`. The page's script, stylesheet and fonts are all served
+  from `static/` — the fonts are self-hosted for exactly this reason — so it
+  loads nothing from another origin.
 - CSV export prefixes formula-like cells with `'`.
 - The test suite ignores `DATABASE_URL` and runs against a throwaway database,
   so a test run cannot truncate the database `.env` points at.

@@ -18,53 +18,54 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
     # --- rules that apply at some widths and not others ------------------
     (
         "the search warnings are swallowed by the media query above them",
-        # Exactly the original bug: the block ends up inside
-        # `@media (max-width: 1180px)`, so on every desktop the warnings
-        # render as a bare <ul> with the browser's default disc.
-        [("static/style.css",
-          ".summary-order { color: var(--faint); }\n\n.search-warnings {",
-          "@media (max-width: 1180px) {\n.summary-order { color: var(--faint); }\n\n"
-          ".search-warnings {")],
+        # Exactly the original bug: the rule ends up inside a media query,
+        # so at every other width the warnings render unstyled.
+        [("frontend/styles/app.css",
+          "  .warning {\n    max-width: 68ch;",
+          "  @media (width < 72rem) {\n  .warning {\n    max-width: 68ch;"),
+         ("frontend/styles/app.css",
+          "    line-height: var(--text-meta--line-height);\n  }\n\n  .notice {",
+          "    line-height: var(--text-meta--line-height);\n  }\n  }\n\n  .notice {")],
         "test_frontend_js",
     ),
 
     # --- colour that means the wrong thing --------------------------------
     (
         "the KEV badge is painted in the HIGH severity colour",
-        [("static/style.css",
-          "  color: var(--kev-ink);\n  background: var(--kev);",
-          "  color: var(--sev-ink);\n  background: var(--sev-high);")],
+        [("frontend/styles/app.css",
+          "  .flag-kev {\n    color: var(--vs-ink);\n  }",
+          "  .flag-kev {\n    color: var(--vs-sev-high);\n  }")],
         "test_frontend_js",
     ),
 
     # --- shouted labels ---------------------------------------------------
     (
         "the KEV badge shouts its label",
-        [("static/app.js",
-          ">Exploited (KEV)</span>", ">KEV / EXPLOITED</span>")],
-        "test_frontend_js",
+        [("frontend/src/render.ts",
+          "Known Exploited Vulnerabilities catalog\">Exploited</span>",
+          "Known Exploited Vulnerabilities catalog\">KEV / EXPLOITED</span>")],
+        "test_frontend_unit",
     ),
     (
         "the withdrawn badge shouts its label",
-        [("static/app.js",
-          '>Withdrawn ${esc(String(a.withdrawn_at).slice(0,10))}</span>',
-          '>WITHDRAWN ${esc(String(a.withdrawn_at).slice(0,10))}</span>')],
-        "test_frontend_js",
+        [("frontend/src/render.ts",
+          '<span class="flag">Withdrawn ${date(a.withdrawn_at)}</span>',
+          '<span class="flag">WITHDRAWN ${date(a.withdrawn_at)}</span>')],
+        "test_frontend_unit",
     ),
     (
         "the no-CWE badge shouts its label",
-        [("static/app.js", ">No CWE tag</span>", ">NO CWE · AI</span>")],
-        "test_frontend_js",
+        # Both copies, the row's and the detail's.
+        [("frontend/src/render.ts", ">No CWE tag</span>", ">NO CWE · AI</span>")],
+        "test_frontend_unit",
     ),
 
     # --- the summary ------------------------------------------------------
     (
         "the result summary goes back to one string joined by middle dots",
-        [("static/app.js",
-          '`<p class="summary-facts">${unscoredNote}${capped}${psText}'
-          '${cweText}${cachedText}</p>`',
-          "` · ${unscoredNote} · ${capped} · ${psText} · ${cweText}"
-          " · ${cachedText}`")],
+        [("frontend/src/main.ts",
+          "    + (facts ? `<p class=\"summary-facts\">${facts}</p>` : '');",
+          "    + (facts ? ` · ${facts}` : '');")],
         "test_frontend_js",
     ),
 
@@ -72,7 +73,7 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
     (
         "the design audit never opens the surfaces that float above the page",
         [("tools/design_audit.py",
-          '    ("15-filter-drawer", "", 390, 844, "dark", False, "drawer"),',
+          '    ("12-filters-sheet", "", 390, 844, "dark", False, "drawer"),',
           '    # removed')],
         "test_frontend_js",
     ),
@@ -86,18 +87,16 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
     # --- mono as texture on a label ---------------------------------------
     (
         "the taxonomy group headings go back to the monospace face",
-        [("static/style.css",
-          "  font: var(--weight-bold) var(--text-xs) var(--sans);\n"
-          "  letter-spacing: .04em;\n}",
-          "  font: 650 var(--text-xs) var(--mono);\n"
-          "  letter-spacing: .08em;\n}")],
+        [("templates/index.html",
+          '<p class="mt-3 mb-1 text-meta font-semibold text-muted first:mt-0" data-group=',
+          '<p class="mt-3 mb-1 font-mono text-meta font-semibold text-muted first:mt-0" data-group=')],
         "test_frontend_js",
     ),
     (
         "the skip link goes back to the monospace face",
-        [("static/style.css",
-          "  font: var(--weight-bold) var(--text-sm) var(--sans);",
-          "  font: 700 var(--text-sm) var(--mono);")],
+        [("frontend/styles/app.css",
+          "  .skip-link {\n    position: absolute;",
+          "  .skip-link {\n    font-family: var(--font-mono);\n    position: absolute;")],
         "test_frontend_js",
     ),
 
@@ -115,7 +114,9 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
     # --- line length ------------------------------------------------------
     (
         "the AI's reasoning runs the full width of the card",
-        [("static/style.css", ".desc {\n  max-width: 72ch;", ".desc {")],
+        [("frontend/styles/app.css",
+          "  .verdict-reason {\n    max-width: 68ch;\n",
+          "  .verdict-reason {\n")],
         "test_frontend_js",
     ),
     (

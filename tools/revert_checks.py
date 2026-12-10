@@ -29,9 +29,26 @@ back to the old behaviour.
 
     python3 tools/revert_checks.py              # all checks
     python3 tools/revert_checks.py cooldown     # only matching labels
+    python3 tools/revert_checks.py --jobs=8     # eight checks at a time
     python3 tools/revert_checks.py --in-place   # edit the checkout (unsafe)
 
+A pass is one test-module run per check -- 257 of them -- so run serially it
+takes about an hour. --jobs=N gives each of N workers its own copy of the
+tree and a share of the queue, and runs the per-module baselines N at a time
+first. Every suite already brings its own database (tests/pgtest.py makes
+one per process), so nothing is shared between workers but the checks list.
+--in-place always runs one at a time: there is only one checkout to edit.
+
 Exit status is 0 only when every revert is caught.
+
+A revert of the frontend is held to two more rules, because the browser
+runs a build of it. It must pass what `npm run check` asks of the sources
+-- the type-check of the sources and of the unit tests, ESLint, Stylelint --
+so that it is caught by a behaviour test rather than by a linter; and
+static/ is rebuilt from it before the module runs, so the browser suite
+measures the reverted code and not the bundle from before. A revert that
+fails either is reported UNCLEAN REVERT and counts as not caught: the edit
+is wrong, and nothing about the guard was measured.
 
 A whole run publishes what it measured to docs/revert-results.json, which
 `tools/sync_check_counts.py` quotes and `tests/test_docs.py` checks. That
@@ -52,7 +69,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 # The interpreter already running this harness, not one resolved inside the
@@ -92,7 +111,17 @@ SKIP_EXCEPTIONS = {".env.example", ".env.sample", ".env.template"}
 # DATABASE_URL in their shell would hand those deliberately broken suites
 # the production connection string -- a suite that truncates every table
 # between tests. The suite finds its own throwaway server (tests/pgtest.py).
-SCRUBBED_ENV = frozenset({"DATABASE_URL"})
+# A module run with a revert applied is told which one, and which files it
+# edited. Two tests in test_cleanup_stays_clean react to *any* revert: one
+# asserts every check's anchor is in the tree (the applied check's own
+# anchor never is, while it is applied), the other runs ruff over the whole
+# tree (and a revert's lint state is not what it measures). Without being
+# told, both went red under every revert routed there, so every such check
+# was scored caught whatever its real guard did. Baselines never carry them.
+REVERTED_CHECK_ENV = "VULNSIGHT_REVERTED_CHECK"
+REVERTED_FILES_ENV = "VULNSIGHT_REVERTED_FILES"
+
+SCRUBBED_ENV = frozenset({"DATABASE_URL", REVERTED_CHECK_ENV, REVERTED_FILES_ENV})
 
 
 def _suite_env() -> dict[str, str]:
@@ -153,17 +182,84 @@ def sandbox(root: pathlib.Path) -> pathlib.Path:
 
     Not `git worktree`: the checks have to run against what is on disk
     right now, which is usually not what is committed.
+
+    node_modules is not copied -- it is hundreds of megabytes and no check
+    edits it -- but it is linked, read-only in use, from the real checkout.
+    Without it the frontend toolchain tests skipped themselves in every
+    sandbox, and nothing could rebuild static/ from a reverted source, so a
+    frontend revert was measured against the bundle built before it. The
+    link points at the resolved path, so a sandbox copied from a sandbox
+    (the nested run test_cleanup_stays_clean makes) reaches the same tree
+    rather than a link that dies with the first copy.
     """
     dest = pathlib.Path(tempfile.mkdtemp(prefix="revert-checks-")) / root.name
     shutil.copytree(root, dest, ignore=_ignore, symlinks=True)
+    modules = root / "node_modules"
+    if modules.is_dir():
+        (dest / "node_modules").symlink_to(modules.resolve(), target_is_directory=True)
     return dest
 
 
-def suite_is_green(module: str, cwd: pathlib.Path) -> bool:
+# The frontend is compiled: frontend/src and frontend/styles build into
+# static/app.js and static/style.css, and templates/ feed Tailwind's class
+# scan. A revert of any of them is applied only once static/ is rebuilt from
+# it -- otherwise the browser suite measures the old bundle, and the
+# build-drift test fails for the wrong reason.
+FRONTEND_INPUTS = ("frontend/", "templates/", "tests/frontend/", "static/apidocs.css")
+# Snapshotted before the rebuild and put back after, byte for byte: cheaper
+# than a second build, and exactly what was there.
+BUILT_FILES = ("static/app.js", "static/style.css")
+# What `npm run check` holds the sources to besides behaviour. A revert must
+# pass all of it, so that it is caught by a behaviour test and never by tsc
+# or a linter -- a check scored "caught" because the edit did not type-check
+# measured the edit, not the guard.
+GATE = (
+    ("tsc", ("npm", "run", "--silent", "typecheck")),
+    ("tsc on the unit tests", ("node", "node_modules/typescript/bin/tsc",
+                               "-p", "tests/frontend/tsconfig.json")),
+    ("eslint", ("npm", "run", "--silent", "lint")),
+    ("stylelint", ("npm", "run", "--silent", "lint:css")),
+)
+BUILD = ("node", "frontend/build.mjs")
+
+
+def _is_frontend(path: str) -> bool:
+    return path.startswith(FRONTEND_INPUTS)
+
+
+def _tool(argv: tuple[str, ...], tree: pathlib.Path) -> bool:
+    try:
+        proc = subprocess.run(list(argv), cwd=tree, capture_output=True, text=True,
+                              timeout=300, check=False, env=_suite_env())
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return proc.returncode == 0
+
+
+def _frontend_gate(tree: pathlib.Path) -> str | None:
+    """The first toolchain step the reverted tree fails, or None."""
+    for name, argv in GATE:
+        if not _tool(argv, tree):
+            return name
+    return None
+
+
+def _rebuild(tree: pathlib.Path) -> bool:
+    return _tool(BUILD, tree)
+
+
+def suite_is_green(module: str, cwd: pathlib.Path, *,
+                   reverted: tuple[str, list[str]] | None = None) -> bool:
+    """Run one test module; *reverted* is (label, edited paths) when a revert
+    is applied, and is passed on in REVERTED_CHECK_ENV / REVERTED_FILES_ENV."""
+    env = _suite_env()
+    if reverted is not None:
+        env[REVERTED_CHECK_ENV] = reverted[0]
+        env[REVERTED_FILES_ENV] = os.pathsep.join(reverted[1])
     try:
         proc = subprocess.run(
             [PY, "-m", "unittest", "discover", "-s", "tests", "-p", module + ".py"],
-            capture_output=True, text=True, timeout=900, cwd=cwd, env=_suite_env(),
+            capture_output=True, text=True, timeout=900, cwd=cwd, env=env,
         )
     except subprocess.TimeoutExpired:
         # A suite that never finishes is not green. Uncaught, one revert
@@ -174,7 +270,80 @@ def suite_is_green(module: str, cwd: pathlib.Path) -> bool:
     return "\nOK" in proc.stderr
 
 
-def run_checks(checks, tree: pathlib.Path):
+def _baselines(modules: list[str], tree: pathlib.Path, jobs: int) -> dict[str, bool]:
+    """Each module run once unpatched, up to *jobs* at a time.
+
+    In parallel, each run gets its own copy of the tree. A suite is not
+    read-only on the tree it runs in: test_cleanup_stays_clean runs this
+    harness and edits files in its cwd while it does, so a test_jobs
+    baseline sharing that tree was measured against a half-edited checkout
+    and came back red -- and every check routed to it was scored BASELINE
+    RED by a run that measured nothing.
+    """
+    if jobs <= 1 or len(modules) <= 1:
+        return {module: suite_is_green(module, tree) for module in modules}
+
+    def measure(module: str) -> bool:
+        own = sandbox(tree)
+        try:
+            return suite_is_green(module, own)
+        finally:
+            shutil.rmtree(own.parent, ignore_errors=True)
+
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        return dict(zip(modules, pool.map(measure, modules)))
+
+
+def _run_one(check, tree: pathlib.Path, baseline: dict[str, bool],
+             unrestored: list[str]) -> tuple[str, str, str]:
+    """Apply one revert in *tree*, run its module, restore, and score it.
+
+    A revert of a frontend input also has to pass the toolchain gate and is
+    built into static/ before the module runs; the built files are put back
+    from a snapshot afterwards. One that fails either is UNCLEAN REVERT:
+    the edit is wrong, so nothing about the guard was measured.
+    """
+    label, edits, module = check
+    if not baseline[module]:
+        return (label, "BASELINE RED", module)
+    originals = {path: (tree / path).read_text(encoding="utf-8")
+                 for path, _, _ in edits}
+    if any(find not in originals[path] for path, find, _ in edits):
+        return (label, "ANCHOR MISSING", module)
+    frontend = any(_is_frontend(path) for path, _, _ in edits)
+    built = {path: (tree / path).read_bytes() for path in BUILT_FILES
+             if frontend and (tree / path).exists()}
+    try:
+        # Each anchor is re-checked against the text as it now stands, not
+        # against the original: if edit 1 consumed or altered edit 2's
+        # anchor, `str.replace` returned the string unchanged and nothing
+        # said so -- a half-applied revert scored as a pass.
+        patched, stale = apply_edits(originals, edits)
+        if stale is not None:
+            return (label, "ANCHOR MISSING", module)
+        for path, text in patched.items():
+            (tree / path).write_text(text, encoding="utf-8")
+        if frontend:
+            problem = _frontend_gate(tree)
+            if problem is None and not _rebuild(tree):
+                problem = "the build"
+            if problem is not None:
+                print(f"  ({label}: the revert fails {problem})", file=sys.stderr)
+                return (label, "UNCLEAN REVERT", module)
+        green = suite_is_green(module, tree, reverted=(label, sorted(originals)))
+    finally:
+        for path, text in originals.items():
+            (tree / path).write_text(text, encoding="utf-8")
+            if (tree / path).read_text(encoding="utf-8") != text:
+                unrestored.append(f"{path} (after: {label})")
+        for path, data in built.items():
+            (tree / path).write_bytes(data)
+            if (tree / path).read_bytes() != data:
+                unrestored.append(f"{path} (after: {label})")
+    return (label, "NOT CAUGHT" if green else "caught", module)
+
+
+def run_checks(checks, tree: pathlib.Path, jobs: int = 1):
     """Apply each revert in *tree*, run its module, restore, record.
 
     Each module is run once *unpatched* first. Without that the harness
@@ -185,53 +354,59 @@ def run_checks(checks, tree: pathlib.Path):
     replacement text breaks an import does the same thing: every test in the
     module errors, the suite is red, and the harness calls it a pass.
     """
-    results: list[tuple[str, str, str]] = []
     unrestored: list[str] = []
-    baseline: dict[str, bool] = {}
+    modules = list(dict.fromkeys(module for _, _, module in checks))
+    baseline = _baselines(modules, tree, jobs)
 
-    for label, edits, module in checks:
-        if module not in baseline:
-            baseline[module] = suite_is_green(module, tree)
-        if not baseline[module]:
-            results.append((label, "BASELINE RED", module))
-            continue
-        originals = {path: (tree / path).read_text(encoding="utf-8")
-                     for path, _, _ in edits}
-        if any(find not in originals[path] for path, find, _ in edits):
-            results.append((label, "ANCHOR MISSING", module))
-            continue
+    if jobs <= 1 or len(checks) <= 1:
+        return [_run_one(c, tree, baseline, unrestored) for c in checks], unrestored
 
+    # One private copy of *tree* per worker: a revert edits files, and two
+    # reverts in one tree would each be measured with the other applied.
+    # Results are kept by index, so the report reads in the checks' order.
+    results: list[tuple[str, str, str] | None] = [None] * len(checks)
+    queue = iter(range(len(checks)))
+    lock = threading.Lock()
+
+    def worker() -> None:
+        own = sandbox(tree)
         try:
-            # Each anchor is re-checked against the text as it now stands,
-            # not against the original.
-            #
-            # The pre-check above reads `originals` while the replacements
-            # below apply cumulatively, so if edit 1 consumed or altered
-            # edit 2's anchor, `str.replace` returned the string unchanged
-            # and nothing said so -- a half-applied revert scored as a
-            # pass. tools/checks/__init__.py warns about exactly that
-            # consequence ("reverting either alone leaves the behaviour
-            # correct and the check reports a false pass") and nothing
-            # enforced it. Several checks have two edits on one file.
-            patched, stale = apply_edits(originals, edits)
-            if stale is not None:
-                results.append((label, "ANCHOR MISSING", module))
-                continue
-            for path, text in patched.items():
-                (tree / path).write_text(text, encoding="utf-8")
-            green = suite_is_green(module, tree)
+            while True:
+                with lock:
+                    index = next(queue, None)
+                if index is None:
+                    return
+                results[index] = _run_one(checks[index], own, baseline, unrestored)
         finally:
-            for path, text in originals.items():
-                (tree / path).write_text(text, encoding="utf-8")
-                if (tree / path).read_text(encoding="utf-8") != text:
-                    unrestored.append(f"{path} (after: {label})")
-        results.append((label, "NOT CAUGHT" if green else "caught", module))
+            shutil.rmtree(own.parent, ignore_errors=True)
 
-    return results, unrestored
+    threads = [threading.Thread(target=worker, name=f"revert-{n}")
+               for n in range(min(jobs, len(checks)))]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    missing = [checks[i][0] for i, r in enumerate(results) if r is None]
+    if missing:
+        raise RuntimeError(f"no result recorded for: {', '.join(missing)}")
+    return [r for r in results if r is not None], unrestored
+
+
+def _jobs(argv: list[str]) -> int:
+    for arg in argv:
+        if arg.startswith("--jobs="):
+            value = arg.split("=", 1)[1]
+            if value == "auto":
+                return max(1, min(8, (os.cpu_count() or 2) // 2))
+            if value.isdigit() and int(value) >= 1:
+                return int(value)
+            raise SystemExit(f"--jobs takes a positive integer or 'auto', not {value!r}")
+    return 1
 
 
 def main(argv: list[str]) -> int:
     in_place = "--in-place" in argv
+    jobs = 1 if in_place else _jobs(argv)
     wanted = [a.lower() for a in argv[1:] if not a.startswith("--")]
     checks = [c for c in CHECKS
               if not wanted or any(w in c[0].lower() for w in wanted)]
@@ -250,8 +425,9 @@ def main(argv: list[str]) -> int:
         print(f"running in {tree}")
 
     results_are_partial = len(checks) != len(CHECKS)
+    started = time.monotonic()
     try:
-        results, unrestored = run_checks(checks, tree)
+        results, unrestored = run_checks(checks, tree, jobs=jobs)
     finally:
         if throwaway is not None:
             shutil.rmtree(throwaway, ignore_errors=True)
@@ -261,7 +437,8 @@ def main(argv: list[str]) -> int:
     for label, status, module in results:
         tail = "" if status == "caught" else f"   <-- {module}"
         print(f"  {label:<{width}}  {status}{tail}")
-    print(f"\n{caught}/{len(results)} reverts caught by the suite")
+    print(f"\n{caught}/{len(results)} reverts caught by the suite"
+          f" ({time.monotonic() - started:.0f}s, {jobs} at a time)")
 
     # Published so docs/review-dispositions.md can quote a measurement
     # instead of an assertion. sync_check_counts.py used to write
@@ -275,6 +452,7 @@ def main(argv: list[str]) -> int:
             "caught": caught,
             "baseline_red": sum(1 for _, s, _ in results if s == "BASELINE RED"),
             "anchor_missing": sum(1 for _, s, _ in results if s == "ANCHOR MISSING"),
+            "unclean_revert": sum(1 for _, s, _ in results if s == "UNCLEAN REVERT"),
             "ran_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         }, indent=2) + "\n", encoding="utf-8")
         print(f"wrote {RESULTS_PATH.relative_to(REPO)}")

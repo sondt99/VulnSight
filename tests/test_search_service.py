@@ -1054,6 +1054,58 @@ class TestTheUserIsToldWhatWasNotHonoured(PgTestCase, unittest.TestCase):
         self.assertEqual([w for w in out.warnings if "merge order" in w], [])
 
 
+class TestTheGhsaRankingCaveatOnlyWhenTheCutHappened(PgTestCase, unittest.TestCase):
+    """GHSA can order by published, updated and CVE id; for risk and the EPSS
+    sorts it is asked for the newest `max_results` and the page is ranked
+    locally, so an older advisory that ranks higher may never be fetched.
+    That is worth a warning only when GHSA actually filled `max_results`:
+    below it, GHSA returned everything there is. The warning used to fire on
+    every default UI search (sort=risk), which taught people to skip
+    warnings, the real ones included."""
+
+    def _run(self, body):
+        body = {"categories": ["bac"], **body}
+        fetch = mock.Mock(return_value=make_sortable_raw())   # three rows
+        with mock.patch.object(search_service.ghsa, "fetch_advisories", fetch):
+            out = search_service.run_search(search_service.parse_search_query(body))
+        return out, fetch.call_args.args[0]
+
+    @staticmethod
+    def _caveats(out):
+        # Loose on purpose: the earlier wording was "GHSA cannot sort by", and
+        # a reworded caveat firing on every search must still be caught.
+        return [w for w in out.warnings if "GHSA cannot" in w]
+
+    def test_a_full_page_for_a_sort_ghsa_cannot_do_is_flagged(self):
+        for sort, words in (("risk", "risk"), ("epss_percentage", "epss percentage"),
+                            ("epss_percentile", "epss percentile")):
+            with self.subTest(sort=sort):
+                out, params = self._run({"sort": sort, "max_results": 3})
+                # Asked upstream by publication, which is what makes the
+                # candidate set "the newest N".
+                self.assertEqual(params.sort, "published")
+                caveats = self._caveats(out)
+                self.assertEqual(len(caveats), 1, out.warnings)
+                self.assertIn(f"cannot rank by {words}", caveats[0])
+                self.assertIn("newest 3 by publication", caveats[0])
+
+    def test_fewer_rows_than_max_results_is_not_flagged(self):
+        """Three rows against a limit of 100: nothing was cut, so nothing
+        that ranks higher can be missing."""
+        for sort in ("risk", "epss_percentage", "epss_percentile"):
+            with self.subTest(sort=sort):
+                out, _ = self._run({"sort": sort, "max_results": 100})
+                self.assertEqual(len(out.results), 3)
+                self.assertEqual(self._caveats(out), [])
+
+    def test_a_sort_ghsa_does_upstream_is_never_flagged(self):
+        for sort in ("published", "updated", "cve_id"):
+            with self.subTest(sort=sort):
+                out, params = self._run({"sort": sort, "max_results": 3})
+                self.assertEqual(params.sort, sort)
+                self.assertEqual(self._caveats(out), [])
+
+
 class TestAnAdvisoryCannotGetTwoPrimaryKeys(unittest.TestCase):
     """`min` returns the first minimum, so when a group held two records of
     one source the base was decided by upstream pagination order. GitHub's

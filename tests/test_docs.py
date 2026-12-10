@@ -41,6 +41,19 @@ def _read(path):
         return handle.read()
 
 
+def _css_declarations(sheet, opener):
+    """The custom properties declared in the first block whose opening line
+    matches `opener` (a regex ending in the block's `{`), as name -> value.
+    The blocks read here hold declarations only, so the first `}` closes it."""
+    start = re.search(opener, sheet, re.M)
+    if start is None:
+        raise AssertionError(f"app.css has no block matching {opener!r}")
+    body = sheet[start.end():sheet.index("}", start.end())]
+    return {name: value.strip()
+            for name, value in re.findall(r"^\s*(--[\w-]+|color-scheme):\s*([^;]+);",
+                                          body, re.M)}
+
+
 class TestDocsStructure(unittest.TestCase):
     def test_the_expected_pages_exist(self):
         expected = {
@@ -197,12 +210,17 @@ class TestDocsMatchTheCode(unittest.TestCase):
                 actual, int(claimed),
                 f"docs/architecture.md says {rel} is {claimed} lines; it is {actual}")
 
-        # And the map has to stay complete, or a new module hides from it.
+        # And the map has to stay complete, or a new module hides from it --
+        # the browser's sources included: they are as much the product as
+        # modules/, and static/ is only their build output.
+        sources = {"modules": ".py", "tools": ".py",
+                   "frontend/src": ".ts", "frontend/styles": ".css"}
         on_disk = {
-            f"{d}/{f}" for d in ("modules", "tools")
+            f"{d}/{f}" for d, ext in sources.items()
             for f in os.listdir(os.path.join(ROOT, d))
-            if f.endswith(".py") and f != "__init__.py"
+            if f.endswith(ext) and f != "__init__.py"
         }
+        on_disk.add("frontend/build.mjs")
         self.assertEqual(on_disk - set(listed), set(),
                          "modules missing from the docs/architecture.md map")
 
@@ -365,37 +383,79 @@ class TestDocsMatchTheCode(unittest.TestCase):
                     self.assertEqual(int(claimed), offline + browser, doc)
 
     def test_the_design_doc_quotes_the_stylesheet_it_describes(self):
-        """docs/design.md opens by saying this test fails if the page drifts
-        from the stylesheet. Nothing checked it: the doc could name a hex or
-        a type step the sheet had moved on from, and the sentence promising
-        otherwise would still be sitting at the top of it. Every `--token`
-        quoted in a table here is now read back out of static/style.css."""
+        """docs/design.md says this test fails if the page drifts from the
+        stylesheet, so every `--token` it quotes in a table is read back out
+        of frontend/styles/app.css -- the source; static/style.css is the
+        build output, and `npm run build:check` keeps the two in step.
+
+        Two table shapes are claims and are checked:
+
+        - `| `--vs-ink` | `#1c222a` | `#e6eaef` | job |` -- a colour role,
+          light then dark, from `:root` and `:root[data-theme="dark"]`.
+          `--color-ink` (the Tailwind name, mapped in `@theme inline`) is
+          accepted for the same role.
+        - `| `--text-meta` | 12px | job |` -- a value from the `@theme`
+          block (type steps, radii), in px or as written in rem.
+
+        Any other row whose first cell is a `--token` must still name a token
+        the sheet declares: a doc quoting a token that no longer exists is
+        the drift this test is for."""
         doc = _read(os.path.join(DOCS, "design.md"))
-        sheet = _read(os.path.join(ROOT, "static", "style.css"))
+        sheet = _read(os.path.join(ROOT, "frontend", "styles", "app.css"))
 
-        # | `--token` | light | dark | job |  and  | `--token` | value | job |
-        pairs = re.findall(
-            r"^\| `(--[\w-]+)` \| `([^`]+)` \| `([^`]+)` \|", doc, re.M)
-        singles = re.findall(
-            r"^\| `(--text-[\w-]+)` \| `?([\d.]+px|clamp\([^)]*\))`? \|",
-            doc, re.M)
-        self.assertGreaterEqual(len(pairs), 6, "the colour table looks empty")
-        self.assertGreaterEqual(len(singles), 6, "the type table looks empty")
+        light = _css_declarations(sheet, r"^:root\s*\{")
+        dark = _css_declarations(sheet, r'^:root\[data-theme="dark"\]\s*\{')
+        system_dark = _css_declarations(sheet, r':root:not\(\[data-theme="light"\]\)\s*\{')
+        theme = _css_declarations(sheet, r"^@theme\s*\{")
+        inline = _css_declarations(sheet, r"^@theme inline\s*\{")
+        # The dark palette is written twice -- once for the OS preference,
+        # once for the explicit toggle -- and "the dark value" in the doc only
+        # means something while the two agree.
+        self.assertEqual(system_dark, dark,
+                         "the prefers-color-scheme dark block and the "
+                         "[data-theme=dark] block have diverged")
+        dark_tokens = set(dark) - {"color-scheme"}
+        light_tokens = set(light) - {"color-scheme"}
+        self.assertEqual(dark_tokens, light_tokens, "a colour token is missing from one theme")
+        self.assertGreaterEqual(len(theme), 6, "the @theme block did not parse")
 
-        declared = dict(re.findall(r"^\s*(--[\w-]+):\s*([^;]+);", sheet, re.M))
-        for token, light, dark in pairs:
+        def role(token):
+            """`--color-x` -> the `--vs-*` it is mapped to, else itself."""
+            mapped = re.fullmatch(r"var\((--vs-[\w-]+)\)", inline.get(token, ""))
+            return mapped.group(1) if mapped else token
+
+        def px(value):
+            match = re.search(r"(\d*\.?\d+)(px|rem)\b", value)
+            if not match:
+                return None
+            number = float(match.group(1))
+            return number * 16 if match.group(2) == "rem" else number
+
+        colours = types = 0
+        for token, rest in re.findall(r"^\| `(--[\w-]+)` \|(.*)$", doc, re.M):
+            cells = [cell.strip() for cell in rest.split("|")]
+            name = role(token)
             with self.subTest(token=token):
-                self.assertIn(token, declared,
-                              f"design.md documents {token}; the sheet has no such token")
-                self.assertEqual(
-                    declared[token].strip(), f"light-dark({light}, {dark})",
-                    f"design.md says {token} is {light}/{dark}; "
-                    f"the sheet says {declared[token].strip()}")
-        for token, value in singles:
-            with self.subTest(token=token):
-                self.assertIn(token, declared)
-                self.assertEqual(declared[token].split("/*")[0].strip(), value,
-                                 f"design.md says {token} is {value}")
+                self.assertTrue(
+                    name in light or token in theme or token in inline,
+                    f"design.md documents {token}; app.css declares no such token")
+                quoted = [re.fullmatch(r"`([^`]+)`", cell) for cell in cells[:2]]
+                if name in light and len(quoted) == 2 and all(quoted):
+                    colours += 1
+                    said = tuple(m.group(1).lower() for m in quoted if m)
+                    real = (light[name].lower(), dark[name].lower())
+                    self.assertEqual(said, real,
+                                     f"design.md says {token} is {said[0]} / {said[1]}; "
+                                     f"app.css says {real[0]} / {real[1]}")
+                elif token in theme and cells and (said_px := px(cells[0])) is not None:
+                    if re.fullmatch(r"--text-[a-z]+", token):
+                        types += 1
+                    self.assertAlmostEqual(
+                        said_px, px(theme[token]) or -1, places=2,
+                        msg=f"design.md says {token} is {cells[0]}; "
+                            f"app.css says {theme[token]}")
+        self.assertGreaterEqual(colours, 6, "the colour table looks empty")
+        self.assertGreaterEqual(types, 6, "the type table looks empty")
 
     def test_the_design_doc_states_the_number_of_states_measured(self):
         """It said seven for as long as there were seven. Adding /api/docs

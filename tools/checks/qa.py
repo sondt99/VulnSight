@@ -105,19 +105,24 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
         "test_crypto",
     ),
     (
-        # Both halves: the per-account key, and dropping the old shared list.
-        # With only the key reverted the drop deletes the shared list on every
-        # load, so a second account still sees nothing -- a false pass.
+        # The whole fix: the per-account key, and dropping the old shared
+        # list (with only the key reverted the drop deletes the shared list
+        # on every load, so a second account still sees nothing -- a false
+        # pass). historyKey leaves the import with it, or ESLint refuses
+        # the revert for an unused name.
         "a second account on the same browser sees the first one's recent searches",
-        [("static/app.js",
-          "    const HISTORY_KEY = `vulnsight_history:${HISTORY_SCOPE}`;",
-          "    const HISTORY_KEY = 'vulnsight_history';"),
-         ("static/app.js",
-          "    try {\n"
-          "      localStorage.removeItem('vulnsight_history');\n"
-          "    } catch (_) {\n"
-          "      // Storage disabled: there is nothing to drop.\n"
-          "    }\n",
+        [("frontend/src/main.ts",
+          "  LEGACY_HISTORY_KEY, categoryName, historyDetail, historyKey, historyLabel, loadHistory,",
+          "  LEGACY_HISTORY_KEY, categoryName, historyDetail, historyLabel, loadHistory,"),
+         ("frontend/src/main.ts",
+          "const HISTORY_KEY = historyKey(BOOT.HISTORY_SCOPE);",
+          "const HISTORY_KEY = LEGACY_HISTORY_KEY;"),
+         ("frontend/src/main.ts",
+          "try {\n"
+          "  storage()?.removeItem(LEGACY_HISTORY_KEY);\n"
+          "} catch {\n"
+          "  // Storage disabled: nothing to drop.\n"
+          "}\n\n",
           "")],
         "test_ui_e2e",
     ),
@@ -148,7 +153,7 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
         [("modules/ai_store.py",
           "            unreadable.append(fingerprint)\n"
           "            last_error = exc\n",
-          "            raise\n")],
+          "            raise exc\n")],
         "test_ai_store",
     ),
 
@@ -164,7 +169,7 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
         "one OSV record with a NUL in a column fails the whole ingest",
         [("modules/osv_client.py",
           "        if not all(db.storable(str(value)) for value in columns):",
-          "        if False:")],
+          "        if not columns:")],
         "test_osv_client",
     ),
     (

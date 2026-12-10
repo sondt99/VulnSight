@@ -113,7 +113,8 @@ implementation it replaced on 330 query cases: 0 mismatches.
 An ecosystem is re-ingested when its index is older than 24 h, when the code's
 keyword list has changed since it was built (each ingest records a fingerprint
 of that list, so tags from an old list are never mistaken for current ones),
-or when a refresh is forced — the UI's **Force-refresh OSV cache**, or
+or when a refresh is forced — **Re-download the OSV export for the next
+search** under the UI's More filters, or
 `python -m modules.admin osv refresh` from cron (see
 [Operations](operations.md#keeping-the-osv-index-fresh)).
 
@@ -128,7 +129,7 @@ quarter of a million rows before the first result. Refresh it ahead of time
 with the admin command to keep that off a user's request.
 
 Selecting both `OSV` and `OSV native` ingests the export **once**, even with
-force-refresh on.
+a forced re-download.
 
 ## OSV native
 

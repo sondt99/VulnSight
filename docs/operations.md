@@ -217,8 +217,10 @@ What does not work there:
 
 An ecosystem is ingested the first time a search needs it, and re-ingested by a
 search once it is older than 24 hours, when the keyword list in the code has
-changed, or when the user ticks *Force-refresh OSV cache*. Each of those puts a
-download (npm's export is ~220 MB) and an ingest on that search's request path.
+changed, or when the user ticks *Re-download the OSV export for the next
+search* under **More filters** (it unticks itself after that one search). Each
+of those puts a download (npm's export is ~220 MB) and an ingest on that
+search's request path.
 
 To keep them off it, refresh from cron more often than the 24-hour check:
 
@@ -278,15 +280,18 @@ DELETE FROM ai_key_cooldowns WHERE fingerprint LIKE '3f9a1c%';
 
 | Lever | Where |
 |---|---|
-| `max_results` | the UI; caps how many advisories a pass can touch |
+| `max_results` | **Max results** under More filters (25–500 in the UI, 1–500 in the API); caps how many advisories a pass can touch |
 | Number of selected targets | multiplies the pass — `N targets = N calls per advisory` |
 | `MAX_AI_CALLS_PER_REQUEST` (500) | server-side hard cap per request |
 | `VULNSIGHT_AI_RATE` (20/min) | request-rate cap, shared by every process |
 | `NVD_API_KEY` | not money, but ~10× wall-clock on NVD queries |
 
-The UI states the cost of a pass before running it, and every control that spends
-budget asks first. If you want a dry run, search without the AI pass — that is
-always free.
+Every UI action that starts an AI pass — **Classify with AI**, **Confirmed
+only**, **Search and classify with AI** — asks first, with the number: *100
+advisories × 2 bug classes = about 200 AI calls.* Verdicts already stored for
+the question are reused and cost nothing; retrying the rows that failed
+re-sends only those. If you want a dry run, search without the AI pass — that
+is always free.
 
 ## Troubleshooting
 
@@ -300,9 +305,9 @@ always free.
 | `Too many sign-in attempts` | `VULNSIGHT_LOGIN_RATE` per 5 minutes from your address | wait; behind a proxy, check `VULNSIGHT_TRUST_PROXY` — without it every user shares the proxy's bucket |
 | No account, or a forgotten password | accounts are created only from the command line | `python -m modules.admin user add EMAIL` / `user passwd EMAIL` |
 | A disabled user or revoked token still works for a moment | each process caches a session or token lookup for 30 s | expected; it stops within 30 s everywhere |
-| Header shows `GH Not connected` | `gh` not authenticated, or unavailable | `gh auth login`; in Docker pass `GH_TOKEN` |
-| Header shows `AI OFF` | no active provider with a key, base URL and model | see [Configuration → AI provider](configuration.md#ai-provider) |
-| `AI OFF`, and the log says `AI keys in the database cannot be decrypted` | `VULNSIGHT_SECRET_KEY` is missing or is not the key the AI keys were stored under | restore the right key; failing that, re-add the keys under the new one |
+| The top bar shows **GitHub not connected** | `gh` not authenticated, or unavailable | `gh auth login`; in Docker pass `GH_TOKEN` |
+| The top bar shows **AI not configured** | no active provider with a key, base URL and model | see [Configuration → AI provider](configuration.md#ai-provider) |
+| **AI not configured**, and the log says `AI keys in the database cannot be decrypted` | `VULNSIGHT_SECRET_KEY` is missing or is not the key the AI keys were stored under | restore the right key; failing that, re-add the keys under the new one |
 | Admin commands in Docker say `DATABASE_URL is not set` | the secrets come from `*_FILE`, and `docker compose exec` bypasses the entrypoint that reads them | `docker compose exec vulnsight /entrypoint.sh python -m modules.admin ...` |
 | `GHSA fetch failed.` | `gh` error, network, or rate limit | run `gh api /advisories --paginate` manually to see the real error |
 | Search returns far fewer than `max_results` | per-source truncation then exact re-filtering, most visible with NVD + `affects` | widen `max_results`, or drop the package filter |
@@ -312,7 +317,7 @@ always free.
 | `AI quota exhausted` | all keys in cooldown | add keys, or wait for the stated reset |
 | AI verdicts never come from cache | the fingerprint changed (model, prompt or class description), or old rows have a `NULL` fingerprint | expected — see [the verdict cache](ai-classification.md#the-verdict-cache) |
 | Verdicts look wrong after changing the query | they were scored for the previous selection | the banner is telling you exactly that; re-run the pass |
-| Advisories with `No CWE tag` and no verdicts | OSV-native records need the AI pass | run *Refine with AI*, or deselect that source |
+| Advisories with `No CWE tag` and no verdicts | OSV-native records need the AI pass | run *Classify with AI*, or deselect that source |
 | A cached advisory cannot be classified | it is not in the `advisories` table | run a search first; `missing` in the response lists them |
 
 ## Upgrading

@@ -11,6 +11,13 @@ from __future__ import annotations
 
 Edit = tuple[str, str, str]
 
+# Deleted: "the job tests let the worker reach the real GitHub API". Its
+# guard, test_the_job_tests_do_not_shell_out_to_gh, is a text assertion, and
+# the revert (`del patcher`) never reached it: it was caught by the NameError
+# it caused in test_app.py. A revert that really brought the bug back -- the
+# patch scoped to the submit call -- would have the sandboxed suite call the
+# real GitHub API with the operator's credentials, which no check may do.
+
 CHECKS: list[tuple[str, list[Edit], str]] = [
     (
         # The real cache was advisories.db in the checkout; it is now the
@@ -26,16 +33,13 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
         "test_cleanup_stays_clean",
     ),
     (
-        "the job tests let the worker reach the real GitHub API",
-        [("tests/test_app.py",
-          "            patcher = mock.patch(target, return_value=value)",
-          "            patcher = mock.patch(target, return_value=value)\n"
-          "            del patcher")],
-        "test_cleanup_stays_clean",
-    ),
-    (
         "a generator truncates the file it rewrites",
+        # The import goes with the call, so ruff (which this module runs)
+        # has nothing to say and only the property test can catch it.
         [("tools/generate_cwe_catalog.py",
+          "from tools import write_atomic\n",
+          ""),
+         ("tools/generate_cwe_catalog.py",
           "    write_atomic(OUT_PATH, text)",
           '    OUT_PATH.write_text(text, encoding="utf-8")')],
         "test_cleanup_stays_clean",
@@ -54,10 +58,13 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
         # two checks did exactly that and reported a false gap.
         "a test's only assertion hides behind an if",
         [("tests/test_ui_e2e.py",
-          "        # Hiding it at every width would satisfy \"never cut off where shown\".\n"
-          "        self.assertTrue(shown_somewhere,\n"
-          '                        "the wordmark is never shown at any width")',
-          "")],
+          "        self.open()\n"
+          "        self.assertEqual(self.page.get_attribute('#topbar a[href=\"/\"]', \"aria-label\"),\n"
+          "                         \"VulnSight home\")\n",
+          "        self.open()\n"
+          "        label = self.page.get_attribute('#topbar a[href=\"/\"]', \"aria-label\")\n"
+          "        if label:\n"
+          "            self.assertEqual(label, \"VulnSight home\")\n")],
         "test_cleanup_stays_clean",
     ),
     (
@@ -122,6 +129,9 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
     (
         "the published-window cache is removed",
         [("modules/query_filters.py",
+          "import functools\n",
+          ""),
+         ("modules/query_filters.py",
           "@functools.lru_cache(maxsize=64)\ndef _published_bounds_cached",
           "def _published_bounds_cached")],
         "test_cleanup_stays_clean",
@@ -138,10 +148,12 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
     ),
     (
         "the picker goes back to asking the DOM per option",
-        [("static/app.js",
-          "    function isPicked(entry, checked) {",
-          "    function isPicked(entry) {\n"
-          "      const checked = checkedClassKeys();")],
+        [("frontend/src/main.ts",
+          "    const classKeys = new Set(selectedClassKeys());\n"
+          "    list.innerHTML = comboMatches.map((entry, i) => comboOptionHtml(\n"
+          "      entry, i, i === comboActive, isPicked(entry, classKeys),",
+          "    list.innerHTML = comboMatches.map((entry, i) => comboOptionHtml(\n"
+          "      entry, i, i === comboActive, isPicked(entry, new Set(selectedClassKeys())),")],
         "test_cleanup_stays_clean",
     ),
     (

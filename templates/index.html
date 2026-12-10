@@ -3,404 +3,295 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#15181d">
+  <meta name="theme-color" content="#f3f5f7">
   <meta name="description" content="VulnSight searches GHSA, NVD and OSV by bug class (CWE), then optionally confirms matches with an LLM.">
   <title>VulnSight — advisory search by bug class</title>
-  <!-- The browser asks for /favicon.ico whether or not a page declares an
-       icon; with none declared that is a 404 on every first load, visible
-       in the console of a tool whose whole job is to show you problems. -->
   <link rel="icon" href="{{ url_for('static', filename='favicon.svg') }}" type="image/svg+xml">
+  <link rel="preload" href="{{ url_for('static', filename='fonts/schibsted-grotesk-latin-wght-normal.woff2') }}" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="{{ url_for('static', filename='fonts/source-serif-4-latin-opsz-normal.woff2') }}" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <script nonce="{{ csp_nonce }}">
+    // Before paint, so the page never flashes the wrong theme. Only the
+    // stored choice is applied here; the colours live in style.css.
+    (function () {
+      var saved = null;
+      try { saved = localStorage.getItem('theme'); } catch (_) { saved = null; }
+      if (saved === 'light' || saved === 'dark') document.documentElement.dataset.theme = saved;
+    })();
+  </script>
 </head>
 <body>
-  <a class="skip-link" href="#results">Skip to advisory results</a>
+  <a class="skip-link" href="#results">Skip to results</a>
   <h1 class="sr-only">VulnSight — vulnerability advisory search by bug class and CWE</h1>
 
-  <header class="topbar">
-    <a class="brand" href="/" aria-label="VulnSight home">
-      <span class="logo" aria-hidden="true">VS</span>
-      <span class="brand-copy">
-        <span class="brand-name">VulnSight</span>
-        <span class="brand-sub">Advisory search by CWE</span>
-      </span>
-    </a>
+  <header class="sticky top-0 z-30 border-b border-rule bg-ground/95 backdrop-blur" id="topbar">
+    <!-- Below sm the finder takes a row of its own: squeezed between the
+         wordmark and Sign out on a phone it was one letter wide. -->
+    <div class="mx-auto flex min-h-14 max-w-[100rem] flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2 sm:h-14 sm:flex-nowrap sm:py-0 lg:px-6">
+      <a class="flex shrink-0 items-baseline gap-2 no-underline" href="/" aria-label="VulnSight home">
+        <span class="font-serif text-heading font-semibold tracking-tight">VulnSight</span>
+        <span class="hidden text-meta text-muted xl:inline">advisories by bug class</span>
+      </a>
 
-    <div class="system-status" role="group" aria-label="System status">
-      <span class="pill">
-        <span class="dot {{ 'ok' if gh_ok else 'bad' }}" aria-hidden="true"></span>
-        <span class="pill-key">GH</span>
-        <span class="pill-value">{{ 'Connected' if gh_ok else 'Not connected' }}</span>
-      </span>
-      <span class="pill">
-        <span class="dot {{ 'ok' if ai_configured else 'bad' }}" aria-hidden="true"></span>
-        <span class="pill-key">AI</span>
-        <span class="pill-value">{{ 'Ready' if ai_configured else 'Not configured' }}</span>
-      </span>
-      <button class="pill pill-action" id="ai-test-pill" type="button" title="Test the configured AI endpoint">Test AI</button>
-      <span class="pill cache-pill" title="Advisories in the database">
-        <span class="cache-mark" aria-hidden="true"></span>
-        <span><span class="cache-count">{{ cached_count }}</span> cached</span>
-      </span>
-      <button class="theme-toggle" id="theme-toggle" type="button" title="Toggle light/dark theme" aria-label="Toggle light/dark theme">
-        <span class="theme-icon" aria-hidden="true"></span>
-      </button>
-      {% if user_email %}
-      <form class="signout" method="post" action="{{ url_for('logout') }}">
-        <button class="pill pill-signout" type="submit" title="Signed in as {{ user_email }}"
-                aria-label="Sign out {{ user_email }}">Sign out</button>
-      </form>
-      {% endif %}
-    </div>
-
-    <button class="filters-toggle" id="filters-toggle" type="button" aria-controls="control-panel" aria-expanded="false">
-      <span class="filter-icon" aria-hidden="true"></span>Filters
-    </button>
-  </header>
-
-  <button class="filter-scrim" id="filter-scrim" type="button" aria-label="Close filters" tabindex="-1"></button>
-
-  <div class="layout">
-    <aside class="control-rail" id="control-panel" aria-label="Search filters">
-      <div class="rail-scroll">
-      <div class="rail-intro">
-        <div>
-          <h2>Build a search</h2>
-          <p>Filter GHSA, NVD and OSV by bug class, ecosystem and package. Optionally confirm matches with AI.</p>
+      <div class="relative order-last w-full min-w-0 sm:order-none sm:w-auto sm:flex-1 md:max-w-xl" id="finder">
+        <label class="sr-only" for="cwe-search">Find a bug class or CWE</label>
+        <div class="finder-field flex h-9 items-center gap-2 rounded-sm border border-rule-strong bg-panel px-3">
+          <svg class="size-4 flex-none text-muted" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="m10.5 10.5 3 3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+          <input id="cwe-search" class="h-full min-w-0 flex-1 bg-transparent outline-none placeholder:text-faint"
+                 type="text" role="combobox" autocomplete="off" spellcheck="false"
+                 placeholder="Find a bug class or CWE — IDOR, 639, SQL injection"
+                 aria-expanded="false" aria-controls="cwe-options" aria-autocomplete="list"
+                 aria-describedby="cwe-search-help">
+          <button class="chip-x" id="cwe-clear" type="button" hidden aria-label="Clear the search">×</button>
+          <kbd class="kbd hidden sm:inline" aria-hidden="true">/</kbd>
         </div>
-        <button class="rail-close" id="filters-close" type="button" aria-label="Close filters">×</button>
-        <!-- Three bordered boxes holding "4 / 29 / 944" used to sit here.
-             None of the three is a number anyone acts on, and the shape --
-             a big figure over a small label, in a row of identical cards --
-             is the default hero treatment this design is meant to avoid.
-             The counts that matter are per-class, and they are now a length
-             you can compare in the class field itself. -->
-        <p class="rail-reach">{{ categories|length }} bug classes over
-          {{ cwe_count }} CWEs, across four sources.</p>
+        <p class="sr-only" id="cwe-search-help">Searches {{ categories|length }} bug classes and all {{ cwe_count }} CWEs of CWE {{ cwe_version }} by number, name or alias. Arrow keys move, Enter adds.</p>
+        <ul class="combo-list" id="cwe-options" role="listbox" aria-label="Matching bug classes and CWEs" hidden></ul>
       </div>
 
-      <section class="control-section history-section" id="history-section" aria-labelledby="history-heading" hidden>
-        <div class="section-heading">
-          <h3 id="history-heading">Recent searches</h3>
-          <button class="section-action" id="history-clear" type="button" title="Forget all recent searches">Clear</button>
+      <!-- Between md and lg the state words are read out but not drawn: the
+           dot's shape (filled, or a ring) carries the state, and the width
+           goes to the finder, which was 128px wide at 768. -->
+      <div class="ml-auto flex shrink-0 items-center gap-1" role="group" aria-label="Status and account">
+        <span class="hidden items-center gap-1.5 px-2 text-meta md:flex" title="{{ 'GitHub CLI is authenticated' if gh_ok else 'GitHub CLI is not authenticated: GHSA searches will fail' }}">
+          <span class="dot {{ 'dot-ok' if gh_ok else 'dot-bad' }}" aria-hidden="true"></span>
+          <span>GitHub <span class="text-muted max-lg:sr-only">{{ 'connected' if gh_ok else 'not connected' }}</span></span>
+        </span>
+        <button class="btn btn-quiet hidden px-2 text-meta md:inline-flex" id="ai-test" type="button" title="Send one test request to the configured AI provider">
+          <span class="dot {{ 'dot-ok' if ai_configured else 'dot-bad' }}" aria-hidden="true"></span>
+          <span>AI <span class="text-muted max-lg:sr-only" id="ai-test-state">{{ 'ready' if ai_configured else 'not configured' }}</span></span>
+        </button>
+        <button class="btn btn-quiet size-9 px-0" id="theme-toggle" type="button" aria-label="Toggle the colour theme">
+          <span class="theme-icon" aria-hidden="true"></span>
+        </button>
+        {% if user_email %}
+        <form class="flex items-center" method="post" action="{{ url_for('logout') }}" id="account">
+          <span class="hidden max-w-48 truncate px-2 text-meta text-muted lg:inline" title="Signed in as {{ user_email }}">{{ user_email }}</span>
+          <button class="btn btn-quiet px-2.5" type="submit" aria-label="Sign out {{ user_email }}">Sign out</button>
+        </form>
+        {% endif %}
+      </div>
+    </div>
+  </header>
+
+  <section class="border-b border-rule bg-panel" id="querybar" aria-label="Query">
+    <div class="mx-auto flex max-w-[100rem] flex-wrap items-end gap-x-4 gap-y-3 px-4 py-3 lg:px-6">
+      <div class="min-w-0 flex-1 basis-[22rem]">
+        <span class="field-label" id="selection-label">Searching for <span class="font-normal" id="selection-count"></span></span>
+        <div class="flex min-h-[1.85rem] flex-wrap items-center gap-1.5" id="selected-chips" role="list" aria-labelledby="selection-label"></div>
+        <p class="sr-only" id="selection-live" role="status" aria-live="polite"></p>
+      </div>
+
+      <div class="flex flex-wrap items-end gap-2">
+        <div class="w-32">
+          <label class="field-label" for="ecosystem">Ecosystem</label>
+          <select class="select" id="ecosystem">
+            <option value="any">Any</option>
+            {% for e in ecosystems %}<option value="{{ e }}" {{ 'selected' if e == 'maven' else '' }}>{{ e }}</option>{% endfor %}
+          </select>
         </div>
-        <div class="field field-last">
-          <ul class="history-list" id="history-list" aria-labelledby="history-heading"></ul>
+        <div class="w-28">
+          <label class="field-label" for="severity">Severity</label>
+          <select class="select" id="severity">
+            <option value="any">Any</option>
+            {% for s in severities %}<option value="{{ s }}">{{ s|capitalize }}</option>{% endfor %}
+          </select>
         </div>
+        <div class="w-44">
+          <label class="field-label" for="affects_pick">Package</label>
+          <select class="select" id="affects_pick"><option value="">Any package</option></select>
+        </div>
+        <button class="btn" id="filters-toggle" type="button" aria-controls="filters" aria-expanded="false">
+          More filters <span class="font-normal text-muted" id="filters-value"></span>
+        </button>
+      </div>
+
+      <div class="flex items-center gap-2">
+        <button class="btn btn-primary" id="search-btn" type="button" title="Search the selected sources. No AI calls.">
+          <span>Search</span><kbd class="hidden sm:inline" id="search-kbd">Ctrl ↵</kbd>
+        </button>
+        <button class="btn" id="auto-btn" type="button" title="Search with the best sources for this ecosystem, then classify the results with AI after you confirm the cost">
+          Search and classify with AI
+        </button>
+      </div>
+    </div>
+  </section>
+
+  <main class="mx-auto max-w-[100rem]" id="workspace" data-view="browse">
+    <!-- Browse: the bug classes themselves are the opening screen. -->
+    <div class="px-4 py-8 lg:px-6" id="browse">
+      <div class="max-w-3xl">
+        <h2 class="font-serif text-display tracking-tight">Search by how the bug works, not by its title.</h2>
+        <p class="mt-2 max-w-[60ch] text-muted">Advisory titles are inconsistent; the CWE tags under them are not. Pick a bug class below, or find any of the {{ cwe_count }} CWEs by number, name or alias.</p>
+        <button class="btn mt-5" id="results-back" type="button" hidden>Back to the results</button>
+      </div>
+
+      <section class="mt-8 max-w-3xl" id="history-section" aria-labelledby="history-heading" hidden>
+        <div class="flex items-baseline justify-between border-b border-rule pb-2">
+          <h3 class="font-semibold" id="history-heading">Recent searches</h3>
+          <button class="btn btn-quiet min-h-0 px-2 py-1 text-meta" id="history-clear" type="button">Forget all</button>
+        </div>
+        <ul id="history-list" aria-labelledby="history-heading"></ul>
       </section>
 
-      <section class="control-section" aria-labelledby="classes-heading">
-        <div class="section-heading">
-          <h3 id="classes-heading">Bug class</h3>
-          <span class="section-note">CWE {{ cwe_version }}</span>
-        </div>
+      <section class="mt-10" aria-labelledby="register-heading">
+        <h3 class="sr-only" id="register-heading">Bug classes</h3>
+        <div class="gap-x-12 md:columns-2 2xl:columns-3" id="class-map" role="group" aria-label="Bug classes"></div>
+      </section>
+    </div>
 
-        <div class="field cwe-finder">
-          <label for="cwe-search">Find a bug <span class="hint">name, alias or CWE ID</span></label>
-          <label class="combo-input" for="cwe-search">
-            <span class="combo-icon" aria-hidden="true"></span>
-            <input id="cwe-search" type="text" role="combobox" autocomplete="off" spellcheck="false"
-                   placeholder="e.g. 639, IDOR, SQL injection"
-                   aria-expanded="false" aria-controls="cwe-options" aria-autocomplete="list"
-                   aria-describedby="cwe-search-help">
-            <button class="combo-clear" id="cwe-clear" type="button" hidden aria-label="Clear search">×</button>
-          </label>
-          <ul class="combo-list" id="cwe-options" role="listbox"
-              aria-label="Matching bug classes and CWEs" hidden></ul>
-          <p class="hint combo-help" id="cwe-search-help">
-            Search all {{ cwe_count }} CWEs by code or name. ↑↓ to move, Enter to add.
-          </p>
-        </div>
-
-        <div class="field">
-          <span class="field-label" id="selection-label">
-            Query targets <span class="hint" id="selection-count"></span>
-          </span>
-          <div class="chips" id="selected-chips" role="list" aria-labelledby="selection-label"></div>
-          <p class="sr-only" id="selection-live" role="status" aria-live="polite"></p>
-        </div>
-
-        <!-- All twenty-nine classes were on screen twice at rest: here, each
-             with its full description, and again as the workspace map. The
-             landing page measured 29 class names rendered 2x, 14 family
-             headings for 7 families, and 5881 characters of text in a 320px
-             rail against 1415 in the workspace that has five times the
-             width. A second copy of the taxonomy is not a second way in; it
-             is the same way in, printed twice.
-
-             So the map is the taxonomy and this is the control that edits
-             it. It ships shut, and needs no value on its heading the way
-             Sources and Options do -- what is ticked is already named,
-             directly above, as Query-target chips. Open it to change the
-             selection once results have replaced the map.
-
-             The per-class description moved to `title` and to the map's own
-             tooltip: twenty-nine descriptions at 11px is the largest block
-             of small grey text this page has, and none of it is readable at
-             a glance anyway. docs/bug-classes.md carries all of them at a
-             width that fits a sentence. -->
-        <details class="field control-fold class-fold">
-          <summary class="section-heading">
-            <span class="field-label" id="classes-legend">
-              Bug classes <span class="hint" id="class-count">{{ categories|length }} available</span>
-            </span>
-          </summary>
-          <div class="class-filter">
-            <label class="sr-only" for="class-search">Filter bug classes</label>
-            <input id="class-search" type="search" autocomplete="off" spellcheck="false"
-                   placeholder="Filter these {{ categories|length }} classes…"
-                   aria-describedby="class-count">
-          </div>
-          <div class="cats taxonomy-list" id="taxonomy-list"
-               role="group" aria-labelledby="classes-legend">
-            {% for g in category_groups %}
-            <p class="taxonomy-group" data-group="{{ g.name }}">{{ g.name }}</p>
-            {% for c in g['items'] %}
-            <label class="cat taxonomy-item" data-key="{{ c.key }}" data-group="{{ g.name }}"
-                   title="{{ c.description }}">
-              <input type="checkbox" name="category" value="{{ c.key }}" {{ 'checked' if c.key == 'bac' else '' }}>
-              <span class="cat-copy">
-                <span class="c-label">{{ c.label }}</span>
-              </span>
+    <!-- Results: a list on the left, the selected advisory on the right. -->
+    <div class="split:grid split:grid-cols-[minmax(24rem,34rem)_1fr]" id="results-view" hidden>
+      <section class="min-w-0 border-rule split:border-r" aria-label="Advisory results">
+        <div class="z-20 border-b border-rule bg-ground/95 px-4 py-3 backdrop-blur split:sticky split:top-14 lg:px-6" id="result-command">
+          <div id="summary" role="status" aria-live="polite">Select a bug class, then run a search.</div>
+          <ul class="mt-2 grid gap-1" id="search-warnings" aria-label="Search warnings" hidden></ul>
+          <div class="mt-3 flex flex-wrap items-center gap-2">
+            <span class="sr-only" id="needs-search-hint">Run a search first</span>
+            <button class="btn" id="ai-btn" type="button" disabled>Classify with AI</button>
+            <button class="btn" id="retry-btn" type="button" disabled hidden>Retry failed</button>
+            <button class="btn btn-quiet" id="browse-btn" type="button">Bug classes</button>
+            <label class="check min-h-9 items-center px-1" id="only_match_label">
+              <input type="checkbox" id="only_match" disabled><span>Confirmed only</span>
             </label>
-            {% endfor %}
-            {% endfor %}
-            <p class="taxonomy-empty" id="taxonomy-empty" hidden>No bug class matches that. Try the CWE search above.</p>
+            <details class="export-menu relative ml-auto">
+              <summary class="btn list-none" id="export-btn" aria-disabled="true">Export</summary>
+              <div class="absolute right-0 z-30 mt-1 grid w-60 gap-0.5 rounded-md border border-rule bg-panel p-1.5 shadow-pop">
+                <button class="btn btn-quiet h-auto justify-start py-2 text-left" type="button" data-fmt="csv"><span>CSV <span class="block text-meta font-normal text-muted">Every row shown</span></span></button>
+                <button class="btn btn-quiet h-auto justify-start py-2 text-left" type="button" data-fmt="json"><span>JSON <span class="block text-meta font-normal text-muted">Full advisory records</span></span></button>
+                <button class="btn btn-quiet h-auto justify-start py-2 text-left" type="button" data-fmt="csv-matches"><span>CSV of confirmed matches <span class="block text-meta font-normal text-muted">Only rows the AI confirmed</span></span></button>
+              </div>
+            </details>
           </div>
-        </details>
-
-        <div class="field field-last compact-field">
-          <label class="check switch-check">
-            <input type="checkbox" id="include_extended" checked>
-            <span><span class="check-title">Include extended CWEs</span><span class="hint">Higher recall, more noise</span></span>
-          </label>
+          <p class="notice mt-3" id="stale-banner" role="status" hidden></p>
         </div>
+        <div id="results" role="listbox" aria-label="Advisories" aria-busy="false" tabindex="-1"></div>
       </section>
 
-      <!-- Sources and Options fold. The rail held seven sections, all open,
-           all the time: about 1400px of scroll behind a 320px column, so
-           opening the page put you in the middle of a checkbox list with no
-           visible beginning. These two are the ones a search rarely needs --
-           the defaults are right for almost every query -- and each keeps a
-           value beside its name while shut, so folding hides the controls
-           and never the setting. Scope stays open: ecosystem is the filter
-           people actually change between searches. -->
-      <details class="control-section control-fold">
-        <summary class="section-heading">
-          <h3>Sources</h3>
-          <span class="fold-value" id="sources-value"></span>
-        </summary>
-        <fieldset class="field field-last">
-          <legend class="sr-only">Choose data sources</legend>
-          <div class="cats">
-            <label class="cat" title="GitHub Advisory Database — server-side CWE filter, any ecosystem">
-              <input type="checkbox" name="source" value="ghsa" checked>
-              <span class="cat-copy"><span class="source-code">GHSA</span><span class="c-desc">GitHub, filtered by CWE at the source</span></span>
-            </label>
-            <label class="cat" title="NIST National Vulnerability Database — CWE filter, CVSS v3/v4, CPE, KEV">
-              <input type="checkbox" name="source" value="nvd">
-              <span class="cat-copy"><span class="source-code">NVD</span><span class="c-desc">NIST, with CVSS, CPE and KEV</span></span>
-            </label>
-            <p class="nvd-hint">Without NVD_API_KEY, queries take ~7s per CWE. Free key at nvd.nist.gov</p>
-            <label class="cat" title="OSV.dev bulk export — broader coverage, filtered locally by CWE">
-              <input type="checkbox" name="source" value="osv">
-              <span class="cat-copy"><span class="source-code">OSV</span><span class="c-desc">Bulk export, filtered here</span></span>
-            </label>
-            <label class="cat" title="OSV source-native records without a CWE tag — classified by AI">
-              <input type="checkbox" name="source" value="osv-native">
-              <span class="cat-copy"><span class="source-code">OSV native</span><span class="c-desc">Untagged records, classified by AI</span></span>
-            </label>
-          </div>
-          <label class="check advanced-check" title="Re-download the OSV bulk export even if cached">
-            <input type="checkbox" id="refresh_osv">
-            <span><span class="check-title">Force-refresh OSV cache</span><span class="hint">~10 MB for maven/go, ~220 MB for npm</span></span>
-          </label>
-        </fieldset>
-      </details>
+      <aside class="detail-pane" id="detail" aria-label="Advisory detail" tabindex="-1"></aside>
+    </div>
+  </main>
 
-      <section class="control-section" aria-labelledby="scope-heading">
-        <div class="section-heading">
-          <h3 id="scope-heading">Scope</h3>
+  <!-- Filters that a search rarely needs, in a sheet so the query bar stays one line. -->
+  <div class="scrim" id="filters-scrim" hidden></div>
+  <div class="sheet" id="filters" role="dialog" aria-modal="true" aria-labelledby="filters-heading" hidden>
+    <div class="flex items-center justify-between px-5 py-4">
+      <h2 class="font-serif text-heading" id="filters-heading">More filters</h2>
+      <button class="btn btn-quiet size-9 px-0" id="filters-close" type="button" aria-label="Close filters">×</button>
+    </div>
+    <div class="flex-1 overflow-y-auto">
+      <fieldset class="sheet-section">
+        <legend class="sr-only">Data sources</legend>
+        <h3 aria-hidden="true">Sources</h3>
+        <div class="grid gap-2.5">
+          <label class="check"><input type="checkbox" name="source" value="ghsa" checked><span><span class="font-semibold">GHSA</span> <span class="block text-meta text-muted">GitHub Advisory Database, filtered by CWE at the source</span></span></label>
+          <label class="check"><input type="checkbox" name="source" value="nvd"><span><span class="font-semibold">NVD</span> <span class="block text-meta text-muted">NIST, with CVSS, CPE and KEV</span></span></label>
+          <p class="nvd-hint ml-7 text-meta text-muted"></p>
+          <label class="check"><input type="checkbox" name="source" value="osv"><span><span class="font-semibold">OSV</span> <span class="block text-meta text-muted">The ecosystem's bulk export, filtered here by CWE</span></span></label>
+          <label class="check"><input type="checkbox" name="source" value="osv-native"><span><span class="font-semibold">OSV records without a CWE</span> <span class="block text-meta text-muted">Matched by keyword, confirmed by AI</span></span></label>
         </div>
-        <div class="row">
-          <div class="field">
-            <label for="ecosystem">Ecosystem</label>
-            <select id="ecosystem">
-              <option value="any">Any</option>
-              {% for e in ecosystems %}<option value="{{ e }}" {{ 'selected' if e=='maven' else '' }}>{{ e }}</option>{% endfor %}
-            </select>
-          </div>
-          <div class="field">
-            <label for="severity">Severity</label>
-            <select id="severity">
-              <option value="any">Any</option>
-              {% for s in severities %}<option value="{{ s }}">{{ s }}</option>{% endfor %}
-            </select>
-          </div>
-        </div>
-        <div class="field field-last">
-          <label for="affects_pick">Package <span class="hint">optional</span></label>
-          <select id="affects_pick"><option value="">— any package —</option></select>
-        </div>
-      </section>
+        <label class="check mt-4">
+          <input type="checkbox" id="refresh_osv">
+          <span><span class="font-semibold">Re-download the OSV export for the next search</span> <span class="block text-meta text-muted">About 10 MB for maven or go, 220 MB for npm. Turns itself off afterwards.</span></span>
+        </label>
+      </fieldset>
 
-      <details class="control-section control-fold">
-        <summary class="section-heading">
-          <h3>Options</h3>
-          <span class="fold-value" id="options-value"></span>
-        </summary>
-        <div class="row">
-          <div class="field">
-            <label for="published">Published</label>
-            <select id="published">
-              <option value="any" selected>Any time</option>
-              <option value="7d">Last 7 days</option>
-              <option value="30d">Last 30 days</option>
-              <option value="90d">Last 90 days</option>
-              <option value="180d">Last 6 months</option>
-              <option value="1y">Last year</option>
-              <option value="2y">Last 2 years</option>
-              <option value="2020">Since 2020</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="max_results">Max results</label>
-            <select id="max_results">
-              <option value="25">25</option>
-              <option value="50">50</option>
-              <option value="100" selected>100</option>
-              <option value="200">200</option>
-              <option value="500">500</option>
-            </select>
-          </div>
+      <section class="sheet-section grid grid-cols-2 gap-3" aria-label="Result options">
+        <div>
+          <label class="field-label" for="published">Published</label>
+          <select class="select" id="published">
+            <option value="any" selected>Any time</option>
+            <option value="7d">Last 7 days</option>
+            <option value="30d">Last 30 days</option>
+            <option value="90d">Last 90 days</option>
+            <option value="180d">Last 6 months</option>
+            <option value="1y">Last year</option>
+            <option value="2y">Last 2 years</option>
+            <option value="2020">Since 2020</option>
+          </select>
         </div>
-        <div class="row">
-          <div class="field">
-            <label for="sort">Sort by</label>
-            <!-- "Risk" is the UI default and `published` is the API
-                 default, deliberately. A person opening this page is
-                 triaging; a script calling /api/v1/search has already
-                 decided what it wants, and changing the API default would
-                 silently reorder every existing caller's results. -->
-            <select id="sort">
-              <option value="risk" selected>Risk</option>
-              <option value="published">Published</option>
-              <option value="updated">Updated</option>
-              <option value="cve_id">CVE ID</option>
-              <option value="epss_percentage">EPSS score</option>
-              <option value="epss_percentile">EPSS percentile</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="direction">Order</label>
-            <!-- The option text is rewritten by app.js to match the chosen
-                 sort field: "Newest first" is meaningless for CVE ID and
-                 wrong for EPSS, where desc means highest. -->
-            <select id="direction">
-              <option value="desc" selected>Newest first</option>
-              <option value="asc">Oldest first</option>
-            </select>
-          </div>
+        <div>
+          <label class="field-label" for="max_results">Max results</label>
+          <select class="select" id="max_results">
+            <option value="25">25</option>
+            <option value="50">50</option>
+            <option value="100" selected>100</option>
+            <option value="200">200</option>
+            <option value="500">500</option>
+          </select>
         </div>
-        <div class="field field-last">
-          <label for="type">Advisory type</label>
-          <select id="type">
+        <div>
+          <!-- "Risk" is the UI default and `published` the API default, on
+               purpose: a person here is triaging; a script calling the API
+               has already chosen, and changing its default would reorder
+               every existing caller. -->
+          <label class="field-label" for="sort">Sort by</label>
+          <select class="select" id="sort">
+            <option value="risk" selected>Risk</option>
+            <option value="published">Published</option>
+            <option value="updated">Updated</option>
+            <option value="cve_id">CVE ID</option>
+            <option value="epss_percentage">EPSS score</option>
+            <option value="epss_percentile">EPSS percentile</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label" for="direction">Order</label>
+          <select class="select" id="direction">
+            <option value="desc" selected>Most urgent first</option>
+            <option value="asc">Least urgent first</option>
+          </select>
+        </div>
+        <div class="col-span-2">
+          <label class="field-label" for="type">Advisory type</label>
+          <select class="select" id="type">
             <option value="reviewed" selected>Reviewed</option>
             <option value="unreviewed">Unreviewed</option>
             <option value="malware">Malware</option>
           </select>
         </div>
-      </details>
-
-      </div><!-- /.rail-scroll -->
-
-      <div class="control-actions">
-        <button class="primary" id="auto-btn" type="button" title="Pick optimal sources, search, run AI, and show only real matches">
-          <span class="button-main">Run intelligent scan</span>
-        </button>
-        <button class="secondary-action" id="search-btn" type="button" title="Fetch advisories without AI classification">
-          <span>Search raw advisories</span><kbd>⌘ ↵</kbd>
-        </button>
-        <p class="action-note">Auto picks sources, searches, scores with AI, then keeps confirmed matches.</p>
-      </div>
-    </aside>
-
-    <!-- Two views of one page, switched by data-view.
-
-         At rest the workspace is the bug-class map and nothing else. What
-         used to sit above it — "Advisory queue" at display size, a
-         paragraph, four figures at 52px and a severity key — was roughly
-         290px of chrome that never changed and never left, so the page
-         carried two display headings fighting for the top and a legend for
-         badges that were not on screen yet. Three of the four figures were
-         constants (the catalog size, the number of classes); the rail says
-         both in one line, and the live two are in the summary below.
-
-         The command bar appears with the first search, because every
-         control on it — Refine with AI, Retry failed, Confirmed only,
-         Export — is dead until there is a result to act on, and four dead
-         controls above the fold read as a broken page rather than an
-         early one. -->
-    <main class="workspace" id="workspace" data-view="browse">
-      <section class="result-command" aria-label="Result controls">
-        <div class="result-summary">
-          <div class="summary" id="summary" role="status" aria-live="polite">Select a bug class, then run a search.</div>
-          <ul class="search-warnings" id="search-warnings" aria-label="Search warnings" hidden></ul>
-        </div>
-        <div class="toolbar-actions">
-          <span id="needs-search-hint" class="sr-only">Run a search first</span>
-          <button class="ai" id="ai-btn" type="button" disabled title="Ask the AI to score the current results">Refine with AI</button>
-          <button id="retry-btn" class="warn-btn" type="button" disabled title="Re-run AI on advisories that errored">Retry failed</button>
-          <label class="check match-filter" id="only_match_label" title="Runs AI first if needed, then hides non-matches">
-            <input type="checkbox" id="only_match" disabled><span>Confirmed only</span>
+      </section>
+      <section class="sheet-section" aria-labelledby="classes-heading">
+        <h3 id="classes-heading">Bug classes <span class="font-normal text-muted" id="class-count">{{ categories|length }} available</span></h3>
+        <label class="sr-only" for="class-search">Filter bug classes</label>
+        <input class="input mb-3" id="class-search" type="search" autocomplete="off" spellcheck="false" placeholder="Filter the {{ categories|length }} classes">
+        <div id="taxonomy-list" role="group" aria-labelledby="classes-heading">
+          {% for g in category_groups %}
+          <p class="mt-3 mb-1 text-meta font-semibold text-muted first:mt-0" data-group="{{ g.name }}">{{ g.name }}</p>
+          {% for c in g['items'] %}
+          <label class="class-toggle taxonomy-item" data-key="{{ c.key }}" data-group="{{ g.name }}" title="{{ c.description }}">
+            <input type="checkbox" name="category" value="{{ c.key }}" {{ 'checked' if c.key == 'bac' else '' }}>
+            <span>{{ c.label }}</span>
           </label>
-          <details class="export-menu">
-            <summary id="export-btn" aria-disabled="true" tabindex="0"><span>Export</span><span aria-hidden="true">↓</span></summary>
-            <div class="export-pop">
-              <span class="menu-label">Export current queue</span>
-              <button type="button" data-fmt="csv"><span>CSV</span><small>All visible records</small></button>
-              <button type="button" data-fmt="json"><span>JSON</span><small>Full advisory objects</small></button>
-              <button type="button" data-fmt="csv-matches"><span>CSV / matches</span><small>AI-confirmed only</small></button>
-            </div>
-          </details>
+          {% endfor %}
+          {% endfor %}
+          <p class="text-muted" id="taxonomy-empty" hidden>No bug class matches that. Try the search at the top.</p>
         </div>
+        <label class="check mt-4">
+          <input type="checkbox" id="include_extended" checked>
+          <span><span class="font-semibold">Include extended CWEs</span> <span class="block text-meta text-muted">Higher recall, more noise</span></span>
+        </label>
       </section>
 
-      <p class="stale-banner" id="stale-banner" role="status" hidden></p>
-
-      <section id="results" class="results" aria-label="Advisory results" aria-busy="false">
-        <!-- The opening screen is the taxonomy itself, not instructions
-             about it. This used to be a bordered card holding a headline, a
-             paragraph and three numbered steps, with the rest of the
-             workspace empty -- it told you to go and tick a class in a
-             320px rail you then had to scroll. The thing this tool is for
-             is the set of bug classes, so that is what the page opens with,
-             and picking one is a click rather than a search for the
-             control. Filled by renderClassMap() from window.BOOT.CLASSES. -->
-        <div class="empty empty-onboarding">
-          <div class="onboarding-head">
-            <h3>Search by how the bug works, not by the title.</h3>
-            <!-- No "in the rail" here: below 900px the rail is behind the
-                 filters button and there is no rail on screen to point at. -->
-            <p>Pick a class to start, or search by CWE id, bug name or alias.</p>
-          </div>
-          <div class="class-map" id="class-map" role="group"
-               aria-label="Bug classes"></div>
-        </div>
-      </section>
-    </main>
+    </div>
+    <div class="border-t border-rule px-5 py-3">
+      <button class="btn btn-primary w-full" id="filters-done" type="button">Done</button>
+    </div>
   </div>
 
-  <script nonce="{{ csp_nonce }}">
-    // Runs before paint so the page never flashes the wrong theme. It only
-    // applies the stored choice; the colour itself is read back out of the
-    // stylesheet in app.js, so no hex is duplicated here.
-    (function() {
-      var saved = localStorage.getItem('theme');
-      if (saved === 'light' || saved === 'dark') {
-        document.documentElement.dataset.theme = saved;
-      }
-    })();
-  </script>
+  <!-- Every action that spends AI budget asks first, with the number. -->
+  <dialog class="dialog" id="spend-dialog" aria-labelledby="spend-title">
+    <form method="dialog">
+      <h2 class="font-serif text-heading" id="spend-title">Classify with AI?</h2>
+      <p class="mt-3" id="spend-body"></p>
+      <p class="mt-2 text-meta text-muted">Verdicts already stored for this question are reused and cost nothing.</p>
+      <div class="mt-6 flex justify-end gap-2">
+        <button class="btn" value="cancel" type="submit">Cancel</button>
+        <button class="btn btn-primary" value="confirm" type="submit" id="spend-confirm">Classify</button>
+      </div>
+    </form>
+  </dialog>
+
   <script nonce="{{ csp_nonce }}">
     window.BOOT = {
       POPULAR: {{ popular_packages|tojson }},
