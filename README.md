@@ -97,7 +97,7 @@ verdicts across — [the steps](docs/operations.md#upgrading-from-the-sqlite-ver
 .venv/bin/python -m unittest discover -s tests
 ```
 
-The 1126 offline tests need no network and no credentials, only a PostgreSQL
+The 1133 offline tests need no network and no credentials, only a PostgreSQL
 the harness can reach: it starts a throwaway Docker container, or uses the
 server named by `VULNSIGHT_TEST_DATABASE_URL`, and never the database in
 `.env`. The 65 browser tests in `tests/test_ui_e2e.py` skip themselves unless

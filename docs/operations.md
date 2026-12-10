@@ -172,6 +172,47 @@ connection the server dropped while it slept.
 files](configuration.md#secrets-from-files-docker)) rather than in the
 environment.
 
+## Vercel
+
+VulnSight runs on Vercel as one Python function. Two files make that work:
+
+- `wsgi.py` holds the module-level `app` Vercel's runtime looks for. Vercel
+  reads app.py, index.py, server.py, main.py, wsgi.py and asgi.py in that
+  order and serves the first that binds `app` at the top level. app.py binds
+  none on purpose — building the app connects to the database and applies
+  migrations, and the tests import app.py — so the search reaches wsgi.py.
+- `vercel.json` runs the function in `sin1` (Singapore), beside a Neon
+  database in `ap-southeast-1`, gives it up to 300 seconds, and leaves the
+  tests, docs, tools and frontend sources out of the bundle. **Set `regions`
+  to the Vercel region nearest your database:** every page makes several
+  round trips to it, and one between Washington (Vercel's default, `iad1`)
+  and Singapore takes about a quarter of a second.
+
+Set these in the project's Environment Variables, then redeploy:
+
+| Variable | Value |
+|---|---|
+| `DATABASE_URL` | the database's **pooled** connection string (on Neon, the `-pooler` host) |
+| `VULNSIGHT_SECRET_KEY` | the key the AI keys in the database were stored under |
+| `VULNSIGHT_TRUST_PROXY` | `1`. Vercel replaces `X-Forwarded-For` with the visitor's address; without this every visitor shares one rate-limit bucket, and ten mistyped passwords lock everyone out for five minutes |
+| `VULNSIGHT_SECURE_COOKIES` | `1`. Vercel serves only HTTPS |
+| `VULNSIGHT_PUBLIC_HOST` | your own domain, if you add one |
+
+The first request after a deploy applies any pending migration, as every
+start does.
+
+What does not work there:
+
+- **GHSA searches.** The GitHub source runs the `gh` CLI, which Vercel does
+  not have. The status line says GitHub is not connected; NVD and OSV still
+  answer.
+- **OSV's daily re-ingest inside a search.** A search that finds an
+  ecosystem's index more than a day old downloads it again in the request,
+  and for npm or PyPI that can outlast the 300 seconds. Refresh the index from
+  a machine instead, as below.
+- **Background jobs** (`/api/v1/jobs`). A job runs in a thread after its
+  response, and a serverless function is not kept running for it.
+
 ## Keeping the OSV index fresh
 
 An ecosystem is ingested the first time a search needs it, and re-ingested by a
