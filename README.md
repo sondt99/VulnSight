@@ -24,15 +24,29 @@ you ask:  "Broken Access Control, Maven, last year"
 
 ## Quick start
 
+All state lives in PostgreSQL, and signing in is mandatory. Docker Compose
+brings up both the app and a database:
+
 ```bash
-cp .env.example .env      # optional: AI credentials for the "Refine with AI" pass
-./run.sh                  # creates a venv, installs Flask, launches
-# open http://127.0.0.1:5000
+cp .env.example .env                                   # optional: NVD key, AI settings
+GH_TOKEN=$(gh auth token) docker compose up --build -d
+docker compose exec vulnsight python -m modules.admin user add you@example.com
+# open http://127.0.0.1:5000 and sign in
 ```
 
-Needs Python 3.9+ and the [`gh` CLI](https://cli.github.com/) authenticated
-(`gh auth login`) — every GHSA fetch goes through it.
-[Docker and configuration →](docs/getting-started.md)
+Without Docker, point `DATABASE_URL` in `.env` at any PostgreSQL 14+ (a hosted
+one such as Neon works — use its pooled connection string), then:
+
+```bash
+./run.sh                  # creates a venv, installs dependencies, migrates, launches
+.venv/bin/python -m modules.admin user add you@example.com
+```
+
+Needs Python 3.11+ and the [`gh` CLI](https://cli.github.com/) authenticated
+(`gh auth login`) — every GHSA fetch goes through it. Coming from the SQLite
+version? `python -m modules.admin import-legacy` moves your advisories and AI
+verdicts across — [the steps](docs/operations.md#upgrading-from-the-sqlite-version).
+[Docker, hosted databases and AI keys →](docs/getting-started.md)
 
 ## What you get
 
@@ -60,7 +74,7 @@ Needs Python 3.9+ and the [`gh` CLI](https://cli.github.com/) authenticated
 
 | | |
 |---|---|
-| [Getting started](docs/getting-started.md) | Install, Docker, requirements, first search |
+| [Getting started](docs/getting-started.md) | Requirements, Docker, a hosted database, the first account, first search |
 | [Configuration](docs/configuration.md) | Every environment variable, with defaults |
 | [Using the UI](docs/usage.md) | The full walkthrough, control by control |
 | [Bug classes](docs/bug-classes.md) | All 29 classes, and how to add one correctly |
@@ -69,10 +83,10 @@ Needs Python 3.9+ and the [`gh` CLI](https://cli.github.com/) authenticated
 | [AI classification](docs/ai-classification.md) | Prompt, verdict cache, key rotation, cost controls |
 | [HTTP API](docs/api.md) | Every endpoint, request and response shape |
 | [Scripting and CI](docs/automation.md) | Driving it from cron or a pipeline, and what will bite you |
-| [Architecture](docs/architecture.md) | Module map and the search pipeline end to end |
+| [Architecture](docs/architecture.md) | Module map, the request and search pipelines, storage, and the latency design |
 | [Testing](docs/testing.md) | the suite, the frontend linters, and how to verify a change |
 | [Design](docs/design.md) | the plan this interface is built to, and the measurements that check it |
-| [Operations](docs/operations.md) | Exposure, caches, quotas, troubleshooting |
+| [Operations](docs/operations.md) | Exposure, backups, hosted PostgreSQL, the OSV refresh, upgrading, troubleshooting |
 | [Review dispositions](docs/review-dispositions.md) | Every finding from the code review, and what happened to it |
 | [Open findings](docs/open-findings.md) | Defects found and reproduced by the review that are **not** fixed yet |
 | [SECURITY.md](SECURITY.md) | Threat model and how to report a vulnerability |
@@ -80,17 +94,21 @@ Needs Python 3.9+ and the [`gh` CLI](https://cli.github.com/) authenticated
 ## Tests
 
 ```bash
-.venv/bin/python -m unittest discover -s tests    # 543 tests; 517 need no credentials
+.venv/bin/python -m unittest discover -s tests
 ```
 
-The 62 browser tests in `tests/test_ui_e2e.py` skip themselves unless Playwright
-and a browser are installed — see [Testing](docs/testing.md).
+The 1126 offline tests need no network and no credentials, only a PostgreSQL
+the harness can reach: it starts a throwaway Docker container, or uses the
+server named by `VULNSIGHT_TEST_DATABASE_URL`, and never the database in
+`.env`. The 65 browser tests in `tests/test_ui_e2e.py` skip themselves unless
+Playwright and a browser are installed — see [Testing](docs/testing.md).
 
 ## Status and limits
 
-This is a research tool for a single operator on `localhost`. It binds loopback
-by default and refuses to serve credentials on a public interface without an
-explicit token — read [SECURITY.md](SECURITY.md) before exposing it.
+This is a research tool for one operator or a small team. Every page and API
+call requires a signed-in account or an API token; compose publishes on
+loopback by default, and going further needs TLS in front — read
+[SECURITY.md](SECURITY.md) before exposing it.
 
 Known limits are documented rather than hidden: CWE tagging is imperfect
 (umbrella CWEs like `CWE-284` sweep in unrelated bugs, which is what the AI pass

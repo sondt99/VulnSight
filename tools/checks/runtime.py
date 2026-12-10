@@ -157,15 +157,15 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
     (
         "the auth allowlist goes back to being unreachable",
         [("app.py",
-          "        if request.endpoint in _UNAUTHENTICATED_ENDPOINTS:\n"
+          "        if request.endpoint in _PUBLIC_ENDPOINTS:\n"
           "            return None\n"
-          "        expected = app.config.get",
+          "        # No try/except here",
           '        if request.method not in ("POST", "PUT", "PATCH", "DELETE") \\\n'
           '                and request.endpoint != "api_jobs_get":\n'
           "            return None\n"
-          "        if request.endpoint in _UNAUTHENTICATED_ENDPOINTS:\n"
+          "        if request.endpoint in _PUBLIC_ENDPOINTS:\n"
           "            return None\n"
-          "        expected = app.config.get")],
+          "        # No try/except here")],
         "test_app",
     ),
     (
@@ -180,17 +180,17 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
         "a job stays running when recording its terminal state raises",
         [("modules/jobs.py",
           "    try:\n"
-          "        cache.finish_job(job_id, path=path, **outcome)\n"
+          "        cache.finish_job(job_id, **outcome)\n"
           "    except Exception:\n"
           '        logger.exception("Could not record terminal state for job %s", job_id)',
-          "    cache.finish_job(job_id, path=path, **outcome)")],
+          "    cache.finish_job(job_id, **outcome)")],
         "test_jobs",
     ),
     (
         "a job that cannot be marked running is abandoned in queued",
         [("modules/jobs.py",
           '        logger.exception("Could not mark job %s running", job_id)\n'
-          '        _finish(job_id, path, error="Job could not be started. See server logs.",\n'
+          '        _finish(job_id, error="Job could not be started. See server logs.",\n'
           "                error_status=503)\n"
           "        return",
           '        logger.exception("Could not mark job %s running", job_id)\n'
@@ -200,8 +200,8 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
     (
         "finished jobs are pruned only at process start",
         [("modules/jobs.py",
-          "    _prune(path)\n    depth = cache.count_unfinished_jobs(path)",
-          "    depth = cache.count_unfinished_jobs(path)")],
+          "    _prune()\n    job_id = new_job_id()",
+          "    job_id = new_job_id()")],
         "test_jobs",
     ),
     (
@@ -221,54 +221,42 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
     ),
     # -- cache --------------------------------------------------------------
     (
-        "one SQLite connection per advisory id in a classify request",
-        # The connection has to move INSIDE the loop. Chunking the query
-        # one id at a time still costs one connection, which is what the
-        # test measures -- so a revert that only splits the chunks reports
-        # NOT CAUGHT, correctly.
+        # It was one SQLite connection per id; against a remote database it
+        # is one round trip per id, which is what the test counts. The ids
+        # travel as one array parameter, so the statement has to move INSIDE
+        # the loop for the revert to be the bug.
+        "one database round trip per advisory id in a classify request",
         [("modules/cache.py",
-          "    found: dict[str, dict] = {}\n"
-          "    with _db(path) as conn:\n"
-          "        # Chunked so a large batch cannot trip "
-          "SQLITE_LIMIT_VARIABLE_NUMBER.\n"
-          "        # See _IN_CLAUSE_CHUNK.\n"
-          "        for start in range(0, len(ids), _IN_CLAUSE_CHUNK):",
-          "    found: dict[str, dict] = {}\n"
+          "    with db.autocommit() as conn:\n"
+          "        rows = conn.execute(\n"
+          '            "SELECT advisory_id, data FROM advisories WHERE advisory_id = ANY(%s)",\n'
+          "            (ids,),\n"
+          "        ).fetchall()\n",
+          "    rows = []\n"
           "    for one_id in ids:\n"
-          "      with _db(path) as conn:\n"
-          "        for start in range(0, len([one_id]), _IN_CLAUSE_CHUNK):")],
+          "        with db.autocommit() as conn:\n"
+          "            rows += conn.execute(\n"
+          '                "SELECT advisory_id, data FROM advisories WHERE advisory_id = ANY(%s)",\n'
+          "                ([one_id],),\n"
+          "            ).fetchall()\n")],
         "test_cache",
     ),
     (
+        # Editing schema.py's v1 body breaks the recorded checksum of any
+        # database that ran the shipped text -- which is fine here: the
+        # sandboxed suite migrates a brand-new database per process.
         "an index on advisories(cve_id) that no query uses",
-        [("modules/cache.py",
-          "    data        TEXT NOT NULL,          -- normalized record as JSON\n"
-          "    fetched_at  REAL NOT NULL\n"
-          ");",
-          "    data        TEXT NOT NULL,          -- normalized record as JSON\n"
-          "    fetched_at  REAL NOT NULL\n"
+        [("modules/schema.py",
+          "    data        json NOT NULL,\n"
+          "    fetched_at  double precision NOT NULL\n"
+          ");\n",
+          "    data        json NOT NULL,\n"
+          "    fetched_at  double precision NOT NULL\n"
           ");\n"
-          "CREATE INDEX IF NOT EXISTS idx_advisories_cve ON advisories(cve_id);")],
+          "CREATE INDEX advisories_cve ON advisories (cve_id);\n")],
         "test_cache",
     ),
     # -- security -----------------------------------------------------------
-    (
-        "two workers mint different API tokens into the same file",
-        [("modules/security.py",
-          "        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)",
-          "        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)")],
-        "test_security",
-    ),
-    (
-        "the generated API token is printed into docker logs",
-        [("modules/security.py",
-          "    if sys.stderr.isatty():\n"
-          '        banner += f"\\n!! Enter this token in the UI: {token}"\n'
-          "    else:\n"
-          '        banner += "\\n!! Read it from that file; it is not logged."',
-          '    banner += f"\\n!! Enter this token in the UI: {token}"')],
-        "test_security",
-    ),
     (
         "rate-limit eviction scans every key and drops the one being limited",
         [("modules/security.py",
@@ -299,13 +287,6 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
           '            if key.startswith("export "):\n'
           '                key = key[len("export "):].strip()',
           "            pass")],
-        "test_config",
-    ),
-    (
-        "the AI key cooldown file is written outside VULNSIGHT_DATA_DIR",
-        [("modules/ai_classifier.py",
-          'COOLDOWN_PATH = os.path.join(config.DATA_DIR, ".ai_key_cooldown.json")',
-          'COOLDOWN_PATH = os.path.join(config.BASE_DIR, ".ai_key_cooldown.json")')],
         "test_config",
     ),
     # -- AI classifier ------------------------------------------------------
@@ -441,9 +422,8 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
     (
         "a duplicated API key is kept and can never be cooled",
         [("modules/ai_classifier.py",
-          "    tokens = (list(dict.fromkeys(t.strip() for t in raw_token.split(\",\") if t.strip()))\n"
-          "              if raw_token else [])",
-          "    tokens = [t.strip() for t in raw_token.split(\",\") if t.strip()] if raw_token else []")],
+          "    tokens = list(dict.fromkeys(t.strip() for t in raw_tokens if t.strip()))",
+          "    tokens = [t.strip() for t in raw_tokens if t.strip()]")],
         "test_ai_classifier",
     ),
     (
@@ -496,6 +476,22 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
         [("tools/revert_checks.py",
           '        ".env", ".vulnsight_api_token", ".ai_key_cooldown.json"}',
           "        }")],
+        "test_cleanup_stays_clean",
+    ),
+    (
+        # .env is left behind, but an exported DATABASE_URL is inherited --
+        # and several checks break the guard that keeps a test runner off it.
+        "the sandboxed suite inherits an exported production DATABASE_URL",
+        [("tools/revert_checks.py",
+          "cwd=cwd, env=_suite_env(),",
+          "cwd=cwd,")],
+        "test_cleanup_stays_clean",
+    ),
+    (
+        "one revert that hangs ends the whole battery",
+        [("tools/revert_checks.py",
+          "    except subprocess.TimeoutExpired:\n",
+          "    except ZeroDivisionError:\n")],
         "test_cleanup_stays_clean",
     ),
     (

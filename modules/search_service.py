@@ -6,6 +6,7 @@ import copy
 import hashlib
 import json
 import logging
+import math
 import re
 from datetime import datetime
 from dataclasses import dataclass, field
@@ -269,9 +270,17 @@ def parse_search_query(body: dict) -> SearchQuery:
         raise SearchError(
             f"Unsupported direction: {direction}. "
             f"One of: {', '.join(VALID_DIRECTIONS)}.", 400)
+    raw_max_results = body.get("max_results", DEFAULT_MAX_RESULTS)
+    # Python's json module accepts the non-standard Infinity and NaN, and
+    # int(inf) raises OverflowError -- which nothing caught, so
+    # {"max_results": Infinity} was a 500. Neither is a number a caller can
+    # mean, so both are refused rather than clamped or defaulted.
+    if isinstance(raw_max_results, float) and not math.isfinite(raw_max_results):
+        raise SearchError("max_results must be a finite number.", 400)
     try:
-        max_results = max(1, min(MAX_RESULTS_CAP,
-                                 int(body.get("max_results", DEFAULT_MAX_RESULTS))))
+        max_results = max(1, min(MAX_RESULTS_CAP, int(raw_max_results)))
+    except OverflowError as exc:
+        raise SearchError("max_results must be a finite number.", 400) from exc
     except (TypeError, ValueError):
         # Clamped rather than rejected on purpose: a number out of range is
         # a request for "as many as you can", and the cap is documented.
@@ -1022,9 +1031,9 @@ def run_search(q: SearchQuery) -> SearchOutcome:
 
     # The cache is optional -- modules/cache.py says so in its own docstring
     # -- but this call was unguarded, so a database locked past the busy
-    # timeout by a concurrent classify, a full volume, or a read-only
-    # VULNSIGHT_DATA_DIR turned a completed multi-source search into a 500.
-    # Minutes of rate-limited NVD fetching, discarded at the last step.
+    # timeout, an unreachable database or a constraint violation turned a
+    # completed multi-source search into a 500. Minutes of rate-limited NVD
+    # fetching, discarded at the last step.
     try:
         cache.upsert_advisories(results)
     except Exception:
@@ -1041,27 +1050,28 @@ def run_search(q: SearchQuery) -> SearchOutcome:
     cfg = ai_classifier.load_config()
     ai_categories = [category for category in q.categories if is_known_category(category)]
     if cfg.configured and ai_categories:
-        cached_by_category: dict[str, dict[str, dict]] = {}
-        for category in ai_categories:
-            fingerprints = {
+        fingerprints_by_category = {
+            category: {
                 rec["advisory_id"]: ai_classifier.classification_fingerprint(
                     cfg, rec, category
                 )
                 for rec in results
             }
-            # Same reasoning as the write above: a cached verdict is an
-            # optimisation, and failing to read one must cost the verdict,
-            # not the search that has already been paid for.
-            try:
-                cached_by_category[category] = cache.get_classifications(
-                    list(fingerprints),
-                    category,
-                    expected_fingerprints=fingerprints,
-                )
-            except Exception:
-                logger.warning("cache read failed for %s; results will show "
-                               "no cached verdict", category, exc_info=True)
-                cached_by_category[category] = {}
+            for category in ai_categories
+        }
+        # Same reasoning as the write above: a cached verdict is an
+        # optimisation, and failing to read one must cost the verdict, not
+        # the search that has already been paid for.
+        try:
+            cached_by_category = cache.get_cached_verdicts(
+                [rec["advisory_id"] for rec in results],
+                ai_categories,
+                expected_fingerprints=fingerprints_by_category,
+            )
+        except Exception:
+            logger.warning("cache read failed; results will show no cached "
+                           "verdict", exc_info=True)
+            cached_by_category = {category: {} for category in ai_categories}
         for rec in results:
             aid = rec["advisory_id"]
             category_verdicts = {

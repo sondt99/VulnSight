@@ -13,10 +13,16 @@ Edit = tuple[str, str, str]
 
 CHECKS: list[tuple[str, list[Edit], str]] = [
     (
+        # The real cache was advisories.db in the checkout; it is now the
+        # database DATABASE_URL names, which in a developer's .env is
+        # production. What keeps the suite out of it is db.database_url()
+        # ignoring that variable under a test runner, and the suite-level
+        # proof is test_cleanup_stays_clean running the search, app and
+        # classifier suites against a sentinel DATABASE_URL.
         "search tests write their fixtures into the real cache",
-        [("tests/test_search_service.py",
-          "class TestEverySourceFailingIsA502(TempCacheDB, unittest.TestCase):",
-          "class TestEverySourceFailingIsA502(unittest.TestCase):")],
+        [("modules/db.py",
+          "    if _under_test_runner():\n        return \"\"\n",
+          "")],
         "test_cleanup_stays_clean",
     ),
     (
@@ -62,13 +68,6 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
         "test_cleanup_stays_clean",
     ),
     (
-        "the image stops declaring the bind it chose",
-        [("Dockerfile",
-          "    VULNSIGHT_DATA_DIR=/data \\\n    VULNSIGHT_BIND=0.0.0.0",
-          "    VULNSIGHT_DATA_DIR=/data")],
-        "test_deployment",
-    ),
-    (
         "compose publishes the port on every interface",
         [("docker-compose.yml",
           '      - "127.0.0.1:${PORT:-5000}:5000"',
@@ -78,11 +77,6 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
     (
         "the container goes back to running as root",
         [("Dockerfile", "USER vulnsight", "USER root")],
-        "test_deployment",
-    ),
-    (
-        "gunicorn is given more workers than the limiter allows",
-        [("Dockerfile", '"--workers", "1",', '"--workers", "4",')],
         "test_deployment",
     ),
     (

@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import os
 import pathlib
 import shutil
 import subprocess
@@ -84,6 +85,18 @@ SKIP_GLOBS = ("*.db*", ".env.*")
 # those modules would have been scored `caught` by a harness that could not
 # tell "red because of the revert" from "red already".
 SKIP_EXCEPTIONS = {".env.example", ".env.sample", ".env.template"}
+
+# Never handed to the sandboxed suite. Leaving .env behind is not enough on
+# its own: several checks deliberately break the guard that keeps a test
+# runner off DATABASE_URL (modules/db.py), and an operator who exported
+# DATABASE_URL in their shell would hand those deliberately broken suites
+# the production connection string -- a suite that truncates every table
+# between tests. The suite finds its own throwaway server (tests/pgtest.py).
+SCRUBBED_ENV = frozenset({"DATABASE_URL"})
+
+
+def _suite_env() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if k not in SCRUBBED_ENV}
 
 # The checks themselves live in tools/checks/, one module per area, so that
 # two people adding checks at once do not collide in a single long list.
@@ -147,10 +160,17 @@ def sandbox(root: pathlib.Path) -> pathlib.Path:
 
 
 def suite_is_green(module: str, cwd: pathlib.Path) -> bool:
-    proc = subprocess.run(
-        [PY, "-m", "unittest", "discover", "-s", "tests", "-p", module + ".py"],
-        capture_output=True, text=True, timeout=900, cwd=cwd,
-    )
+    try:
+        proc = subprocess.run(
+            [PY, "-m", "unittest", "discover", "-s", "tests", "-p", module + ".py"],
+            capture_output=True, text=True, timeout=900, cwd=cwd, env=_suite_env(),
+        )
+    except subprocess.TimeoutExpired:
+        # A suite that never finishes is not green. Uncaught, one revert
+        # that deadlocks -- several now touch locks -- ended the whole
+        # battery and threw away every result measured before it.
+        print(f"  ({module} did not finish within 900s)", file=sys.stderr)
+        return False
     return "\nOK" in proc.stderr
 
 

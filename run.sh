@@ -3,6 +3,12 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+# 3.11+: modules/db.py and modules/osv_client.py import typing.LiteralString.
+if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
+  echo "!! Python 3.11 or newer is required (found $(python3 -V 2>&1))."
+  exit 1
+fi
+
 VENV=".venv"
 if [ ! -d "$VENV" ]; then
   echo "==> Creating virtualenv"
@@ -44,12 +50,25 @@ pip install -q --upgrade pip >/dev/null
 pip install -q -r requirements.txt
 
 # Preflight checks
+# The same lines modules/config.py's loader accepts: leading blanks, an
+# `export ` prefix, blanks around `=`, a quoted value. `^DATABASE_URL=.`
+# refused `export DATABASE_URL=...` that the app itself would have read, and
+# took `DATABASE_URL=""` -- which the app reads as unset -- as configured.
+if [ -z "${DATABASE_URL:-}" ] && ! grep -Eqs \
+    "^[[:space:]]*(export +)?DATABASE_URL[[:space:]]*=[[:space:]]*[\"']*[^[:space:]\"']" .env; then
+  echo "!! DATABASE_URL is not set (in the environment or .env). VulnSight keeps"
+  echo "!! all of its state in PostgreSQL; see .env.example."
+  exit 1
+fi
 if ! command -v gh >/dev/null 2>&1; then
   echo "!! gh CLI not found. Install it: https://cli.github.com/"
 elif ! gh auth status >/dev/null 2>&1; then
   echo "!! gh not authenticated. Run: gh auth login"
 fi
 
+
+echo "==> Applying database migrations"
+python -m modules.admin migrate
 
 echo "==> Starting server on http://127.0.0.1:${PORT:-5000}"
 exec python app.py "$@"

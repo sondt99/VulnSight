@@ -1,6 +1,9 @@
 """Tests for search_service: query parsing, merge/dedupe, and run_search
-orchestration (sort-field fix, source error policy). All fetchers are mocked
-and the cache is pointed at a temp SQLite DB."""
+orchestration (sort-field fix, source error policy). All fetchers are mocked.
+
+run_search() ends by writing its results to the database and reading cached
+AI verdicts back, so every class that runs a search mixes in
+pgtest.PgTestCase: an empty test database per test, never the one in .env."""
 
 import os
 import sys
@@ -11,10 +14,22 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import unittest
 from unittest import mock
 
+import psycopg
+
+from modules import ai_classifier
 from modules import ghsa_client as ghsa
 from modules import nvd_client
 from modules import search_service
-from samples import NVD_VULN, SAMPLE, SORT_A, SORT_B, SORT_C, TempCacheDB, make_sortable_raw
+from pgtest import PgTestCase
+from samples import NVD_VULN, SAMPLE, SORT_A, SORT_B, SORT_C, make_sortable_raw
+
+
+def _configured_ai():
+    """An AI config that counts as configured, so run_search reads verdicts
+    whatever the developer's .env holds."""
+    return ai_classifier.AIConfig(
+        provider="glm", base_url="https://x", tokens=["k"], model="m")
+
 
 # EPSS enrichment runs inside run_search, and nothing was mocking it, so the
 # "offline" suite made 12 live DNS lookups to api.first.org per run. It passed
@@ -107,6 +122,16 @@ class TestParseSearchQuery(unittest.TestCase):
             with self.subTest(max_results=raw):
                 q = search_service.parse_search_query({"categories": ["bac"], "max_results": raw})
                 self.assertEqual(q.max_results, want)
+
+    def test_a_non_finite_max_results_is_a_400_not_a_crash(self):
+        """json.loads accepts Infinity and NaN, and int(inf) raises
+        OverflowError -- which escaped as a 500."""
+        for raw in (float("inf"), float("-inf"), float("nan")):
+            with self.subTest(max_results=raw), \
+                    self.assertRaises(search_service.SearchError) as caught:
+                search_service.parse_search_query({"categories": ["bac"], "max_results": raw})
+            self.assertEqual(caught.exception.status, 400)
+            self.assertIn("max_results", caught.exception.public_message)
 
     def test_single_cwe_pseudo_category_resolves_alone(self):
         """A CWE picked from the catalog is a valid query with no bug class."""
@@ -395,7 +420,7 @@ class TestMergeAdvisories(unittest.TestCase):
         self.assertFalse(search_service._group_matches_filters(merged, severity="low"))
 
 
-class TestRunSearch(TempCacheDB, unittest.TestCase):
+class TestRunSearch(PgTestCase, unittest.TestCase):
     def _run(self, body):
         body.setdefault("categories", ["bac"])
         q = search_service.parse_search_query(body)
@@ -478,7 +503,7 @@ class TestRunSearch(TempCacheDB, unittest.TestCase):
         self.assertEqual(out.results, [])
 
 
-class TestRunSearchNvd(TempCacheDB, unittest.TestCase):
+class TestRunSearchNvd(PgTestCase, unittest.TestCase):
     """NVD source integration in run_search."""
 
     def test_nvd_source_included(self):
@@ -624,7 +649,7 @@ class TestTheMergeKeepsWhatTheSourcesActuallyHave(unittest.TestCase):
                          set(search_service._SORT_FIELD))
 
 
-class TestEverySourceFailingIsA502(TempCacheDB, unittest.TestCase):
+class TestEverySourceFailingIsA502(PgTestCase, unittest.TestCase):
     """GHSA and NVD answered 502 when they were the only source; OSV answered
     200 + a warning for the same failure. A script could rely on neither."""
 
@@ -686,7 +711,7 @@ class TestEverySourceFailingIsA502(TempCacheDB, unittest.TestCase):
         self.assertEqual(out.stats["failed_sources"], [])
 
 
-class TestOneBadGhsaRecordDoesNotSinkTheSearch(TempCacheDB, unittest.TestCase):
+class TestOneBadGhsaRecordDoesNotSinkTheSearch(PgTestCase, unittest.TestCase):
     """ghsa.normalize dereferences identifiers[].value, cwes[].cwe_id and
     severity.lower(), none of which the API guarantees. Normalizing a page
     with a list comprehension made any one of them fatal: the resulting
@@ -803,7 +828,7 @@ class TestSeverityVocabulary(unittest.TestCase):
         self.assertEqual(merged["cvss_by_source"], {"osv": 5.8})
 
 
-class TestEpssIsCaseInsensitive(TempCacheDB, unittest.TestCase):
+class TestEpssIsCaseInsensitive(PgTestCase, unittest.TestCase):
     """_merge_group preserves the publisher's casing and FIRST keys its
     response case-sensitively, so a lower-cased CVE alias silently returned
     no score -- which the UI renders as "no data", not as an error."""
@@ -831,7 +856,7 @@ class TestEpssIsCaseInsensitive(TempCacheDB, unittest.TestCase):
         self.assertEqual(out.results[0].get("epss_percentage"), 0.42)
 
 
-class TestCveIdsSortAsNumbers(TempCacheDB, unittest.TestCase):
+class TestCveIdsSortAsNumbers(PgTestCase, unittest.TestCase):
     """A CVE id is a year and a sequence, not a word.
 
     Sorted as text, "newest CVE first" silently meant "highest ASCII first":
@@ -877,7 +902,7 @@ class TestCveIdsSortAsNumbers(TempCacheDB, unittest.TestCase):
                          ["CVE-2026-100", "CVE-2026-10", "CVE-2026-9"])
 
 
-class TestSourceRecordsAreOptIn(TempCacheDB, unittest.TestCase):
+class TestSourceRecordsAreOptIn(PgTestCase, unittest.TestCase):
     """source_records is ~35% of the payload and nothing reads it.
 
     Measured over 500 cached rows: 2.91 MB with, 1.89 MB without. It was
@@ -943,7 +968,7 @@ class TestSourceRecordsAreOptIn(TempCacheDB, unittest.TestCase):
         self.assertNotIn("source_records", captured["rows"][0])
 
 
-class TestTheUserIsToldWhatWasNotHonoured(TempCacheDB, unittest.TestCase):
+class TestTheUserIsToldWhatWasNotHonoured(PgTestCase, unittest.TestCase):
     """Silent data loss is the failure mode this whole tool exists to avoid.
 
     A result set that is quietly incomplete, or quietly unfiltered, still
@@ -1103,26 +1128,34 @@ class TestRecordsWithoutACveStayOutOfTheWay(unittest.TestCase):
                          ["CVE-2026-1", "GO-1", "GO-2"])
 
 
-class TestAFailedCacheWriteDoesNotDiscardTheSearch(TempCacheDB, unittest.TestCase):
-    """modules/cache.py's own docstring says the cache is optional. The
-    write was unguarded, so a locked database threw away minutes of
-    rate-limited fetching as a 500 at the very last step."""
+class TestAFailedCacheWriteDoesNotDiscardTheSearch(PgTestCase, unittest.TestCase):
+    """modules/cache.py's own docstring says writes from the search path are
+    best-effort. The write was unguarded, so a locked database threw away
+    minutes of rate-limited fetching as a 500 at the very last step. The
+    verdict read after it is held to the same rule."""
+
+    def _search_with_failing(self, cache_function):
+        with mock.patch.object(search_service.ghsa, "fetch_advisories",
+                               return_value=[SAMPLE]), \
+             mock.patch.object(search_service.ai_classifier, "load_config",
+                               return_value=_configured_ai()), \
+             mock.patch.object(search_service.cache, cache_function,
+                               side_effect=psycopg.OperationalError(
+                                   "server closed the connection unexpectedly")), \
+             self.assertLogs("modules.search_service", level="WARNING"):
+            return search_service.run_search(search_service.parse_search_query(
+                {"categories": ["bac"], "sources": ["ghsa"]}))
 
     def test_the_results_survive_a_database_that_refuses_to_write(self):
-        import sqlite3
-
-        def boom(*a, **k):
-            raise sqlite3.OperationalError("database is locked")
-
-        with mock.patch.object(search_service.cache, "upsert_advisories", boom), \
-             mock.patch.object(search_service.ghsa, "fetch_advisories",
-                               return_value=[SAMPLE]), \
-             mock.patch.object(search_service.cache, "get_classifications",
-                               return_value={}):
-            outcome = search_service.run_search(
-                search_service.parse_search_query(
-                    {"categories": ["bac"], "sources": ["ghsa"]}))
+        outcome = self._search_with_failing("upsert_advisories")
         self.assertTrue(outcome.results, "a cache failure emptied the search")
+
+    def test_the_results_survive_a_verdict_read_that_fails(self):
+        """A cached verdict is an optimisation: failing to read one costs the
+        verdict, not the search that has already been paid for."""
+        outcome = self._search_with_failing("get_cached_verdicts")
+        self.assertTrue(outcome.results, "a failed verdict read emptied the search")
+        self.assertNotIn("ai", outcome.results[0])
 
 
 class TestTimestampsAreComparedAsInstants(unittest.TestCase):
@@ -1170,7 +1203,7 @@ class TestTimestampsAreComparedAsInstants(unittest.TestCase):
         self.assertEqual(merged["updated_at"], "2026-01-01T00:00:00Z")
 
 
-class TestATotalFailureIsMeasuredAgainstWhatRan(TempCacheDB, unittest.TestCase):
+class TestATotalFailureIsMeasuredAgainstWhatRan(PgTestCase, unittest.TestCase):
     """`set(failed_sources) >= set(q.sources)` compared failures against
     the *requested* sources. A source that is skipped -- OSV with
     ecosystem="any" -- is neither a success nor a failure, so if every
@@ -1204,12 +1237,77 @@ class TestATotalFailureIsMeasuredAgainstWhatRan(TempCacheDB, unittest.TestCase):
             "categories": ["bac"], "sources": ["ghsa", "nvd"]})
         with mock.patch.object(search_service.ghsa, "fetch_advisories",
                                return_value=[SAMPLE]), \
-             mock.patch.object(search_service.nvd_client, "fetch_nvd", boom), \
-             mock.patch.object(search_service.cache, "get_classifications",
-                               return_value={}):
+             mock.patch.object(search_service.nvd_client, "fetch_nvd", boom):
             outcome = search_service.run_search(query)
         self.assertTrue(outcome.results)
         self.assertTrue(any("NVD" in w for w in outcome.warnings))
+
+
+class TestCachedVerdictsAreReadInOneQuery(PgTestCase, unittest.TestCase):
+    """run_search attaches the verdicts the AI pass already paid for. It read
+    them one category at a time: a round trip per category -- 29 for an
+    every-bug-class search -- paid against a remote database before the
+    results could render."""
+
+    CATEGORIES = ["bac", "xss", "sqli"]
+
+    def setUp(self):
+        super().setUp()
+        self.cfg = _configured_ai()
+        patcher = mock.patch.object(search_service.ai_classifier, "load_config",
+                                    return_value=self.cfg)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _search(self):
+        query = search_service.parse_search_query(
+            {"categories": self.CATEGORIES, "sources": ["ghsa"]})
+        with mock.patch.object(search_service.ghsa, "fetch_advisories",
+                               return_value=make_sortable_raw()):
+            return search_service.run_search(query)
+
+    def _classify(self, advisory_ids, categories):
+        verdict = {"is_match": True, "confidence": 0.9, "vuln_type": "t", "reason": "r"}
+        with mock.patch.object(ai_classifier, "classify_one", return_value=verdict):
+            ai_classifier.classify_batch(self.cfg, advisory_ids, categories)
+
+    def test_one_read_covers_every_category(self):
+        cache = search_service.cache
+        with mock.patch.object(cache, "get_cached_verdicts",
+                               wraps=cache.get_cached_verdicts) as read:
+            out = self._search()
+        read.assert_called_once()
+        ids, categories = read.call_args.args
+        self.assertEqual(sorted(ids), sorted(r["advisory_id"] for r in out.results))
+        self.assertEqual(categories, self.CATEGORIES)
+        self.assertEqual(set(read.call_args.kwargs["expected_fingerprints"]),
+                         set(self.CATEGORIES))
+
+    def test_verdicts_the_ai_pass_saved_come_back_on_the_next_search(self):
+        """classify_batch fingerprints the record it reads back from the
+        database; run_search fingerprints the one it has just merged. Unless
+        the two agree, every verdict is paid for and then never shown."""
+        ids = [r["advisory_id"] for r in self._search().results]
+        self._classify(ids, self.CATEGORIES)
+        again = self._search()
+        self.assertEqual([r["advisory_id"] for r in again.results], ids)
+        for rec in again.results:
+            with self.subTest(rec["advisory_id"]):
+                self.assertIn("ai", rec, "a saved verdict was not attached")
+                self.assertTrue(rec["ai"]["cached"])
+                self.assertEqual(rec["ai"]["scored_categories"], sorted(self.CATEGORIES))
+
+    def test_a_partial_hit_is_not_presented_as_a_verdict(self):
+        """Partial hits are completed by /api/ai/classify, never shown as a
+        finished multi-category decision."""
+        ids = [r["advisory_id"] for r in self._search().results]
+        self._classify(ids[:1], self.CATEGORIES)
+        self._classify(ids[1:2], self.CATEGORIES[:1])
+        by_id = {r["advisory_id"]: r for r in self._search().results}
+        self.assertIn("ai", by_id[ids[0]])
+        self.assertNotIn("ai", by_id[ids[1]], "one category of three became a verdict")
+        self.assertNotIn("ai", by_id[ids[2]])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

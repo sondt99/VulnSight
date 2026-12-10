@@ -4,12 +4,13 @@ Start at the top if you are new; each page is self-contained otherwise.
 
 ## Running it
 
-- **[Getting started](getting-started.md)** — install, `run.sh`, Docker Compose,
-  requirements, and your first search.
+- **[Getting started](getting-started.md)** — requirements, Docker Compose,
+  `run.sh`, a hosted PostgreSQL, the first account, and your first search.
 - **[Configuration](configuration.md)** — every environment variable the tool
   reads, with its default and what happens when you leave it unset.
-- **[Operations](operations.md)** — exposing the port safely, cache sizes and
-  where they live, AI quota behaviour, and a troubleshooting table.
+- **[Operations](operations.md)** — exposing the port safely, what is stored
+  where, backups and the secret key, hosted PostgreSQL, keeping the OSV index
+  fresh, upgrading from the SQLite version, and a troubleshooting table.
 
 ## Using it
 
@@ -26,8 +27,9 @@ Start at the top if you are new; each page is self-contained otherwise.
 
 ## Working on it
 
-- **[Architecture](architecture.md)** — module map, the search pipeline end to
-  end, and the known limits of the current design.
+- **[Architecture](architecture.md)** — module map, the request and search
+  pipelines end to end, the PostgreSQL schema, how it is built for a remote
+  database, and the known limits of the current design.
 - **[HTTP API](api.md)** — every endpoint with request/response shapes, useful
   for scripting the tool without the UI.
 - **[Scripting and CI](automation.md)** — driving it from cron or a pipeline:

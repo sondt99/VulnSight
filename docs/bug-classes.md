@@ -143,6 +143,11 @@ but it does cost one extra AI pass per advisory.
   class needs the word "other" to describe itself, it probably needs splitting.
 - Keywords are substrings matched against advisory text. `"dos"` matches
   "kudos"; prefer `"denial of service"`.
+- For OSV-native records the match happens once, when an ecosystem is
+  ingested, not per search. Changing any class's keywords changes the
+  fingerprint of the keyword list, so every ingested ecosystem is downloaded
+  and re-ingested on its next OSV search — expect that first search to be
+  slow, or run `python -m modules.admin osv refresh` after deploying.
 
 ## Ad-hoc single-CWE classes
 

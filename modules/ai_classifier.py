@@ -29,14 +29,12 @@ app has no extra runtime dependency beyond Flask.
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import json
 import logging
 import os
 import random
 import re
-import tempfile
 import threading
 import time
 import urllib.error
@@ -46,8 +44,10 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
-from . import config
-from . import http_retry
+# config first: importing it loads .env, and several constants below are
+# computed from the environment at import time.
+from . import config  # noqa: F401
+from . import ai_store, crypto, db, http_retry
 from .cwe_categories import category_cwes, category_description, category_label, cwe_label
 
 logger = logging.getLogger(__name__)
@@ -126,63 +126,40 @@ _RATE_MARKERS = (
     "rate_limit",
     "too many requests",
 )
+# An account with no money left on it. z.ai answers HTTP 429 with code 1113,
+# "Insufficient balance or no resource package. Please recharge." -- which
+# matched neither list above, fell to "unknown 429" and was retried as a
+# throttle: a 60 s pause and up to 8 attempts per advisory, so a 4-advisory
+# pass ran 124 s and sent 29 requests that could only ever be refused.
+# Waiting does not bring a balance back; a recharge does.
+_BALANCE_MARKERS = (
+    "insufficient balance",
+    "no resource package",
+    "recharge",
+)
+_BALANCE_CODES = frozenset({"1113"})
+# Short: the key is idle until someone recharges it, and a refusal costs
+# nothing, so an hourly probe gets a recharged account back in use within the
+# hour without anyone having to delete its cooldown row by hand.
+_BALANCE_SKIP_SECONDS = 3600.0
+_PROVIDER_CODE_RE = re.compile(r'"code"\s*:\s*"?(\d+)"?')
+
+
+def _out_of_balance(text: str) -> bool:
+    """True when a (lowercased) error body says the account has no balance.
+
+    The provider's own error code is checked as well as the wording, so a
+    localised message ("余额不足") is still recognised.
+    """
+    code = _PROVIDER_CODE_RE.search(text)
+    if code and code.group(1) in _BALANCE_CODES:
+        return True
+    return any(marker in text for marker in _BALANCE_MARKERS)
 
 
 _CONFIG_CACHE: dict[tuple, AIConfig] = {}
 _CONFIG_CACHE_MAX = 8
 _CONFIG_LOCK = threading.Lock()
-
-# Where key cooldowns survive a restart. Sits next to the advisory cache and is
-# git-ignored; holds only SHA-256 prefixes of the keys, never the keys.
-# DATA_DIR, not BASE_DIR: this is persistent state, and it was the only
-# file VULNSIGHT_DATA_DIR failed to relocate, so in Docker it was written
-# to /app and lost on every container replacement -- re-learning which
-# keys are spent by paying for a request on each one.
-COOLDOWN_PATH = os.path.join(config.DATA_DIR, ".ai_key_cooldown.json")
-
-
-def _read_cooldown_file() -> dict[str, float]:
-    try:
-        with open(COOLDOWN_PATH, encoding="utf-8") as handle:
-            data = json.load(handle)
-    except (FileNotFoundError, ValueError):
-        return {}
-    if not isinstance(data, dict):
-        return {}
-    now = time.time()
-    return {
-        str(key): float(value) for key, value in data.items()
-        if isinstance(value, (int, float)) and float(value) > now
-    }
-
-
-def _write_cooldown_file(state: dict[str, float]) -> None:
-    """Publish the cooldown map atomically, per writer.
-
-    The temp path was a fixed `COOLDOWN_PATH + ".tmp"`, shared by every
-    process writing to DATA_DIR, and the in-process `_lock` does not
-    serialise across processes. Two gunicorn workers marking keys at once
-    interleaved into one file, os.replace published invalid JSON,
-    _read_cooldown_file caught the ValueError and returned {} -- and every
-    recorded cooldown silently vanished, so each process re-learned which
-    keys were spent by paying for one request per key. That is exactly the
-    cost this file exists to avoid.
-
-    mkstemp gives each writer its own path in the same directory, so the
-    rename stays atomic.
-    """
-    directory = os.path.dirname(COOLDOWN_PATH) or "."
-    os.makedirs(directory, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=directory, prefix=".cooldown-", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(state, handle)
-        os.replace(tmp, COOLDOWN_PATH)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp)
-        raise
-
 
 _RESET_AT_RE = re.compile(
     r"reset(?:s)?\s+at\s+(\d{4}-\d{2}-\d{2})[ tT](\d{2}:\d{2}(?::\d{2})?)")
@@ -227,7 +204,9 @@ def _quota_skip_seconds(detail: str) -> float:
     key is otherwise idle for hours it did not need to be.
     """
     text = (detail or "").lower()
-    if "5 hour" in text or "5-hour" in text:
+    if _out_of_balance(text):
+        ceiling = _BALANCE_SKIP_SECONDS
+    elif "5 hour" in text or "5-hour" in text:
         ceiling = 5 * 3600
     elif "week" in text or "month" in text:
         ceiling = 12 * 3600
@@ -273,6 +252,10 @@ def _classify_http_error(
             # A quota reset time parsed from the body is more specific than
             # Retry-After, which some providers set to a generic window.
             return False, True, _quota_skip_seconds(text)
+        if _out_of_balance(text):
+            # Spent, like a quota, but with no reset to wait for:
+            # _quota_skip_seconds applies the shorter balance ceiling.
+            return False, True, _quota_skip_seconds(text)
         # Unknown 429: try the next key, then back off. Clamped, because an
         # unknown provider's Retry-After is not a reason to park a key for an
         # hour -- _quota_skip_seconds applies the same kind of ceiling.
@@ -302,6 +285,12 @@ class AIConfig:
                                   repr=False, compare=False)
     _skip_until: dict[int, float] = field(default_factory=dict, init=False,
                                           repr=False, compare=False)
+    # Learned at runtime, not configured: this model refused
+    # `thinking: {"type": "disabled"}`, so requests stop sending the switch.
+    # Kept on the instance, which load_config reuses for as long as the
+    # credentials are unchanged, so the refusal is paid for once per process.
+    _thinking_mandatory: bool = field(default=False, init=False, repr=False,
+                                      compare=False)
 
     def __repr__(self) -> str:
         keys = ", ".join(self._token_fingerprint(tok)[:8] for tok in self.tokens)
@@ -311,6 +300,18 @@ class AIConfig:
     @property
     def configured(self) -> bool:
         return bool(self.base_url and self.tokens and self.model)
+
+    @property
+    def thinking_mandatory(self) -> bool:
+        return self._thinking_mandatory
+
+    def note_thinking_mandatory(self) -> bool:
+        """Record that this model cannot turn thinking off. True the first time,
+        so concurrent workers that all hit the refusal log it once."""
+        with self._lock:
+            first = not self._thinking_mandatory
+            self._thinking_mandatory = True
+        return first
 
     @property
     def token(self) -> str:
@@ -348,6 +349,7 @@ class AIConfig:
         """
         if not token or seconds <= 0:
             return
+        persist_for: float | None = None
         with self._lock:
             now = time.monotonic()
             marked = False
@@ -360,14 +362,19 @@ class AIConfig:
                     logger.info("Skipping API key #%d for %.0fs", i + 1, seconds)
                     marked = True
                     if persist:
-                        # Pass the already-maxed deadline, not the increment:
-                        # _persist_cooldown used to write time.time()+seconds
-                        # unconditionally, so a 30s rate limit overwrote a 12h
-                        # quota cooldown on disk and a restart inside that
-                        # window spent a real request on a key known to be out.
-                        self._persist_cooldown(value, deadline - now)
+                        # The already-maxed deadline, not the increment: writing
+                        # time.time()+seconds unconditionally let a 30s rate
+                        # limit overwrite a 12h quota cooldown, and a restart
+                        # inside that window spent a real request on a key
+                        # known to be out.
+                        persist_for = max(persist_for or 0.0, deadline - now)
             if not marked:
                 logger.debug("mark_skip_token: no live index holds that key")
+        # Outside the lock: persisting is a database round trip -- or a pool
+        # timeout while the database is down -- and every classify worker
+        # asking for a key waits on this lock.
+        if persist_for is not None:
+            self._persist_cooldown(token, persist_for)
 
     def seconds_until_any_live(self) -> float:
         """How long until at least one key is usable again (0 if one is now)."""
@@ -385,25 +392,30 @@ class AIConfig:
 
     @staticmethod
     def _token_fingerprint(token: str) -> str:
-        return hashlib.sha256(token.encode("utf-8")).hexdigest()[:32]
+        return crypto.key_fingerprint(token)
 
     def _persist_cooldown(self, token: str, seconds: float) -> None:
+        if not db.configured():
+            return
         try:
-            state = _read_cooldown_file()
-            fingerprint = self._token_fingerprint(token)
-            # max(), to match what mark_skip_token keeps in memory. Writing the
-            # new value unconditionally let a short cooldown erase a long one.
-            state[fingerprint] = max(state.get(fingerprint, 0.0),
+            # The store keeps the max of old and new, matching what
+            # mark_skip_token keeps in memory: a short cooldown must not erase
+            # a long one.
+            ai_store.extend_cooldown(self._token_fingerprint(token),
                                      time.time() + seconds)
-            _write_cooldown_file(state)
-        except OSError:
-            pass          # a cache we cannot write is not a reason to fail a scan
+        except db.Error:
+            # A cooldown we cannot record is not a reason to fail a scan.
+            logger.warning("could not persist an AI key cooldown", exc_info=True)
 
     def load_cooldowns(self) -> None:
-        """Restore cooldowns recorded by an earlier process."""
+        """Restore cooldowns recorded by any earlier process."""
+        if not db.configured() or not self.tokens:
+            return
         try:
-            state = _read_cooldown_file()
-        except OSError:
+            state = ai_store.load_cooldowns(
+                [self._token_fingerprint(token) for token in self.tokens])
+        except db.Error:
+            logger.warning("could not load AI key cooldowns", exc_info=True)
             return
         if not state:
             return
@@ -442,18 +454,57 @@ def _env(provider: str, suffix: str) -> str:
             or os.environ.get(f"AI_{suffix}", "").strip())
 
 
-def load_config(provider: str | None = None) -> AIConfig:
-    """Load config for `provider` (default: the active CVE_AI_PROVIDER).
+def _stored_provider(provider: str | None) -> ai_store.StoredProvider | None:
+    """The provider as stored in the database, or None to use the environment.
 
-    Each provider reads its own prefixed vars (ANTHROPIC_* / GLM_*) so both can
-    live in .env at once; the generic AI_* names remain a fallback.
+    A database that is unreachable degrades to the environment. Keys that do
+    not decrypt do not: the database has a provider, and answering with the
+    environment's keys instead would hide a wrong VULNSIGHT_SECRET_KEY.
+    """
+    if not db.configured():
+        return None
+    try:
+        return ai_store.load_provider(provider)
+    except (crypto.SecretKeyError, crypto.DecryptionError):
+        # Not logged here. ai_store logs it when it reads the rows and caches
+        # the failure like any other answer; this runs on every page load,
+        # /api/meta included, and logging here put an ERROR line in the log
+        # per anonymous request.
+        name = (provider or "unknown").strip().lower()
+        return ai_store.StoredProvider(name=name, base_url="", model="", tokens=[])
+    except db.Error:
+        logger.warning("could not read AI providers from the database; "
+                       "using the environment", exc_info=True)
+        return None
+
+
+def load_config(provider: str | None = None) -> AIConfig:
+    """Load config for `provider` (default: the active provider).
+
+    The database is authoritative: the active row of ``ai_providers`` (or the
+    one named) with its keys from ``ai_api_keys``. The environment is the
+    fallback for a deployment that has not stored a provider yet --
+    ``python -m modules.admin ai import-env`` moves it into the database.
+    There, each provider reads its own prefixed vars (ANTHROPIC_* / GLM_*) so
+    both can live in .env at once; the generic AI_* names remain a fallback.
 
     TOKEN may be a single key or a comma-separated list of keys.  When multiple
     keys are present the runtime rotates to the next key on failure.
     """
-    provider = (provider
-                or os.environ.get("CVE_AI_PROVIDER", "anthropic")).strip().lower()
-    raw_token = _env(provider, "TOKEN")
+    stored = _stored_provider(provider)
+    if stored is not None:
+        provider = stored.name
+        raw_tokens = stored.tokens
+        base_url = stored.base_url
+        model = stored.model
+    else:
+        provider = (provider
+                    or os.environ.get("CVE_AI_PROVIDER", "anthropic")).strip().lower()
+        raw_token = _env(provider, "TOKEN")
+        raw_tokens = raw_token.split(",") if raw_token else []
+        base_url = (_env(provider, "BASE_URL")
+                    or _PROVIDER_DEFAULT_BASE_URL.get(provider, ""))
+        model = _env(provider, "MODEL")
     # dict.fromkeys, not set(): order is the rotation order. A key listed
     # twice used to survive here, and mark_skip_token only ever marked the
     # first matching index -- so the second copy stayed "live", rotation
@@ -461,14 +512,10 @@ def load_config(provider: str | None = None) -> AIConfig:
     # real request on it. It also made seconds_until_any_live() return 0.0
     # while the only live key was a dead duplicate, so the "all keys
     # cooling" guard never fired.
-    tokens = (list(dict.fromkeys(t.strip() for t in raw_token.split(",") if t.strip()))
-              if raw_token else [])
-    base_url = (_env(provider, "BASE_URL")
-                or _PROVIDER_DEFAULT_BASE_URL.get(provider, ""))
-    model = _env(provider, "MODEL")
+    tokens = list(dict.fromkeys(t.strip() for t in raw_tokens if t.strip()))
 
-    # Reuse the instance for identical credentials. The environment is still read
-    # on every call, so a .env edit is picked up — but a *fresh* object each time
+    # Reuse the instance for identical credentials. The source is still read
+    # on every call, so a key change is picked up — but a *fresh* object each time
     # threw away which keys are exhausted, and every request then re-discovered
     # them by spending a real call on each. Rotation state has to outlive the
     # request that learned it.
@@ -490,14 +537,11 @@ def load_config(provider: str | None = None) -> AIConfig:
 # Low-level Anthropic Messages call (stdlib only)
 # ---------------------------------------------------------------------------
 
-def _call_messages(cfg: AIConfig, system: str, user: str,
-                   max_tokens: int = 512, timeout: int = 45,
-                   token: str | None = None) -> str:
-    auth = token if token is not None else cfg.token
+def _request_payload(cfg: AIConfig, system: str, user: str, max_tokens: int) -> dict:
     if cfg.provider == "glm":
         # GLM (Zhipu/BigModel) speaks the OpenAI chat-completions shape: the
         # system prompt is just another entry in "messages", not a top-level field.
-        payload = {
+        payload: dict = {
             "model": cfg.model,
             "max_tokens": max_tokens,
             "messages": [
@@ -505,10 +549,13 @@ def _call_messages(cfg: AIConfig, system: str, user: str,
                 {"role": "user", "content": user},
             ],
         }
-        # Official BigModel / z.ai switch for reasoning models (glm-5.x).
-        payload["thinking"] = {
-            "type": "enabled" if THINKING_ENABLED else "disabled",
-        }
+        # Official BigModel / z.ai switch for reasoning models (glm-5.x). Left
+        # out once the model has refused to turn thinking off; see
+        # _call_messages.
+        if not cfg.thinking_mandatory:
+            payload["thinking"] = {
+                "type": "enabled" if THINKING_ENABLED else "disabled",
+            }
     else:
         payload = {
             "model": cfg.model,
@@ -516,6 +563,25 @@ def _call_messages(cfg: AIConfig, system: str, user: str,
             "system": system,
             "messages": [{"role": "user", "content": user}],
         }
+    return payload
+
+
+class _ThinkingCannotBeDisabled(AIError):
+    """HTTP 400 from a model that always thinks, refusing `thinking: disabled`."""
+
+
+def _refuses_thinking_off(detail: str) -> bool:
+    # "This model always engages in thinking and cannot be disabled"
+    text = detail.lower()
+    return "thinking" in text and "cannot be disabled" in text
+
+
+def _post(cfg: AIConfig, payload: dict, auth: str, timeout: int) -> str:
+    """POST *payload* to the provider and return the response body.
+
+    Every failure is raised as an AIError; an HTTP error also decides what
+    happens to the key that was used (see _classify_http_error).
+    """
     data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(cfg.messages_url, data=data, method="POST")
     req.add_header("content-type", "application/json")
@@ -535,9 +601,14 @@ def _call_messages(cfg: AIConfig, system: str, user: str,
     req.add_header("accept", "application/json")
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            body = resp.read().decode("utf-8")
+            return resp.read().decode("utf-8")
     except urllib.error.HTTPError as e:
         detail = e.read().decode("utf-8", "replace")[:500]
+        if (e.code == 400 and payload.get("thinking") == {"type": "disabled"}
+                and _refuses_thinking_off(detail)):
+            # The caller retries without the switch and logs that once, so
+            # this is not a warning per worker that runs into it.
+            raise _ThinkingCannotBeDisabled(f"AI HTTP 400: {detail}", status=400) from e
         logger.warning("AI provider HTTP %s: %s", e.code, detail)
         retry_after = None
         try:
@@ -576,6 +647,9 @@ def _call_messages(cfg: AIConfig, system: str, user: str,
             public_message="AI request failed",
         ) from e
 
+
+def _reply_text(body: str) -> str:
+    """The model's answer out of a response body, in either provider's shape."""
     try:
         obj = json.loads(body)
     except json.JSONDecodeError as e:
@@ -614,11 +688,36 @@ def _call_messages(cfg: AIConfig, system: str, user: str,
     )
 
 
+def _call_messages(cfg: AIConfig, system: str, user: str,
+                   max_tokens: int = 512, timeout: int = 45,
+                   token: str | None = None) -> str:
+    auth = token if token is not None else cfg.token
+    payload = _request_payload(cfg, system, user, max_tokens)
+    try:
+        body = _post(cfg, payload, auth, timeout)
+    except _ThinkingCannotBeDisabled:
+        # glm-5.3 on api.z.ai's coding endpoint always thinks, and answers the
+        # default `thinking: disabled` (AI_THINKING=off) with HTTP 400 "This
+        # model always engages in thinking and cannot be disabled" -- so every
+        # verdict failed. Retry once, straight away, without the switch, and
+        # remember that on the config so later calls leave it out from the
+        # start. A second refusal is an ordinary 400: the switch is gone, so
+        # _post cannot raise this again.
+        if cfg.note_thinking_mandatory():
+            logger.info("AI model %s at %s cannot turn thinking off; sending its "
+                        "requests without the thinking switch from now on",
+                        cfg.model, cfg.base_url)
+        payload.pop("thinking", None)
+        body = _post(cfg, payload, auth, timeout)
+    return _reply_text(body)
+
+
 def ping(cfg: AIConfig | None = None) -> dict:
     """Health check used by the UI 'Test AI' button."""
     cfg = cfg or load_config()
     if not cfg.configured:
-        return {"ok": False, "error": "AI not configured (missing env vars)"}
+        return {"ok": False, "error": "AI not configured: no provider with keys "
+                                      "(see `python -m modules.admin ai`)"}
     # Do not spend a paid request on a key we already know is cooling. The
     # old path called straight through, and with 8 keys at a 25s timeout the
     # "Test AI" button could block for 200 seconds before reporting anything.
@@ -785,6 +884,16 @@ def classification_fingerprint(cfg: AIConfig, adv: dict, category: str) -> str:
         "model": cfg.model,
         # Both can change the answer: max_tokens can truncate the reply, and
         # thinking changes the reasoning that produces it.
+        #
+        # The *configured* setting, deliberately not cfg.thinking_mandatory.
+        # That flag is learned by the first request of each process, after
+        # classify_batch has already computed this key, so keying on it would
+        # file the first batch after every restart under one key and every
+        # later batch under another -- a re-paid verdict per advisory per
+        # restart. Nothing is conflated by leaving it out: a model that
+        # refuses `thinking: disabled` never produced a verdict without
+        # thinking, so every verdict under this key for that model and
+        # endpoint was made the same way.
         "max_tokens": CLASSIFY_MAX_TOKENS,
         "thinking": THINKING_ENABLED,
         "system": _SYSTEM_PROMPT,
@@ -1014,7 +1123,6 @@ def classify_batch(
     categories: list[str],
     *,
     force: bool = False,
-    cache_path: str | None = None,
 ) -> dict:
     """Score cached advisories against every requested category.
 
@@ -1033,7 +1141,7 @@ def classify_batch(
     """
     from . import cache as cache_module
 
-    found = cache_module.get_advisories(advisory_ids, path=cache_path)
+    found = cache_module.get_advisories(advisory_ids)
     records: dict[str, dict] = {}
     missing: list[str] = []
     for advisory_id in advisory_ids:
@@ -1047,25 +1155,30 @@ def classify_batch(
         record["advisory_id"] = record.get("advisory_id") or advisory_id
         records[advisory_id] = record
 
-    by_category: dict[str, dict[str, dict]] = {}
-    for category in categories:
-        fingerprints = {
+    fingerprints_by_category = {
+        category: {
             advisory_id: classification_fingerprint(cfg, record, category)
             for advisory_id, record in records.items()
         }
-        category_results: dict[str, dict] = {}
-        if not force:
-            category_results.update(cache_module.get_classifications(
-                list(records), category,
-                expected_fingerprints=fingerprints, path=cache_path,
-            ))
+        for category in categories
+    }
+    cached: dict[str, dict[str, dict]] = (
+        {category: {} for category in categories} if force
+        else cache_module.get_cached_verdicts(
+            list(records), list(categories),
+            expected_fingerprints=fingerprints_by_category))
+
+    by_category: dict[str, dict[str, dict]] = {}
+    for category in categories:
+        fingerprints = fingerprints_by_category[category]
+        category_results: dict[str, dict] = dict(cached.get(category) or {})
         todo = [record for advisory_id, record in records.items()
                 if advisory_id not in category_results]
 
         def _persist(advisory_id, verdict, *, _category=category, _fps=fingerprints):
             cache_module.save_classification(
                 advisory_id, _category, verdict, cfg.model,
-                fingerprint=_fps[advisory_id], path=cache_path,
+                fingerprint=_fps[advisory_id],
             )
 
         category_results.update(

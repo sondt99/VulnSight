@@ -1,6 +1,11 @@
 """Tests for ai_classifier: verdict parsing, retry policy and batch isolation.
 
 _call_messages is mocked everywhere; AIConfig is built by hand (no .env read).
+
+Classes that need the database -- key cooldowns, stored providers, cached
+verdicts -- mix in pgtest.PgTestCase. Every other class runs with no database
+configured, so a key it marks spent (mark_skip_token persists by default)
+stays in memory and cannot park a real key anywhere.
 """
 
 import json
@@ -11,8 +16,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import shutil
-import tempfile
+import threading
 import unittest
 from datetime import datetime, timedelta
 from unittest import mock
@@ -20,26 +24,43 @@ from unittest import mock
 import io
 import urllib.error
 
+import psycopg
+
 from modules import ai_classifier
+from modules import ai_store
 from modules import cache
+from modules import crypto
+from modules import db
 from modules import ghsa_client as ghsa
-from samples import SAMPLE, advisory, http_error, redirect_cooldown
+from pgtest import PgTestCase
+from samples import SAMPLE, advisory, http_error
+
+# What z.ai answers when the account has run out of money: HTTP 429, so it
+# looks like a throttle by status alone.
+ZAI_NO_BALANCE = (b'{"error":{"code":"1113","message":"Insufficient balance or no '
+                  b'resource package. Please recharge."}}')
+# What glm-5.3 on api.z.ai's coding endpoint answers `thinking: disabled` with.
+ZAI_THINKING_MANDATORY = (b'{"error":{"code":"1210","message":"This model always '
+                          b'engages in thinking and cannot be disabled"}}')
+VERDICT_REPLY = json.dumps({"choices": [{"message": {"content": json.dumps(
+    {"is_match": True, "confidence": 0.9, "vuln_type": "t", "reason": "r"})}}]})
 
 
-# Module-scoped rather than per-class: every class here can reach
-# _persist_cooldown, and the next class added inherits the isolation
-# instead of having to remember it. See samples.redirect_cooldown.
-_UNDO_COOLDOWN = None
+def _ok_response(body: str = VERDICT_REPLY):
+    return mock.MagicMock(__enter__=lambda s: io.BytesIO(body.encode()),
+                          __exit__=lambda *a: None)
 
 
-def setUpModule():
-    global _UNDO_COOLDOWN
-    _UNDO_COOLDOWN = redirect_cooldown()
+def _cooldown_rows() -> dict[str, float]:
+    """Every recorded cooldown, expired or not.
 
-
-def tearDownModule():
-    if _UNDO_COOLDOWN is not None:
-        _UNDO_COOLDOWN()
+    Read straight from the table rather than through ai_store.load_cooldowns,
+    which filters: "nothing was persisted" has to mean nothing was written.
+    """
+    with db.connection() as conn:
+        rows = conn.execute(
+            "SELECT fingerprint, cooldown_until FROM ai_key_cooldowns").fetchall()
+    return {row["fingerprint"]: row["cooldown_until"] for row in rows}
 
 
 class TestAIParsing(unittest.TestCase):
@@ -152,7 +173,7 @@ class TestHttpErrorPolicy(unittest.TestCase):
 
     def test_a_transient_503_never_parks_the_key(self):
         """skip_seconds is spent by marking the key exhausted, and that cooldown
-        is persisted to disk. Honouring Retry-After here would park a single-key
+        is persisted for every process. Honouring Retry-After here would park a single-key
         setup's only key for minutes over a transient blip."""
         for detail, header in (("service unavailable", "300"),
                                ("bad gateway", "60"),
@@ -230,8 +251,7 @@ class TestConfig(unittest.TestCase):
         to only one of them."""
         cfg = ai_classifier.AIConfig("glm", "https://x", ["k1", "k2", "k3"], "m")
         self.assertEqual(cfg.live_indices(), [0, 1, 2])
-        with mock.patch.dict(os.environ, {"VULNSIGHT_DATA_DIR": tempfile.gettempdir()}):
-            cfg.mark_skip_token("k1", 60, persist=False)
+        cfg.mark_skip_token("k1", 60, persist=False)
         self.assertEqual(cfg.live_indices(), [1, 2])
         self.assertIn(cfg.token, ("k2", "k3"))
 
@@ -560,7 +580,7 @@ class TestClassify(unittest.TestCase):
 
 
 
-class TestClassifyBatchIsCallableWithoutFlask(unittest.TestCase):
+class TestClassifyBatchIsCallableWithoutFlask(PgTestCase, unittest.TestCase):
     """The whole AI pass used to live inside the Flask view.
 
     That is why docs/architecture.md's claim that app.py holds "no logic" was
@@ -569,23 +589,18 @@ class TestClassifyBatchIsCallableWithoutFlask(unittest.TestCase):
     was no equivalent entry point for this.
     """
 
+    IDS = ["GHSA-aaaa", "GHSA-bbbb"]
+    CATEGORIES = ["bac", "xss", "sqli"]
+
     def setUp(self):
-        self.tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
-        self.tmp.close()
-        self.db = self.tmp.name
-        cache.init_db(self.db)
+        super().setUp()
         cache.upsert_advisories([
             advisory(advisory_id="GHSA-aaaa", cve_id="CVE-2026-1"),
             advisory(advisory_id="GHSA-bbbb", cve_id="CVE-2026-2",
                      severity="low", cwes=["79"]),
-        ], path=self.db)
+        ])
         self.cfg = ai_classifier.AIConfig(
             provider="glm", base_url="https://x", tokens=["k"], model="m")
-
-    def tearDown(self):
-        for suffix in ("", "-wal", "-shm"):
-            if os.path.exists(self.db + suffix):
-                os.unlink(self.db + suffix)
 
     def _verdict(self, **over):
         verdict = {"is_match": True, "confidence": 0.9, "vuln_type": "t",
@@ -596,53 +611,83 @@ class TestClassifyBatchIsCallableWithoutFlask(unittest.TestCase):
     def test_it_scores_cached_advisories_without_a_request_context(self):
         with mock.patch.object(ai_classifier, "classify_one",
                                return_value=self._verdict()):
-            out = ai_classifier.classify_batch(
-                self.cfg, ["GHSA-aaaa", "GHSA-bbbb"], ["bac"],
-                cache_path=self.db)
+            out = ai_classifier.classify_batch(self.cfg, self.IDS, ["bac"])
         self.assertEqual(out["categories"], ["bac"])
-        self.assertEqual(set(out["verdicts"]), {"GHSA-aaaa", "GHSA-bbbb"})
+        self.assertEqual(set(out["verdicts"]), set(self.IDS))
         self.assertEqual(out["missing"], [])
 
     def test_unknown_ids_come_back_under_missing_rather_than_failing(self):
         with mock.patch.object(ai_classifier, "classify_one",
                                return_value=self._verdict()):
             out = ai_classifier.classify_batch(
-                self.cfg, ["GHSA-aaaa", "GHSA-nope"], ["bac"],
-                cache_path=self.db)
+                self.cfg, ["GHSA-aaaa", "GHSA-nope"], ["bac"])
         self.assertEqual(out["missing"], ["GHSA-nope"])
         self.assertEqual(set(out["verdicts"]), {"GHSA-aaaa"})
 
-    def test_a_second_pass_reuses_the_cached_verdict(self):
+    def test_a_second_pass_reuses_every_cached_verdict(self):
+        """Several categories, because the one batched read carries a
+        fingerprint map per category: handing it one category's map for
+        another's would turn every second pass into a full re-spend."""
         with mock.patch.object(ai_classifier, "classify_one",
                                return_value=self._verdict()) as scorer:
-            ai_classifier.classify_batch(
-                self.cfg, ["GHSA-aaaa"], ["bac"], cache_path=self.db)
-            first = scorer.call_count
-            ai_classifier.classify_batch(
-                self.cfg, ["GHSA-aaaa"], ["bac"], cache_path=self.db)
-            self.assertEqual(scorer.call_count, first, "verdict was not reused")
+            ai_classifier.classify_batch(self.cfg, self.IDS, self.CATEGORIES)
+            self.assertEqual(scorer.call_count, len(self.IDS) * len(self.CATEGORIES))
+            again = ai_classifier.classify_batch(self.cfg, self.IDS, self.CATEGORIES)
+        self.assertEqual(scorer.call_count, len(self.IDS) * len(self.CATEGORIES),
+                         "a cached verdict was paid for again")
+        for category in self.CATEGORIES:
+            for advisory_id in self.IDS:
+                self.assertTrue(again["by_category"][category][advisory_id]["cached"])
 
-    def test_force_re_scores_even_a_cached_verdict(self):
+    def test_one_verdict_read_covers_every_category(self):
+        """A read per category was a round trip per category -- 29 of them
+        for an every-bug-class search against a remote database."""
+        with mock.patch.object(ai_classifier, "classify_one",
+                               return_value=self._verdict()), \
+             mock.patch.object(cache, "get_cached_verdicts",
+                               wraps=cache.get_cached_verdicts) as read:
+            ai_classifier.classify_batch(self.cfg, self.IDS, self.CATEGORIES)
+        read.assert_called_once()
+        ids, categories = read.call_args.args
+        expected = read.call_args.kwargs["expected_fingerprints"]
+        self.assertEqual(sorted(ids), sorted(self.IDS))
+        self.assertEqual(categories, self.CATEGORIES)
+        self.assertEqual(set(expected), set(self.CATEGORIES))
+        for category in self.CATEGORIES:
+            self.assertEqual(set(expected[category]), set(self.IDS))
+
+    def test_force_re_scores_without_reading_the_cache(self):
         with mock.patch.object(ai_classifier, "classify_one",
                                return_value=self._verdict()) as scorer:
-            ai_classifier.classify_batch(
-                self.cfg, ["GHSA-aaaa"], ["bac"], cache_path=self.db)
+            ai_classifier.classify_batch(self.cfg, ["GHSA-aaaa"], ["bac"])
             first = scorer.call_count
-            ai_classifier.classify_batch(
-                self.cfg, ["GHSA-aaaa"], ["bac"], force=True, cache_path=self.db)
-            self.assertGreater(scorer.call_count, first)
+            with mock.patch.object(cache, "get_cached_verdicts") as read:
+                ai_classifier.classify_batch(
+                    self.cfg, ["GHSA-aaaa"], ["bac", "xss"], force=True)
+            read.assert_not_called()
+            self.assertEqual(scorer.call_count, first + 2)
+
+    def test_a_verdict_for_another_model_is_not_reused(self):
+        """The stored fingerprint is checked, not just the (id, category) key."""
+        with mock.patch.object(ai_classifier, "classify_one",
+                               return_value=self._verdict()) as scorer:
+            ai_classifier.classify_batch(self.cfg, ["GHSA-aaaa"], ["bac"])
+            other = ai_classifier.AIConfig(
+                provider="glm", base_url="https://x", tokens=["k"], model="m2")
+            ai_classifier.classify_batch(other, ["GHSA-aaaa"], ["bac"])
+        self.assertEqual(scorer.call_count, 2)
 
     def test_every_category_gets_its_own_verdict_set(self):
         with mock.patch.object(ai_classifier, "classify_one",
                                return_value=self._verdict()):
             out = ai_classifier.classify_batch(
-                self.cfg, ["GHSA-aaaa"], ["bac", "xss"], cache_path=self.db)
+                self.cfg, ["GHSA-aaaa"], ["bac", "xss"])
         self.assertEqual(set(out["by_category"]), {"bac", "xss"})
         self.assertEqual(
             out["verdicts"]["GHSA-aaaa"]["scored_categories"], ["bac", "xss"])
 
 
-class TestRateLimitsDoNotSpendKeys(unittest.TestCase):
+class TestRateLimitsDoNotSpendKeys(PgTestCase, unittest.TestCase):
     """A rate limit means "slow down". A quota means "this key is finished".
 
     Both used to mark the key exhausted and persist a cooldown to disk, so on
@@ -668,7 +713,14 @@ class TestRateLimitsDoNotSpendKeys(unittest.TestCase):
         _, _, skip = ai_classifier._classify_http_error(429, "something odd", "3600")
         self.assertLessEqual(skip, ai_classifier._MAX_RATE_PAUSE)
 
-    def test_a_throttle_is_not_written_to_disk(self):
+    def _ping_failing_with(self, err):
+        # urlopen, not _call_messages: mocking the latter skips the code that
+        # decides whether to persist.
+        with mock.patch("urllib.request.urlopen", side_effect=err), \
+                mock.patch.object(ai_classifier.http_retry.time, "sleep"):
+            return ai_classifier.ping(self._cfg())
+
+    def test_a_throttle_is_not_persisted(self):
         """The decision production makes, not the argument the test passes.
 
         This used to call mark_skip_token(persist=False) and assert nothing
@@ -678,60 +730,77 @@ class TestRateLimitsDoNotSpendKeys(unittest.TestCase):
         headline bug: a 30-second throttle outliving the restart that would
         have cleared it.
         """
-        with tempfile.TemporaryDirectory() as tmp:
-            path = os.path.join(tmp, ".ai_key_cooldown.json")
-            with mock.patch.object(ai_classifier, "COOLDOWN_PATH", path):
-                cfg = self._cfg()
-                # A 429 that says "slow down": retryable, so in-memory only.
-                err = http_error(429, body=b'{"error":"Rate limit reached"}')
-                # urlopen, not _call_messages: mocking the latter skips the
-                # code that decides whether to persist.
-                with mock.patch("urllib.request.urlopen", side_effect=err), \
-                        mock.patch.object(ai_classifier.http_retry.time, "sleep"):
-                    ai_classifier.ping(cfg)
-                self.assertFalse(
-                    os.path.exists(path),
-                    "a transient rate limit was persisted across restarts")
+        # A 429 that says "slow down": retryable, so in-memory only.
+        self._ping_failing_with(
+            http_error(429, body=b'{"error":"Rate limit reached"}'))
+        self.assertEqual(_cooldown_rows(), {},
+                         "a transient rate limit was persisted across restarts")
 
-    def test_a_spent_key_is_written_to_disk(self):
+    def test_a_spent_key_is_persisted(self):
         """The other side of the same decision: a 401 means the key is
         finished, and re-learning that after a restart costs a real
         request on a key already known to be dead."""
-        with tempfile.TemporaryDirectory() as tmp:
-            path = os.path.join(tmp, ".ai_key_cooldown.json")
-            with mock.patch.object(ai_classifier, "COOLDOWN_PATH", path):
-                cfg = self._cfg()
-                err = http_error(401, body=b'{"error":"invalid api_key"}')
-                with mock.patch("urllib.request.urlopen", side_effect=err), \
-                        mock.patch.object(ai_classifier.http_retry.time, "sleep"):
-                    ai_classifier.ping(cfg)
-                self.assertTrue(
-                    os.path.exists(path),
-                    "a revoked key was not recorded, so the next process "
-                    "will spend a request discovering it again")
+        self._ping_failing_with(
+            http_error(401, body=b'{"error":"invalid api_key"}'))
+        rows = _cooldown_rows()
+        self.assertIn(crypto.key_fingerprint("k1"), rows,
+                      "a revoked key was not recorded, so the next process "
+                      "will spend a request discovering it again")
+        self.assertNotIn("k1", rows, "the key itself was stored")
+        self.assertGreater(rows[crypto.key_fingerprint("k1")], time.time() + 3600)
 
-    def test_a_short_cooldown_cannot_erase_a_long_one_on_disk(self):
+    def test_an_empty_balance_is_persisted_like_a_spent_quota(self):
+        """z.ai's "Insufficient balance" was an unknown 429, so a throttle:
+        kept in memory only, and re-learned by every new process."""
+        self._ping_failing_with(http_error(429, body=ZAI_NO_BALANCE))
+        rows = _cooldown_rows()
+        self.assertIn(crypto.key_fingerprint("k1"), rows,
+                      "an account with no balance was treated as a throttle")
+        self.assertAlmostEqual(rows[crypto.key_fingerprint("k1")],
+                               time.time() + ai_classifier._BALANCE_SKIP_SECONDS,
+                               delta=30)
+
+    def test_a_short_cooldown_cannot_erase_a_long_one(self):
         """_persist_cooldown wrote time.time()+seconds unconditionally, so a
         30s rate limit overwrote a 12h quota cooldown and a restart inside
-        that window spent a real request on a key known to be out."""
-        with tempfile.TemporaryDirectory() as tmp:
-            path = os.path.join(tmp, ".ai_key_cooldown.json")
-            with mock.patch.object(ai_classifier, "COOLDOWN_PATH", path):
-                cfg = self._cfg()
-                cfg.mark_skip_token("k1", 12 * 3600, persist=True)
-                with open(path, encoding="utf-8") as fh:
-                    long_deadline = next(iter(json.load(fh).values()))
-                cfg.mark_skip_token("k1", 30, persist=True)
-                with open(path, encoding="utf-8") as fh:
-                    after = next(iter(json.load(fh).values()))
-                self.assertAlmostEqual(after, long_deadline, delta=1)
+        that window spent a real request on a key known to be out.
+
+        Checked from a second instance too: another worker has no memory of
+        the 12h cooldown to max against, so only the store's upsert stands
+        between its 30 seconds and the recorded 12 hours.
+        """
+        fingerprint = crypto.key_fingerprint("k1")
+        first = self._cfg()
+        first.mark_skip_token("k1", 12 * 3600)
+        long_deadline = _cooldown_rows()[fingerprint]
+        for label, cfg in (("same instance", first),
+                           ("another worker", self._cfg())):
+            with self.subTest(label):
+                cfg.mark_skip_token("k1", 30)
+                self.assertAlmostEqual(_cooldown_rows()[fingerprint],
+                                       long_deadline, delta=1)
+
+    def test_a_cooldown_the_store_refuses_does_not_fail_the_call(self):
+        """Recording a cooldown is an optimisation for the next process; a
+        database hiccup there must not turn a 401 into an exception the
+        health check (or a classify batch) was never written to expect."""
+        cfg = self._cfg()
+        err = http_error(401, body=b'{"error":"invalid api_key"}')
+        with mock.patch.object(ai_classifier.ai_store, "extend_cooldown",
+                               side_effect=psycopg.OperationalError("gone")), \
+             mock.patch("urllib.request.urlopen", side_effect=err), \
+             mock.patch.object(ai_classifier.http_retry.time, "sleep"), \
+             self.assertLogs("modules.ai_classifier", level="WARNING") as logs:
+            result = ai_classifier.ping(cfg)
+        self.assertEqual(result, {"ok": False,
+                                  "error": "AI provider returned HTTP 401"})
+        self.assertEqual(cfg.live_indices(), [], "the in-memory cooldown was lost")
+        self.assertTrue(any("could not persist" in line for line in logs.output))
 
     def test_seconds_until_any_live_reports_the_soonest_key(self):
         cfg = self._cfg(("k1", "k2"))
-        with mock.patch.object(ai_classifier, "COOLDOWN_PATH",
-                               os.path.join(tempfile.gettempdir(), "nonexistent-dir", "x")):
-            cfg.mark_skip_token("k1", 100, persist=False)
-            cfg.mark_skip_token("k2", 10, persist=False)
+        cfg.mark_skip_token("k1", 100, persist=False)
+        cfg.mark_skip_token("k2", 10, persist=False)
         self.assertEqual(cfg.live_indices(), [])
         self.assertTrue(5 < cfg.seconds_until_any_live() <= 10)
 
@@ -1198,28 +1267,29 @@ class TestKeyRotationCost(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertIn("cooling down", result["error"])
 
+    def test_without_a_database_a_cooldown_stays_in_memory(self):
+        """persist=True is the default and this class has no database: the
+        key is still skipped, and nothing tries to record it anywhere."""
+        cfg = self._config()
+        with mock.patch.object(ai_classifier.ai_store, "extend_cooldown",
+                               side_effect=AssertionError("persisted with no database")):
+            cfg.mark_skip_token("key0", 3600)
+        self.assertEqual(cfg.token, "key1")
 
-class TestConfigReuse(unittest.TestCase):
-    """Rotation state has to outlive the request that learned it."""
+
+class TestConfigReuse(PgTestCase, unittest.TestCase):
+    """Rotation state has to outlive the request that learned it: in this
+    process through the cached instance, in the next through the database."""
 
     def setUp(self):
-        ai_classifier._CONFIG_CACHE.clear()
-        self.env = mock.patch.dict(os.environ, {
+        super().setUp()
+        env = mock.patch.dict(os.environ, {
             "CVE_AI_PROVIDER": "glm", "GLM_TOKEN": "a,b,c",
             "GLM_BASE_URL": "https://x", "GLM_MODEL": "m",
         }, clear=False)
-        self.env.start()
-        self._cooldown_dir = tempfile.mkdtemp(prefix="vulnsight-cooldown-")
-        self.addCleanup(shutil.rmtree, self._cooldown_dir, ignore_errors=True)
-        self.cooldown = mock.patch.object(
-            ai_classifier, "COOLDOWN_PATH",
-            os.path.join(self._cooldown_dir, "cooldown.json"))
-        self.cooldown.start()
-
-    def tearDown(self):
-        self.cooldown.stop()
-        self.env.stop()
-        ai_classifier._CONFIG_CACHE.clear()
+        env.start()
+        self.addCleanup(env.stop)
+        self.addCleanup(ai_classifier._CONFIG_CACHE.clear)
 
     def test_identical_credentials_reuse_the_same_instance(self):
         first = ai_classifier.load_config()
@@ -1239,14 +1309,158 @@ class TestConfigReuse(unittest.TestCase):
     def test_cooldowns_survive_a_restart_without_storing_the_key(self):
         first = ai_classifier.load_config()
         first.mark_skip_token("a", 3600)
-        on_disk = open(ai_classifier.COOLDOWN_PATH, encoding="utf-8").read()
-        self.assertNotIn("a", json.loads(on_disk).keys())   # hashed, not raw
-        self.assertNotIn('"a"', on_disk)
+        # Hashed, not raw: the fingerprint is the only thing written.
+        self.assertEqual(set(_cooldown_rows()), {crypto.key_fingerprint("a")})
 
         ai_classifier._CONFIG_CACHE.clear()                 # simulate a restart
         restarted = ai_classifier.load_config()
         self.assertIsNot(restarted, first)
         self.assertEqual(restarted.token, "b", "cooldown was not restored")
+
+    def test_an_expired_cooldown_is_not_restored(self):
+        ai_store.extend_cooldown(crypto.key_fingerprint("a"), time.time() - 1)
+        self.assertEqual(ai_classifier.load_config().token, "a")
+
+    def test_cooldowns_that_cannot_be_read_leave_every_key_live(self):
+        """Losing the record costs one request per spent key; failing
+        load_config would cost every search and classify on the page."""
+        with mock.patch.object(ai_classifier.ai_store, "load_cooldowns",
+                               side_effect=psycopg.OperationalError("gone")), \
+             self.assertLogs("modules.ai_classifier", level="WARNING"):
+            cfg = ai_classifier.load_config()
+        self.assertEqual(cfg.live_indices(), [0, 1, 2])
+
+
+class TestTheStoredProviderIsAuthoritative(PgTestCase, unittest.TestCase):
+    """load_config reads the database first and the environment only when
+    the database has nothing to say -- never when it has keys it cannot
+    decrypt."""
+
+    def setUp(self):
+        super().setUp()
+        env = mock.patch.dict(os.environ, {
+            "CVE_AI_PROVIDER": "glm", "GLM_TOKEN": "env-key",
+            "GLM_BASE_URL": "https://env", "GLM_MODEL": "env-model",
+            crypto.SECRET_KEY_ENV: crypto.generate_secret_key(),
+        }, clear=False)
+        env.start()
+        self.addCleanup(env.stop)
+        self.addCleanup(ai_classifier._CONFIG_CACHE.clear)
+
+    def _store(self, name="glm", keys=("db-1", "db-2")):
+        ai_store.save_provider(name, "https://db", "db-model", activate=True)
+        for key in keys:
+            ai_store.add_key(name, key)
+
+    def test_the_stored_provider_wins_over_the_environment(self):
+        self._store()
+        cfg = ai_classifier.load_config()
+        self.assertEqual((cfg.provider, cfg.base_url, cfg.model),
+                         ("glm", "https://db", "db-model"))
+        # Rotation order is the order the keys were added.
+        self.assertEqual(cfg.tokens, ["db-1", "db-2"])
+
+    def test_the_active_row_outranks_cve_ai_provider(self):
+        self._store("anthropic", keys=("db-a",))
+        cfg = ai_classifier.load_config()
+        self.assertEqual((cfg.provider, cfg.tokens), ("anthropic", ["db-a"]))
+
+    def test_the_environment_is_the_fallback_when_nothing_is_stored(self):
+        cfg = ai_classifier.load_config()
+        self.assertEqual((cfg.provider, cfg.base_url, cfg.model, cfg.tokens),
+                         ("glm", "https://env", "env-model", ["env-key"]))
+
+    def test_a_provider_the_database_lacks_comes_from_its_env_vars(self):
+        self._store("glm")
+        with mock.patch.dict(os.environ, {
+                "ANTHROPIC_TOKEN": "env-a", "ANTHROPIC_BASE_URL": "https://env-a",
+                "ANTHROPIC_MODEL": "env-am"}, clear=False):
+            cfg = ai_classifier.load_config("anthropic")
+        self.assertEqual((cfg.provider, cfg.base_url, cfg.tokens),
+                         ("anthropic", "https://env-a", ["env-a"]))
+
+    def test_an_unreachable_database_degrades_to_the_environment(self):
+        # Stored first, so the env keys can only have come from the fallback.
+        self._store()
+        with mock.patch.object(ai_classifier.ai_store, "load_provider",
+                               side_effect=psycopg.OperationalError("refused")), \
+             self.assertLogs("modules.ai_classifier", level="WARNING"):
+            cfg = ai_classifier.load_config()
+        self.assertEqual((cfg.base_url, cfg.tokens), ("https://env", ["env-key"]))
+
+    def test_keys_that_do_not_decrypt_leave_ai_unconfigured(self):
+        """Not on the environment's keys: that would hide a wrong
+        VULNSIGHT_SECRET_KEY behind a provider that seems to work, spending
+        keys the operator believes the stored ones replaced."""
+        self._store()
+        for label, secret in (("wrong key", crypto.generate_secret_key()),
+                              ("key unset", "")):
+            with self.subTest(label), \
+                 mock.patch.dict(os.environ, {crypto.SECRET_KEY_ENV: secret}), \
+                 self.assertLogs("modules.ai_store", level="ERROR"):
+                ai_store.invalidate()
+                cfg = ai_classifier.load_config()
+                self.assertFalse(cfg.configured)
+                self.assertEqual(cfg.tokens, [], "fell back to the environment's keys")
+
+    def _store_unreadable_key(self, token, name="glm"):
+        """A key sealed under another secret, as `ai key add` under a wrong
+        VULNSIGHT_SECRET_KEY used to store it. Written straight to the table,
+        because add_key now refuses to do it."""
+        with mock.patch.dict(os.environ,
+                             {crypto.SECRET_KEY_ENV: crypto.generate_secret_key()}):
+            blob = crypto.encrypt(token, context=f"ai_api_key:{name}")
+        with db.connection() as conn:
+            conn.execute(
+                """INSERT INTO ai_api_keys (provider, fingerprint, ciphertext, position)
+                   VALUES (%s, %s, %s, 99)""",
+                (name, crypto.key_fingerprint(token), blob))
+        ai_store.invalidate()
+
+    def test_one_undecryptable_key_does_not_take_the_others_down(self):
+        """QA: one key added under the wrong secret made load_provider fail
+        as a whole, and every good key with it -- AI read as "not
+        configured"."""
+        self._store()
+        self._store_unreadable_key("db-stray")
+        with self.assertLogs("modules.ai_store", level="ERROR") as logs:
+            cfg = ai_classifier.load_config()
+        self.assertTrue(cfg.configured)
+        self.assertEqual(cfg.tokens, ["db-1", "db-2"])
+        self.assertTrue(any(crypto.key_fingerprint("db-stray") in line
+                            for line in logs.output),
+                        "the log does not say which key to remove")
+
+    def test_a_wrong_secret_costs_one_query_and_one_error_per_ttl(self):
+        """QA saw a database round trip and an ERROR line for every
+        anonymous /api/meta while the secret was wrong: the failure was
+        never cached, and the caller logged it each time."""
+        self._store()
+        real_autocommit = db.autocommit
+        with mock.patch.dict(os.environ,
+                             {crypto.SECRET_KEY_ENV: crypto.generate_secret_key()}), \
+             mock.patch.object(db, "autocommit", side_effect=real_autocommit) as queries, \
+             self.assertLogs(level="ERROR") as logs:
+            ai_store.invalidate()
+            for _ in range(3):
+                self.assertFalse(ai_classifier.load_config().configured)
+        self.assertEqual(queries.call_count, 1, "the failure was not cached")
+        self.assertEqual(len(logs.records), 1, logs.output)
+
+    def test_stored_credentials_reuse_the_instance_until_they_change(self):
+        self._store()
+        first = ai_classifier.load_config()
+        first.mark_skip_token("db-1", 3600)
+        second = ai_classifier.load_config()
+        self.assertIs(second, first)
+        self.assertEqual(second.token, "db-2")
+
+        ai_store.add_key("glm", "db-3")
+        third = ai_classifier.load_config()
+        self.assertIsNot(third, first)
+        self.assertEqual(third.tokens, ["db-1", "db-2", "db-3"])
+        # A fresh instance, and the spent key's recorded cooldown came with it.
+        self.assertEqual(third.token, "db-2")
 
 
 class TestADuplicatedKeyCannotStayLive(unittest.TestCase):
@@ -1404,59 +1618,49 @@ class TestTheAnswerIsReadNotThePreamble(unittest.TestCase):
             False)
 
 
-class TestTwoWorkersCannotLoseEveryCooldown(unittest.TestCase):
-    """The temp path was a fixed COOLDOWN_PATH + ".tmp", shared by every
-    process writing to DATA_DIR, and the in-process lock does not serialise
-    across processes. Interleaved writes published invalid JSON,
-    _read_cooldown_file returned {}, and every recorded cooldown vanished --
-    so each process re-learned which keys were spent by paying for one
-    request per key."""
+class TestTwoWorkersCannotLoseEveryCooldown(PgTestCase, unittest.TestCase):
+    """Cooldowns used to live in one JSON file that every worker rewrote
+    whole, and the in-process lock does not serialise across processes.
+    Interleaved writes published invalid JSON, the reader returned {}, and
+    every recorded cooldown vanished -- so each process re-learned which keys
+    were spent by paying for one request per key. Each cooldown is now its
+    own row and the database takes the max, so writers cannot lose each
+    other's."""
 
-    def test_the_temp_file_is_unique_per_writer(self):
-        """Asserted by watching the path it writes, not by grepping the
-        source: the old expression now appears in the docstring that
-        explains why it is gone."""
-        seen = []
-        real_replace = ai_classifier.os.replace
+    def test_concurrent_workers_lose_no_cooldown(self):
+        workers = 6
+        barrier = threading.Barrier(workers)
+        errors: list[BaseException] = []
 
-        def spy(src, dst):
-            seen.append(src)
-            return real_replace(src, dst)
+        def worker(n):
+            # An AIConfig per thread: separate instances share no lock and no
+            # memory, which is the position two processes are in.
+            cfg = ai_classifier.AIConfig(
+                provider="glm", base_url="https://x",
+                tokens=[f"own-{n}", "shared"], model="m")
+            try:
+                barrier.wait(timeout=10)
+                cfg.mark_skip_token(f"own-{n}", 3600)
+                cfg.mark_skip_token("shared", 600 * (n + 1))
+            except Exception as exc:     # a thread cannot fail the test itself
+                errors.append(exc)
 
-        with tempfile.TemporaryDirectory() as tmp:
-            path = os.path.join(tmp, "cooldown.json")
-            with mock.patch.object(ai_classifier, "COOLDOWN_PATH", path), \
-                 mock.patch.object(ai_classifier.os, "replace", spy):
-                ai_classifier._write_cooldown_file({"a": time.time() + 60})
-                ai_classifier._write_cooldown_file({"b": time.time() + 60})
-        self.assertEqual(len(seen), 2)
-        self.assertNotEqual(seen[0], seen[1],
-                            "two writers shared one temp path")
-        for src in seen:
-            self.assertNotEqual(src, path + ".tmp")
-
-    def test_concurrent_writers_leave_a_readable_file(self):
-        import threading
-
-        with tempfile.TemporaryDirectory() as tmp:
-            path = os.path.join(tmp, "cooldown.json")
-            with mock.patch.object(ai_classifier, "COOLDOWN_PATH", path):
-                def writer(n):
-                    for _ in range(25):
-                        ai_classifier._write_cooldown_file(
-                            {f"k{n}": time.time() + 3600})
-
-                threads = [threading.Thread(target=writer, args=(n,))
-                           for n in range(4)]
-                for th in threads:
-                    th.start()
-                for th in threads:
-                    th.join()
-                # Whatever the interleaving, the published file parses.
-                with open(path, encoding="utf-8") as fh:
-                    self.assertIsInstance(json.load(fh), dict)
-            leftovers = [n for n in os.listdir(tmp) if n.endswith(".tmp")]
-            self.assertEqual(leftovers, [], "temp files were left behind")
+        started = time.time()
+        threads = [threading.Thread(target=worker, args=(n,)) for n in range(workers)]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+        self.assertEqual(errors, [])
+        # _persist_cooldown swallows a failed write, so a lost one shows up
+        # here as a missing row rather than as an error above.
+        rows = _cooldown_rows()
+        for n in range(workers):
+            self.assertIn(crypto.key_fingerprint(f"own-{n}"), rows,
+                          f"worker {n}'s cooldown was lost")
+        # Whichever order the writes landed in, the longest one stands.
+        self.assertAlmostEqual(rows[crypto.key_fingerprint("shared")],
+                               started + 600 * workers, delta=5)
 
 
 class TestAnImpossibleRequestIsNotRetriedOnEveryKey(unittest.TestCase):
@@ -1523,6 +1727,137 @@ class TestNoVerdictsIsNotAVerdict(unittest.TestCase):
             {"bac": {"is_match": False, "confidence": 0.9}})
         self.assertIs(out["is_match"], False)
         self.assertFalse(out["has_errors"])
+
+
+class TestAnEmptyBalanceIsASpentKeyNotAThrottle(unittest.TestCase):
+    """z.ai answers HTTP 429 code 1113 "Insufficient balance or no resource
+    package. Please recharge." It matched neither marker list, fell through
+    to "unknown 429" and was retried as a throttle -- a 60 s pause and up to
+    8 attempts per advisory: a 4-advisory pass ran 124 s and sent 29
+    requests that could only ever be refused."""
+
+    def test_the_zai_balance_error_parks_the_key_without_a_retry(self):
+        retryable, exhausted, skip = ai_classifier._classify_http_error(
+            429, ZAI_NO_BALANCE.decode())
+        self.assertFalse(retryable, "a balance refusal was retried as a throttle")
+        self.assertTrue(exhausted)
+        self.assertEqual(skip, ai_classifier._BALANCE_SKIP_SECONDS)
+        self.assertGreater(skip, ai_classifier._MAX_RATE_PAUSE)
+
+    def test_the_provider_code_is_enough_whatever_the_language(self):
+        body = '{"error":{"code":1113,"message":"余额不足或无可用资源包,请充值。"}}'
+        retryable, exhausted, _skip = ai_classifier._classify_http_error(429, body)
+        self.assertEqual((retryable, exhausted), (False, True))
+
+    def test_another_provider_code_is_not_mistaken_for_it(self):
+        """Only the balance code: z.ai's concurrency limit is a 429 too, and
+        it is a throttle."""
+        body = ('{"error":{"code":"1302","message":"High concurrency usage of '
+                'this API, please reduce concurrency"}}')
+        retryable, _exhausted, skip = ai_classifier._classify_http_error(429, body)
+        self.assertTrue(retryable)
+        self.assertLessEqual(skip, ai_classifier._MAX_RATE_PAUSE)
+
+    def test_a_single_key_pass_stops_at_the_first_refusal(self):
+        cfg = ai_classifier.AIConfig("glm", "https://x", ["broke"], "glm-5.3")
+        advisories = [advisory(advisory_id=f"GHSA-{n}") for n in range(4)]
+        calls, slept = [], []
+
+        def refuse(req, timeout=None):
+            calls.append(req.full_url)
+            raise http_error(429, body=ZAI_NO_BALANCE)
+
+        with mock.patch("urllib.request.urlopen", side_effect=refuse), \
+             mock.patch.object(ai_classifier.time, "sleep",
+                               side_effect=lambda s: slept.append(s)):
+            results = ai_classifier.classify_many(cfg, advisories, "bac", max_workers=1)
+        self.assertEqual(len(calls), 1, f"{len(calls)} requests to an empty account")
+        self.assertEqual(slept, [], "it waited out a balance as if it were a throttle")
+        self.assertEqual({v["error"] for v in results.values()},
+                         {"AI quota exhausted. Try again later."})
+        self.assertGreater(cfg.seconds_until_any_live(), ai_classifier._MAX_RATE_PAUSE)
+
+
+class TestAModelThatAlwaysThinks(unittest.TestCase):
+    """glm-5.3 on api.z.ai's coding endpoint answers `thinking: disabled` --
+    what AI_THINKING=off, the default, sends -- with HTTP 400 "This model
+    always engages in thinking and cannot be disabled", so every verdict
+    failed."""
+
+    def setUp(self):
+        patcher = mock.patch.object(ai_classifier, "THINKING_ENABLED", False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.cfg = ai_classifier.AIConfig("glm", "https://api.z.ai/api/coding/paas/v4",
+                                          ["k1"], "glm-5.3")
+        self.sent: list[dict] = []
+
+    def _endpoint(self, refusal=ZAI_THINKING_MANDATORY, always=False):
+        def fake_urlopen(req, timeout=None):
+            body = json.loads(req.data.decode())
+            self.sent.append(body)
+            if always or body.get("thinking") == {"type": "disabled"}:
+                raise http_error(400, body=refusal)
+            return _ok_response()
+        return mock.patch("urllib.request.urlopen", side_effect=fake_urlopen)
+
+    def test_the_refusal_is_retried_once_without_the_switch(self):
+        with self._endpoint():
+            verdict = ai_classifier.classify_one(self.cfg, advisory(), "bac")
+        self.assertTrue(verdict["is_match"])
+        self.assertEqual(len(self.sent), 2)
+        self.assertEqual(self.sent[0]["thinking"], {"type": "disabled"})
+        self.assertNotIn("thinking", self.sent[1])
+
+    def test_later_calls_leave_the_switch_out_from_the_start(self):
+        with self._endpoint():
+            ai_classifier.classify_one(self.cfg, advisory(), "bac")
+            self.sent.clear()
+            ai_classifier.classify_one(self.cfg, advisory(), "bac")
+        self.assertEqual(len(self.sent), 1, "the refusal was paid for again")
+        self.assertNotIn("thinking", self.sent[0])
+        self.assertTrue(self.cfg.thinking_mandatory)
+
+    def test_concurrent_workers_log_it_once_at_info(self):
+        advisories = [advisory(advisory_id=f"GHSA-{n}") for n in range(6)]
+        with self._endpoint(), \
+             self.assertLogs("modules.ai_classifier", level="INFO") as logs:
+            results = ai_classifier.classify_many(self.cfg, advisories, "bac",
+                                                  max_workers=6)
+        self.assertTrue(all(v.get("is_match") for v in results.values()), results)
+        notes = [r for r in logs.records if "cannot turn thinking off" in r.getMessage()]
+        self.assertEqual(len(notes), 1)
+        self.assertEqual(notes[0].levelname, "INFO")
+        self.assertEqual([r for r in logs.records if r.levelno >= 30], [],
+                         "a handled refusal was logged as a warning")
+
+    def test_another_400_is_not_retried(self):
+        with self._endpoint(refusal=b'{"error":{"message":"model not found"}}'), \
+             self.assertRaises(ai_classifier.AIError):
+            ai_classifier.classify_one(self.cfg, advisory(), "bac")
+        self.assertEqual(len(self.sent), 1)
+        self.assertFalse(self.cfg.thinking_mandatory)
+
+    def test_a_second_refusal_is_an_error_not_a_loop(self):
+        with self._endpoint(always=True), \
+             self.assertRaises(ai_classifier.AIError) as caught:
+            ai_classifier.classify_one(self.cfg, advisory(), "bac")
+        self.assertEqual(len(self.sent), 2)
+        self.assertEqual(caught.exception.status, 400)
+
+    def test_turning_thinking_on_is_not_affected(self):
+        with mock.patch.object(ai_classifier, "THINKING_ENABLED", True), self._endpoint():
+            ai_classifier.classify_one(self.cfg, advisory(), "bac")
+        self.assertEqual([b.get("thinking") for b in self.sent], [{"type": "enabled"}])
+
+    def test_the_fallback_does_not_move_the_verdict_cache_key(self):
+        """classify_batch computes the key before the first request, so a key
+        that followed the learned flag would file the first batch after each
+        restart under one key and every later batch under another."""
+        before = ai_classifier.classification_fingerprint(self.cfg, advisory(), "bac")
+        self.cfg.note_thinking_mandatory()
+        after = ai_classifier.classification_fingerprint(self.cfg, advisory(), "bac")
+        self.assertEqual(before, after)
 
 
 if __name__ == "__main__":

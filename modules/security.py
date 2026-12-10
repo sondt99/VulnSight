@@ -1,23 +1,23 @@
-"""Request security: CSRF origin checks, optional API token, rate limits."""
+"""Request security: CSRF origin checks, bearer tokens, rate limits.
+
+Authentication itself -- accounts, sessions, API tokens -- lives in
+modules/accounts.py; this module holds the request-level checks around it.
+"""
 
 from __future__ import annotations
 
-import contextlib
-import functools
 import hmac
 import ipaddress
 import logging
 import os
-import secrets
-import sys
 import threading
 import time
 from collections import OrderedDict, deque
 from urllib.parse import urlsplit
 
-logger = logging.getLogger(__name__)
+from . import db
 
-TOKEN_FILENAME = ".vulnsight_api_token"
+logger = logging.getLogger(__name__)
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _CROSS_SITE = frozenset({"cross-site", "same-site"})
@@ -93,115 +93,6 @@ def is_loopback_bind(host: str) -> bool:
         return False
 
 
-_declared_bind: str | None = None
-
-
-def declare_self_bind(host: str) -> None:
-    """Record the interface this process is about to bind itself.
-
-    Only ``python app.py`` can say this truthfully, because only it passes the
-    address to ``app.run()``.
-    """
-    global _declared_bind
-    _declared_bind = (host or "").strip() or "127.0.0.1"
-
-
-def resolved_bind_host() -> str:
-    """The interface the server actually listens on, as far as we can know it.
-
-    ``HOST`` is authoritative only when this process binds the socket itself.
-    Gunicorn -- the server this project ships in its own Dockerfile -- takes
-    the interface from its own ``--bind`` instead, which we cannot read. Under
-    any WSGI server ``HOST`` therefore describes nothing, yet operators do set
-    it, reasonably believing it restricts the listener. Reading it there meant
-    ``HOST`` unset, or set to a loopback value, switched the API-token
-    requirement off on a process actually listening on ``0.0.0.0`` -- handing
-    anyone who reached the port the operator's ``gh``, AI and NVD credentials.
-
-    So: trust a bind this process declared, else an explicit ``VULNSIGHT_BIND``,
-    else assume exposed. Failing closed costs a loopback deployment one pasted
-    token; failing open costs the operator their GitHub account.
-    """
-    if _declared_bind is not None:
-        return _declared_bind
-    stated = os.environ.get("VULNSIGHT_BIND", "").strip()
-    if stated:
-        return stated
-    return "0.0.0.0"
-
-
-_SECRET_ENV_NAMES = (
-    "GLM_TOKEN",
-    "AI_TOKEN",
-    "ANTHROPIC_TOKEN",
-    "GH_TOKEN",
-    "GITHUB_TOKEN",
-    "NVD_API_KEY",
-)
-
-
-def _provider_secret_env() -> tuple[str, ...]:
-    """Credential names implied by CVE_AI_PROVIDER.
-
-    The static list above only knows the providers that shipped first, so a
-    ``CVE_AI_PROVIDER=openai`` + ``OPENAI_TOKEN`` setup was invisible to it.
-    """
-    provider = os.environ.get("CVE_AI_PROVIDER", "").strip().upper()
-    if not provider.isidentifier():
-        return ()
-    return (f"{provider}_TOKEN", f"{provider}_API_KEY")
-
-
-@functools.lru_cache(maxsize=1)
-def gh_credentials_available() -> bool:
-    """Whether the `gh` CLI can spend someone's GitHub credentials.
-
-    Imported lazily — ghsa_client pulls in cwe_categories, and security is
-    imported early during startup.  Cached because it forks `gh auth status`,
-    which costs ~600 ms; the guards below only run once per process.
-    """
-    try:
-        from .ghsa_client import gh_auth_ok
-
-        return gh_auth_ok()
-    except Exception:
-        return False
-
-
-def has_loaded_secrets() -> bool:
-    """True when this process is able to spend someone's credentials.
-
-    Scanning the environment alone is not enough: ``gh auth login`` keeps its
-    token in the OS keyring, so on the most common local setup — `gh` logged
-    in, no AI keys yet — this reported "no secrets" and the non-loopback bind
-    guards below waved the process through with no API token. Anyone who could
-    reach the port could then drive `gh api` on the operator's account.
-    """
-    names = _SECRET_ENV_NAMES + _provider_secret_env()
-    if any(os.environ.get(name, "").strip() for name in names):
-        return True
-    return gh_credentials_available()
-
-
-def assert_safe_bind(host: str) -> None:
-    """Refuse a non-loopback bind while credentials are loaded, unless overridden."""
-    if is_loopback_bind(host):
-        return
-    if not has_loaded_secrets():
-        return
-    if not env_flag("VULNSIGHT_EXPOSE", False):
-        raise SystemExit(
-            f"Refusing to bind {host} while API credentials are loaded. "
-            "Use HOST=127.0.0.1, or set VULNSIGHT_EXPOSE=1 and "
-            "VULNSIGHT_API_TOKEN to listen on a non-loopback interface."
-        )
-    if not os.environ.get("VULNSIGHT_API_TOKEN", "").strip():
-        raise SystemExit(
-            f"Refusing to bind {host} with credentials loaded and no "
-            "VULNSIGHT_API_TOKEN. Set a shared secret, or use HOST=127.0.0.1."
-        )
-
-
 def assert_safe_debug(host: str, debug: bool) -> None:
     """Werkzeug's debugger is RCE; never enable it on a non-loopback bind."""
     if not debug:
@@ -212,83 +103,6 @@ def assert_safe_debug(host: str, debug: bool) -> None:
         "Refusing --debug on a non-loopback bind. The Werkzeug debugger "
         "is remote code execution if the port is reachable."
     )
-
-
-def token_file_path() -> str:
-    from .config import BASE_DIR
-    data_dir = os.path.abspath(os.environ.get("VULNSIGHT_DATA_DIR") or BASE_DIR)
-    return os.path.join(data_dir, TOKEN_FILENAME)
-
-
-def _load_or_create_token(path: str) -> str:
-    if os.path.isfile(path):
-        with open(path, encoding="utf-8") as fh:
-            existing = fh.read().strip()
-        if existing:
-            with contextlib.suppress(OSError):
-                os.chmod(path, 0o600)
-            logger.info("Using API token from %s", path)
-            return existing
-    token = secrets.token_urlsafe(32)
-    parent = os.path.dirname(path)
-    if parent:
-        os.makedirs(parent, exist_ok=True)
-    try:
-        # O_EXCL, not O_TRUNC: two workers starting together both saw no file
-        # and both wrote, so the file held one token while each worker
-        # authenticated against its own. A client using the file then got 401
-        # from one worker and 200 from the next, with no diagnosable pattern.
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
-        with open(path, encoding="utf-8") as fh:  # another worker won the race
-            existing = fh.read().strip()
-        if existing:
-            logger.info("Using API token from %s", path)
-            return existing
-        # The file exists and is empty, which is not a race -- a volume
-        # provisioned with `touch`, or a write truncated by a full disk.
-        # The bare `raise` re-raised FileExistsError out of create_app, so
-        # every boot died with a traceback saying "file exists" when the
-        # actual problem is "file is empty", and nothing told the operator
-        # that deleting a zero-byte file is the fix.
-        raise SystemExit(
-            f"{path} exists but is empty, so there is no API token to use. "
-            f"Delete it and start again; a new token will be generated."
-        ) from None
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(token + "\n")
-    # The token is a credential, so it is shown only on a terminal a human is
-    # watching. The shipped Dockerfile pipes stderr to --error-logfile -, which
-    # would otherwise put it in `docker logs` and every shipper behind it.
-    banner = (
-        f"!! Bind is {resolved_bind_host()} with credentials and no "
-        f"VULNSIGHT_API_TOKEN.\n"
-        f"!! Generated a token and saved it to {path} (mode 0600)."
-    )
-    if sys.stderr.isatty():
-        banner += f"\n!! Enter this token in the UI: {token}"
-    else:
-        banner += "\n!! Read it from that file; it is not logged."
-    print(banner, file=sys.stderr)
-    return token
-
-
-def ensure_api_token_for_bind(host: str) -> str:
-    """Guarantee an API token when credentials are loaded on a non-loopback bind.
-
-    Gunicorn/Docker listen on 0.0.0.0 inside the container; compose may still
-    publish loopback, but ``docker run -p 5000:5000`` would otherwise expose
-    unauthenticated spend of AI/GitHub keys. Loopback ``python app.py`` is
-    unchanged: token stays optional.
-    """
-    current = os.environ.get("VULNSIGHT_API_TOKEN", "").strip()
-    if is_loopback_bind(host) or not has_loaded_secrets():
-        return current
-    if current:
-        return current
-    token = _load_or_create_token(token_file_path())
-    os.environ["VULNSIGHT_API_TOKEN"] = token
-    return token
 
 
 def _hostname_from_url(value: str) -> tuple[str, bool]:
@@ -433,12 +247,25 @@ def token_matches(expected: str, provided: str) -> bool:
 
 
 class RateLimiter:
-    """In-process sliding window. *max_requests* hits per *window_seconds* per key."""
+    """Sliding window: *max_requests* hits per *window_seconds* per key.
 
-    def __init__(self, max_requests: int, window_seconds: int, max_keys: int = 4096):
+    Shared through the database (``rate_limit_hits``) when one is configured,
+    so every process on every host counts against one window -- an
+    in-process window multiplies the limit by the number of processes, which
+    on a platform that scales instances on demand means no limit at all.
+
+    The in-process window is the fallback when the database is unreachable.
+    Failing open would leave the operator's paid AI calls and GitHub quota
+    unmetered during an outage; failing closed would turn a database blip
+    into a full outage of the endpoints the limiter guards.
+    """
+
+    def __init__(self, max_requests: int, window_seconds: int, max_keys: int = 4096,
+                 *, scope: str = "default"):
         self.max_requests = max(1, int(max_requests))
         self.window_seconds = max(1, int(window_seconds))
         self.max_keys = max(1, int(max_keys))
+        self.scope = scope
         # OrderedDict, so eviction is popitem(last=False) rather than an
         # O(n) min() over up to max_keys entries while holding the lock --
         # which an attacker could trigger on every request by varying the
@@ -447,6 +274,69 @@ class RateLimiter:
         self._lock = threading.Lock()
 
     def allow(self, key: str) -> bool:
+        """Record a hit for *key* and say whether it was within the budget.
+
+        A refused hit is not recorded, so a client that keeps hammering
+        cannot push its own window forward forever.
+        """
+        if db.configured():
+            try:
+                return self._allow_shared(key)
+            except db.Error:
+                logger.warning("shared rate limit unavailable; counting in-process",
+                               exc_info=True)
+        return self._allow_local(key)
+
+    def exhausted(self, key: str) -> bool:
+        """True when *key* has no budget left in the window. Records nothing.
+
+        For a limit that counts only some outcomes -- sign-in counts failures
+        -- the caller peeks here before doing the work and calls allow() only
+        for an outcome that should count. The peek and the later record are
+        two steps, so attempts already being served when the budget runs
+        out can each still finish: a burst overshoots by at most the number
+        of requests the server handles at once.
+        """
+        if db.configured():
+            try:
+                return self._exhausted_shared(key)
+            except db.Error:
+                logger.warning("shared rate limit unavailable; counting in-process",
+                               exc_info=True)
+        return self._exhausted_local(key)
+
+    def _exhausted_shared(self, key: str) -> bool:
+        # The same window rate_limit_hit() keeps: a hit counts while
+        # hit_at > now - window. One statement, so autocommit and one trip.
+        with db.autocommit() as conn:
+            row = conn.execute(
+                "SELECT count(*) AS n FROM rate_limit_hits "
+                "WHERE scope = %s AND client_key = %s AND hit_at > %s",
+                (self.scope, key, time.time() - self.window_seconds),
+            ).fetchone()
+        return bool(row) and int(row["n"]) >= self.max_requests
+
+    def _exhausted_local(self, key: str) -> bool:
+        cutoff = time.monotonic() - self.window_seconds
+        with self._lock:
+            bucket = self._hits.get(key)
+            if not bucket:
+                return False
+            return sum(1 for hit in bucket if hit > cutoff) >= self.max_requests
+
+    def _allow_shared(self, key: str) -> bool:
+        # One statement, one round trip: the lock, prune, count and insert
+        # run inside rate_limit_hit() (migration 2), which is what makes
+        # concurrent hits on one key safe without a client-side transaction.
+        with db.autocommit() as conn:
+            row = conn.execute(
+                "SELECT rate_limit_hit(%s, %s, %s, %s, %s) AS allowed",
+                (self.scope, key, time.time(), float(self.window_seconds),
+                 self.max_requests),
+            ).fetchone()
+        return bool(row and row["allowed"])
+
+    def _allow_local(self, key: str) -> bool:
         now = time.monotonic()
         cutoff = now - self.window_seconds
         with self._lock:

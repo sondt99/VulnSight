@@ -60,6 +60,13 @@
     const nav = document.getElementById('nav');
     const detail = document.getElementById('detail');
 
+    // Restored from the back/forward cache -- e.g. Back after signing out --
+    // means nobody asked the server whether the session still exists.
+    // Reload so it can: signed out, the request goes to the sign-in page.
+    window.addEventListener('pageshow', (event) => {
+      if (event.persisted) window.location.reload();
+    });
+
     const esc = (v) => String(v ?? '').replace(/[&<>"']/g,
       (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
@@ -129,9 +136,11 @@
       if (op.description) {
         parts.push('<p class="desc">' + esc(op.description).replace(/\n\n/g, '</p><p class="desc">') + '</p>');
       }
-      if (op.security && op.security.length) {
-        parts.push('<p class="note">Sends <code>X-VulnSight-Token</code> when ' +
-          '<code>VULNSIGHT_API_TOKEN</code> is configured.</p>');
+      // An operation without its own `security` inherits the document's.
+      const security = op.security !== undefined ? op.security : (spec.security || []);
+      if (security.length) {
+        parts.push('<p class="note">Needs a signed-in session, or an API token in ' +
+          '<code>X-VulnSight-Token</code> / <code>Authorization: Bearer</code>.</p>');
       }
       if (op.parameters && op.parameters.length) {
         parts.push('<h3>Path parameters</h3><table class="fields"><tbody>' +

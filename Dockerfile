@@ -5,9 +5,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PIP_NO_CACHE_DIR=1 \
     HOST=0.0.0.0 \
-    PORT=5000 \
-    VULNSIGHT_DATA_DIR=/data \
-    VULNSIGHT_BIND=0.0.0.0
+    PORT=5000
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
@@ -34,42 +32,34 @@ COPY static ./static
 COPY templates ./templates
 COPY docker-entrypoint.sh /entrypoint.sh
 
-# /data is writable by the runtime user; /app deliberately is not.
+# /app is not writable by the runtime user, and nothing else needs to be:
+# all state lives in PostgreSQL (DATABASE_URL), and the OSV export is
+# streamed through a temporary file that is deleted as soon as it is read.
 #
-# `chown -R vulnsight:vulnsight /app /data` made the whole application
-# source writable by the account the app runs as, so any file-write
-# primitive -- a traversal in a cache or report path, an archive extraction
-# -- became persistent code execution that survives a restart, because the
-# app imports from /app. The cache, the OSV zips and the generated API
-# token all live in /data, which is the volume.
+# `chown -R vulnsight:vulnsight /app` made the whole application source
+# writable by the account the app runs as, so any file-write primitive -- a
+# traversal in a report path, an archive extraction -- became persistent code
+# execution that survives a restart, because the app imports from /app.
 RUN chmod +x /entrypoint.sh \
     && useradd --create-home --uid 1000 --shell /usr/sbin/nologin vulnsight \
-    && mkdir -p /data/osv_cache \
-    && chown -R vulnsight:vulnsight /data \
     && chown -R root:root /app \
     && chmod -R go-w /app
 
 USER vulnsight
 
 EXPOSE 5000
-VOLUME ["/data"]
 
 # compose declares one too; this covers `docker run`, which does not read
-# docker-compose.yml. /api/meta is in _UNAUTHENTICATED_ENDPOINTS, so it
-# answers 200 even when an API token is required.
+# docker-compose.yml. /api/meta is in _PUBLIC_ENDPOINTS, so it answers 200
+# without a session or a token.
 HEALTHCHECK --interval=30s --timeout=8s --start-period=20s --retries=3 \
     CMD ["python", "-c", \
          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/api/meta', timeout=5)"]
 
 ENTRYPOINT ["/entrypoint.sh"]
-# Bind every interface *inside* the container. Compose publishes
-# 127.0.0.1:5000; do not map 0.0.0.0:5000 without VULNSIGHT_API_TOKEN.
-#
-# HOST above is read only by `python app.py`. Under this CMD gunicorn owns
-# the bind and app.py's __main__ never runs, so nothing calls
-# declare_self_bind() -- which is why VULNSIGHT_BIND is set as well. Without
-# it the "is this exposed?" decision falls through to a default instead of
-# being stated by the image that chose the bind.
+# Bind every interface *inside* the container. Every page and API call
+# requires a signed-in session or a bearer token, so publishing the port
+# beyond loopback exposes a sign-in page, not the operator's credentials.
 CMD ["gunicorn", \
      "--bind", "0.0.0.0:5000", \
      "--workers", "1", \

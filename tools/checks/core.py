@@ -21,14 +21,6 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
         "test_http_retry",
     ),
     (
-        "bind guard trusts HOST again",
-        [("modules/security.py",
-          "    if _declared_bind is not None:\n        return _declared_bind",
-          "    if _declared_bind is not None:\n        return _declared_bind\n"
-          '    return os.environ.get("HOST", "127.0.0.1")')],
-        "test_security",
-    ),
-    (
         "merge promotes the last severity, not the worst",
         [("modules/search_service.py",
           "        source: canonical_severity(max(\n"
@@ -65,31 +57,53 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
         "test_generate_cwe_catalog",
     ),
     (
-        # Both halves at once. mark_skip_token passes the already-maxed
-        # deadline AND _persist_cooldown maxes again; either one alone keeps
-        # the behaviour correct, so a single-edit revert reports a false pass.
+        # Both halves at once. mark_skip_token persists the already-maxed
+        # deadline AND the store's upsert takes GREATEST(); within one
+        # process either alone keeps the behaviour correct, so a single-edit
+        # revert of the same-instance case reports a false pass. (The store
+        # half is also needed on its own, across processes -- see the
+        # ai_store check in storage.py.)
         "cooldown overwrites instead of taking the max",
         [("modules/ai_classifier.py",
-          "                        self._persist_cooldown(value, deadline - now)",
-          "                        self._persist_cooldown(value, seconds)"),
-         ("modules/ai_classifier.py",
-          "            state[fingerprint] = max(state.get(fingerprint, 0.0),\n"
-          "                                     time.time() + seconds)",
-          "            state[fingerprint] = time.time() + seconds")],
+          "                        persist_for = max(persist_for or 0.0, deadline - now)",
+          "                        persist_for = seconds"),
+         ("modules/ai_store.py",
+          "                 cooldown_until = GREATEST(ai_key_cooldowns.cooldown_until,\n"
+          "                                           excluded.cooldown_until),",
+          "                 cooldown_until = excluded.cooldown_until,")],
         "test_ai_classifier",
     ),
     (
+        # Postgres DDL is transactional, so the stamp and the body share one
+        # transaction and land together. Committing the stamp first is the
+        # same bug the SQLite version had: a body that fails leaves its
+        # version recorded, and the fixed migration never runs.
         "migrations stamped even when they fail",
-        [("modules/cache.py",
-          "                    if not _is_benign_migration_error(str(exc)):\n                        raise",
-          "                    pass")],
-        "test_cache",
+        [("modules/db.py",
+          "            # Module constants in modules/schema.py, never built from input.\n"
+          "            conn.execute(cast(LiteralString, migration.sql))\n"
+          "            conn.execute(\n"
+          '                "INSERT INTO schema_migrations (version, name, checksum) "\n'
+          '                "VALUES (%s, %s, %s)",\n'
+          "                (migration.version, migration.name, checksum),\n"
+          "            )\n",
+          "            conn.execute(\n"
+          '                "INSERT INTO schema_migrations (version, name, checksum) "\n'
+          '                "VALUES (%s, %s, %s)",\n'
+          "                (migration.version, migration.name, checksum),\n"
+          "            )\n"
+          "            conn.commit()\n"
+          "            conn.execute(cast(LiteralString, migration.sql))\n")],
+        "test_db",
     ),
     (
+        # Liveness is a heartbeat now, not a PID, but the defect is the same:
+        # any job this process is not running is failed whether or not its
+        # owner is still beating, so a live peer's search is reported dead.
         "job reconciliation ignores the owner again",
         [("modules/cache.py",
-          '            if not _owner_is_alive(row["owner"], row["created_at"], now)',
-          "            if True")],
+          "                  AND (((owner <> %s OR job_id <> ALL(%s)) AND heartbeat_at < %s)",
+          "                  AND (((owner <> %s OR job_id <> ALL(%s)) OR heartbeat_at < %s)")],
         "test_jobs",
     ),
     (
@@ -138,23 +152,20 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
         "test_ghsa_client",
     ),
     (
+        # Eight concurrent cold searches each downloaded and ingested the
+        # whole export. The per-ecosystem lock is what serialises them inside
+        # one process; across processes the advisory lock and its re-check
+        # do (the "waited on another one" check in storage.py).
         "OSV load lock removed",
         [("modules/osv_client.py",
-          "    with _load_lock(ghsa_ecosystem):",
+          "    with _ingest_lock(ghsa_ecosystem):",
           "    if True:")],
-        "test_osv_client",
-    ),
-    (
-        "OSV cache path stops being validated",
-        [("modules/osv_client.py",
-          '    safe = re.sub(r"[^A-Za-z0-9._-]", "_", osv_eco).strip(".")',
-          '    safe = osv_eco.replace("/", "_").replace(" ", "_")')],
         "test_osv_client",
     ),
     (
         "auth falls back to a path prefix",
         [("app.py",
-          "        if request.endpoint in _UNAUTHENTICATED_ENDPOINTS:\n            return None",
+          "        if request.endpoint in _PUBLIC_ENDPOINTS:\n            return None",
           '        if not request.path.startswith("/api/"):\n            return None')],
         "test_app",
     ),
@@ -208,11 +219,14 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
     (
         # The whole fix at once. The ellipsis stops the overflow at any
         # width; the 460px block gives the brand column its intrinsic width
-        # and clips the name and the two status indicators out of the way.
-        # Each of those on its own leaves the layout correct, so reverting
-        # any subset reports a false pass -- a first attempt at this check
-        # removed two of the three and found no overlap, because the pills
-        # were still clipped and so the brand still had room.
+        # and clips the two status indicators out of the way; the 520px
+        # block clips the wordmark once the Sign out pill shares the bar;
+        # and the 700px rule clips the pill values that squeezed it. Each
+        # of those on its own leaves the layout correct, so reverting any
+        # subset reports a false pass -- a first attempt at this check
+        # removed two of the three it then had and found no overlap,
+        # because the pills were still clipped and so the brand still had
+        # room.
         "the brand paints on top of the status pills",
         [("static/style.css",
           "  /* The brand column can shrink to nothing; without this the text simply\n"
@@ -233,7 +247,6 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
           '     accessibility tree, so the home link is still announced as\n'
           '     "VulnSight home" and GH/AI readiness is still reachable -- they just\n'
           '     stop competing for 320px of width with the controls you came for. */\n'
-          '  .brand-copy,\n'
           '  .system-status > .pill:not(.pill-action) {\n'
           '    position: absolute;\n'
           '    width: 1px;\n'
@@ -243,6 +256,28 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
           '    white-space: nowrap;\n'
           '  }\n'
           '}\n\n',
+          ""),
+         ("static/style.css",
+          '@media (max-width: 520px) {\n'
+          '  .brand-copy {\n'
+          '    position: absolute;\n'
+          '    width: 1px;\n'
+          '    height: 1px;\n'
+          '    overflow: hidden;\n'
+          '    clip: rect(0, 0, 0, 0);\n'
+          '    white-space: nowrap;\n'
+          '  }\n'
+          '}\n',
+          ""),
+         ("static/style.css",
+          '  .pill-value {\n'
+          '    position: absolute;\n'
+          '    width: 1px;\n'
+          '    height: 1px;\n'
+          '    overflow: hidden;\n'
+          '    clip: rect(0, 0, 0, 0);\n'
+          '    white-space: nowrap;\n'
+          '  }\n',
           "")],
         "test_ui_e2e",
     ),

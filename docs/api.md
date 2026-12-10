@@ -20,19 +20,76 @@ bucket, and return byte-identical payloads.
 
 - `POST` bodies must be a **JSON object** with `Content-Type: application/json`.
   Anything else is `415` / `400` — this is deliberate, since it blocks
-  cross-origin `text/plain` form posts.
+  cross-origin `text/plain` form posts. A body nested too deeply to decode is
+  `400 {"error": "Request body is nested too deeply."}`, and the non-standard
+  `Infinity` / `NaN` that Python's parser accepts are refused as numbers
+  (`max_results` among them) with a `400`.
 - Errors are always `{"error": "<operator-facing message>"}`. Exception strings
   and tracebacks are never returned.
 - `POST` is subject to a same-origin check and to
   [rate limiting](configuration.md#rate-limiting).
-- If `VULNSIGHT_API_TOKEN` is set, every mutating `/api/*` call needs
-  `X-VulnSight-Token: <token>` (or `Authorization: Bearer <token>`). `GET`
-  endpoints are unauthenticated — they expose only public reference data — with
-  one exception: [`GET /api/v1/jobs/<job_id>`](#get-apiv1jobsjob_id) is guarded,
-  because a job result is your query's output rather than reference data.
+- Every endpoint except `/api/v1/meta` needs credentials — see
+  [Authentication](#authentication).
 - Every `/api/` failure is JSON, including ones no handler produced: a wrong
   path is `404 {"error": "No such endpoint."}`, not a Werkzeug HTML page. Pages
-  outside `/api/` still render HTML, since a browser is not a script.
+  — everything outside `/api/`, plus `/api/docs` — answer the errors below as
+  one line of `text/plain` instead, since a browser is not a script.
+- Database errors are told apart, because only one kind means "try again":
+
+  | Status | Body | When |
+  |---|---|---|
+  | `503` | `Database unavailable. Try again shortly.` | the database cannot answer now: unreachable, connection pool exhausted, statement or lock timeout, deadlock |
+  | `400` | `Invalid input.` | the database refused a value the caller sent, e.g. a NUL byte in a text field |
+  | `500` | `Internal error. See server logs.` | anything else — a bug, logged with its traceback |
+
+  Every database error used to be a `503`, so one NUL byte from an anonymous
+  client produced an "outage" and an `ERROR` log line, and a real bug looked
+  transient.
+- Every response is `Cache-Control: no-store` unless the endpoint sets its own
+  caching (`/api/v1/cwes` and `/api/v1/openapi.json` send a `private` ETag
+  policy; static files are `no-cache`), so no HTTP cache keeps a signed-in
+  page. Chrome still restores even a `no-store` page from its back/forward
+  cache without a request, so the pages check for themselves when restored:
+  the app shell asks the server (`GET /api/cwes` with `If-None-Match: *`, an
+  empty `304` when signed in) and goes to sign-in on a `401`, and `/api/docs`
+  reloads.
+
+## Authentication
+
+Signing in is mandatory. Every route needs either a signed-in browser session
+or a bearer token, `GET` routes included — `/api/v1/cwes`, `/api/v1/osv/status`,
+`/api/v1/openapi.json`, `/api/docs` and job polls all answer only to
+credentials. Four things are public, and only four:
+
+| Public | Why |
+|---|---|
+| `GET /api/v1/meta` (and `/api/meta`) | container healthchecks poll it, and they hold no credentials |
+| `/login` | the way in |
+| `POST /logout` | the way out, which must work for a session that has already expired; it is still same-origin-checked, and without a valid session it only clears the cookie |
+| `/static/…` | the stylesheet and icon the sign-in page itself needs; none of the static files is secret |
+
+Anything else — including an endpoint added later, and a path that does not
+exist — is guarded until someone lists it as public in `app.py`.
+
+**A browser** signs in at [`/login`](#post-login) and sends the
+`vulnsight_session` cookie from then on.
+
+**A script** sends a token as `X-VulnSight-Token: <token>` or
+`Authorization: Bearer <token>`. Two kinds are accepted:
+
+- **A per-script token** — `python -m modules.admin token create "nightly cron"`
+  prints it once. Only its SHA-256 is stored (`api_tokens`), so it cannot be
+  read back; `token list` shows each token's label and when it was last used,
+  and `token revoke ID` ends it.
+- **`VULNSIGHT_API_TOKEN`**, one static value set in the environment and
+  compared in constant time. Simpler, but shared by everything that uses it
+  and only revoked by changing it and restarting.
+
+A refused request to `/api/` gets `401 {"error": "Authentication required."}`;
+a refused page — `/api/docs` included, since a person opens it in a browser —
+is redirected to `/login?next=<the page>`. Credential lookups
+are cached for 30 s per process, so a revoked token or a signed-out session can
+keep working on *other* processes for up to that long.
 
 ## Machine-readable description
 
@@ -41,9 +98,12 @@ document covering every endpoint, request schema and response schema. Load it
 into Swagger Editor, Postman, Insomnia, or a client generator:
 
 ```bash
-curl -s localhost:5000/api/v1/openapi.json > vulnsight.json
+curl -s -H "X-VulnSight-Token: $TOKEN" localhost:5000/api/v1/openapi.json > vulnsight.json
 openapi-generator generate -i vulnsight.json -g python -o ./client
 ```
+
+The document declares the token scheme, and `/api/v1/meta` as the one path
+without it.
 
 It is served with an ETag, so `If-None-Match` gets a `304`.
 
@@ -67,10 +127,76 @@ artefact, so nothing is lost.
 
 ## `GET /`
 
-The application shell. Server data is injected into `window.BOOT`: popular
-packages, the curated classes (key, code, group, label, description, core,
-extended, terms), OSV-supported ecosystems, whether AI is configured, the AI call
-budget, and whether auth is required.
+The application shell, served only to a signed-in browser — anything else is
+redirected to `/login?next=/`. Server data is injected into `window.BOOT`:
+popular packages, the curated classes (key, code, group, label, description,
+core, extended, terms), OSV-supported ecosystems, whether AI is configured, the
+AI call budget, and `HISTORY_SCOPE` — the per-account namespace the recent-search
+list is stored under (16 hex characters of SHA-256 over the account's id and
+email, so it does not name the account). The signed-in email is rendered into
+the topbar's **Sign out** control, not into `BOOT`.
+
+## `GET /login`
+
+The sign-in form. A browser that already holds a valid session is redirected
+straight to `next` instead.
+
+## `POST /login`
+
+An HTML form post (`application/x-www-form-urlencoded`), not JSON, because a
+browser submits it:
+
+| Field | |
+|---|---|
+| `email` | the account's email, case-insensitive |
+| `password` | |
+| `next` | where to go afterwards. Only a local path is honoured — `//evil.example`, an absolute URL, a backslash or a control character becomes `/` — so the parameter cannot be used as an open redirect. `/logout`, however it is spelled, also becomes `/`: it answers `POST` only, so landing there was a `405` |
+
+On success: `302` to `next`, with the session cookie (Flask also sends the
+matching `Expires`):
+
+```
+Set-Cookie: vulnsight_session=<random>; Max-Age=604800; HttpOnly; Path=/; SameSite=Lax
+```
+
+`Max-Age` is `VULNSIGHT_SESSION_TTL` (default 7 days). `Secure` is added when
+the request arrived over TLS, when `VULNSIGHT_SECURE_COOKIES` is set, or when
+`VULNSIGHT_TRUST_PROXY` is set and the proxy says `X-Forwarded-Proto: https`.
+Only the SHA-256 of the cookie value is stored (`user_sessions`), so reading
+the table does not let anyone impersonate a session.
+
+On failure the form is re-rendered with one message for an unknown email, a
+disabled account and a wrong password alike — `401`, "Incorrect email or
+password." — and all three cost the same scrypt evaluation, so neither the
+message nor the response time says which emails have accounts. An email with
+whitespace, an invisible character or a second `@` in it is one of those
+failures, before any database lookup.
+
+Only **failed** attempts are rate limited. After `VULNSIGHT_LOGIN_RATE`
+failures (default 10) from one client address within five minutes, every
+attempt from it — the right password included — is `429` with
+`Retry-After: 300`, answered before any password is checked, until the window
+moves on. Successful sign-ins are not counted, so a team behind one proxy
+address is not locked out by signing in. The limit is per address, not per
+account, on purpose: a per-account limit would let anyone lock a colleague out
+by failing ten times with their email. The trade-off is that people sharing an
+address share one failure budget — see
+[rate limiting](configuration.md#rate-limiting).
+
+Accounts are created with `python -m modules.admin user add EMAIL`; there is no
+sign-up page. The form post is subject to the same-origin check like every
+other `POST`.
+
+## `POST /logout`
+
+Deletes the session row and the cookie, then redirects to `/login`. A `POST`
+from a form, not a link, so it is a state change the same-origin check can
+see — a cross-site page cannot sign you out.
+
+`/logout` is public, so a `POST` whose session has already expired, or that
+carries no session at all, still clears the cookie and lands on `/login`
+rather than being sent to sign in first. It is a `POST` only; `GET /logout`
+is a `405`.
 
 ## `GET /api/v1/meta`
 
@@ -108,14 +234,19 @@ pipe-separated and may be empty. Deprecated CWEs are excluded.
 
 ## `GET /api/v1/osv/status`
 
-Which OSV bulk exports are on disk, and how stale.
+Which OSV ecosystems are ingested into the database, and how stale.
 
 ```json
 {
   "supported": ["maven", "go", "npm", "…"],
-  "cached": [{"ecosystem": "maven", "size_mb": 10.1, "age_hours": 3.6}]
+  "cached": [{"ecosystem": "maven", "size_mb": 10.1, "age_hours": 3.6, "records": 5412}]
 }
 ```
+
+`size_mb` is the size of the export that was downloaded, not of the index;
+`records` is how many records the ingest kept. An ecosystem is absent until
+its first OSV search or `python -m modules.admin osv refresh`. The same table
+is printed by `python -m modules.admin osv status`.
 
 ---
 
@@ -251,9 +382,9 @@ query is wrong, do not retry" (4xx) from "upstream is unwell, back off"
 (5xx) without parsing the message. The payload under `result` is byte-identical to what the
 synchronous endpoint returns, so a client never parses two shapes.
 
-Unlike every other `GET`, this one **requires the token when one is configured**.
-The other read endpoints serve public reference data; a job result is the output
-of your own query, and a 96-bit id should not be the only thing protecting it.
+Job rows live in the database, so any process on any host can answer a poll.
+Like every other route it needs credentials: a job result is the output of
+your own query, and a 96-bit id should not be the only thing protecting it.
 
 Unknown or malformed ids return `404 {"error": "No such job."}`.
 
@@ -263,16 +394,26 @@ Unknown or malformed ids return `404 {"error": "No such job."}`.
   and the fetch loop has no cancellation points. A running job runs to
   completion or until the process exits.
 - **Execution is pinned to the process that accepted the job.** The worker pool
-  is in-process; job rows are shared, so polling works from any worker, but with
-  gunicorn `--workers` above 1 the work only runs where it was submitted. The
-  shipped `Dockerfile` uses one worker, so this is only a concern if you change it.
-- **A restart fails in-flight jobs.** They are marked `failed` with
-  `Server restarted while this job was in flight; resubmit it.` rather than left
-  in `running` forever, because nothing is executing them any more. Only jobs
-  whose owning process is actually gone are reconciled, so a second worker
-  starting up cannot fail a job the first one is still running; a job in
-  flight for more than three hours is reconciled regardless, as a backstop
-  for a recycled PID.
+  is in-process. Job rows are shared, so polling works from any worker or
+  host, but the work only runs where it was submitted and is never handed to
+  another process. On a platform that freezes a process once its response is
+  sent (serverless functions), the job stops with it — and is reported failed,
+  not left hanging, by the heartbeat rule below.
+- **A job whose process is gone is failed, not left `running`.** Liveness is a
+  heartbeat, not a PID, because a PID says nothing about a job another
+  container accepted: the owning process refreshes `heartbeat_at` on its
+  unfinished jobs every 20 s, and a job with no beat for 90 s is marked
+  `failed` with `The server running this job stopped while it was in flight;
+  resubmit it.` (`error_status` 503) by whichever process notices first — at
+  startup, or when someone polls it. A job still queued when that happens is
+  never run afterwards, even if its process comes back: the caller has already
+  been told to resubmit. A job unfinished three hours after it was created is
+  failed regardless, as a backstop.
+- **Queue depth is global.** `VULNSIGHT_MAX_QUEUED_JOBS` (default 50) counts
+  queued and running jobs across every process sharing the database, and past
+  it a submission is refused rather than queued:
+  `503 {"error": "N searches are already queued or running. Wait for them to
+  finish before submitting another."}`. Treat it as "back off and retry later".
 - **One worker by default** (`VULNSIGHT_JOB_WORKERS`). The sources are rate
   limited per account, not per request, so running searches concurrently spends
   the same GitHub and NVD budget faster without finishing any job sooner.
@@ -298,22 +439,31 @@ Unknown or malformed ids return `404 {"error": "No such job."}`.
 }
 ```
 
-Advisories must already be in the cache — run a search first. Unknown ids come
-back in `missing` rather than failing the request.
+Advisories must already be in the `advisories` table — run a search first.
+Unknown ids come back in `missing` rather than failing the request.
 
 **Cost:** `len(categories) × len(advisory_ids)` model calls, capped at **500**
 per request. Over it you get `400` naming both factors. See
 [AI classification](ai-classification.md#what-a-pass-costs).
 
-Errors: `AI not configured. Set AI_* in .env.` · `No advisories to classify.` ·
+Errors: ``AI not configured: no provider with keys (see `python -m modules.admin ai`).`` ·
+`No advisories to classify.` ·
 `Too many advisory IDs; maximum is 100.` ·
 `Advisory identifiers may not exceed 128 characters.` ·
 `Request would issue N AI calls …`
 
+For the first, store a provider and a key with
+`python -m modules.admin ai provider set …` and `ai key add` — see
+[AI classification](ai-classification.md#where-the-keys-live).
+
 ## `POST /api/v1/ai/test`
 
 Empty body. Sends one trivial prompt to confirm the endpoint is reachable
-without classifying anything.
+without classifying anything. With no provider configured it answers:
+
+```json
+{"ok": false, "error": "AI not configured: no provider with keys (see `python -m modules.admin ai`)"}
+```
 
 ```json
 {"ok": true, "model": "glm-4", "reply": "…"}
@@ -323,7 +473,14 @@ without classifying anything.
 
 ## Using the modules directly
 
-The search pipeline does not need Flask:
+The search pipeline does not need Flask, but it does need the database: OSV
+reads its index from it, and results and verdicts are written to it. Importing
+`modules.config` loads `.env`, so a `DATABASE_URL` there is picked up; the
+schema must exist, which any server start or `python -m modules.admin migrate`
+takes care of. One trap: `modules/db.py` ignores `DATABASE_URL` whenever
+`unittest` or `pytest` has been imported — that is what keeps the test suite
+off a production database — so a script run under a test runner has no
+database unless it calls `db.use_database(dsn)` itself.
 
 ```python
 from modules import config, search_service
@@ -369,6 +526,6 @@ for advisory_id, verdict in result["verdicts"].items():
         print(advisory_id, verdict["vuln_type"], verdict["reason"])
 ```
 
-The advisories must already be in the cache — run a search first; unknown ids
-come back under `missing` rather than failing. It spends real money on the
+The advisories must already be in the `advisories` table — run a search first;
+unknown ids come back under `missing` rather than failing. It spends real money on the
 same terms as the endpoint.

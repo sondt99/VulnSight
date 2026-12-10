@@ -1,19 +1,23 @@
-"""Unit tests for CSRF origin parsing, bind guards, tokens, and rate limits."""
+"""Unit tests for CSRF origin parsing, tokens, the debug guard, and rate limits."""
 
 import inspect
-import io
 import os
 import re
 import sys
-import shutil
-import tempfile
+import threading
+import time
+import types
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import unittest
 from unittest import mock
 
-from modules import security
+import psycopg
+import psycopg_pool
+from pgtest import PgTestCase
+
+from modules import db, security
 
 
 class TestOriginAllowed(unittest.TestCase):
@@ -147,134 +151,6 @@ class TestToken(unittest.TestCase):
         self.assertEqual(security.extract_request_token(None, "Basic xyz"), "")
 
 
-class TestBindGuard(unittest.TestCase):
-    def test_loopback_is_safe(self):
-        with mock.patch.dict(os.environ, {"GLM_TOKEN": "x"}, clear=False):
-            security.assert_safe_bind("127.0.0.1")
-            security.assert_safe_bind("localhost")
-
-    def test_public_bind_without_secrets_is_safe(self):
-        env = {
-            "GLM_TOKEN": "", "AI_TOKEN": "", "ANTHROPIC_TOKEN": "",
-            "GH_TOKEN": "", "GITHUB_TOKEN": "", "NVD_API_KEY": "",
-            "CVE_AI_PROVIDER": "", "VULNSIGHT_EXPOSE": "",
-        }
-        with mock.patch.dict(os.environ, env, clear=False), \
-             mock.patch.object(security, "gh_credentials_available", return_value=False):
-            security.assert_safe_bind("0.0.0.0")
-
-    def test_public_bind_refuses_on_gh_keyring_credentials(self):
-        """`gh auth login` stores its token in the OS keyring, not the env.
-
-        Scanning env vars alone reported "no secrets" on the commonest local
-        setup, so the guard waved a 0.0.0.0 bind through with no API token
-        while `gh api` stayed fully usable by anyone who reached the port.
-        """
-        env = {
-            "GLM_TOKEN": "", "AI_TOKEN": "", "ANTHROPIC_TOKEN": "",
-            "GH_TOKEN": "", "GITHUB_TOKEN": "", "NVD_API_KEY": "",
-            "CVE_AI_PROVIDER": "", "VULNSIGHT_EXPOSE": "",
-        }
-        with mock.patch.dict(os.environ, env, clear=False), \
-             mock.patch.object(security, "gh_credentials_available", return_value=True):
-            self.assertTrue(security.has_loaded_secrets())
-            with self.assertRaises(SystemExit):
-                security.assert_safe_bind("0.0.0.0")
-
-    def test_provider_specific_token_counts_as_a_secret(self):
-        """The static name list only knew the providers that shipped first."""
-        env = {
-            "GLM_TOKEN": "", "AI_TOKEN": "", "ANTHROPIC_TOKEN": "",
-            "GH_TOKEN": "", "GITHUB_TOKEN": "", "NVD_API_KEY": "",
-            "CVE_AI_PROVIDER": "openai", "OPENAI_TOKEN": "sk-live",
-        }
-        with mock.patch.dict(os.environ, env, clear=False), \
-             mock.patch.object(security, "gh_credentials_available", return_value=False):
-            self.assertTrue(security.has_loaded_secrets())
-
-
-class TestResolvedBindHost(unittest.TestCase):
-    """HOST is authoritative only when this process binds the socket itself.
-
-    Gunicorn -- which this project ships in its own Dockerfile -- binds from
-    its own --bind and never reads HOST, so trusting HOST there served the
-    operator's credentials unauthenticated on 0.0.0.0.
-    """
-
-    def setUp(self):
-        self._saved = security._declared_bind
-        security._declared_bind = None
-
-    def tearDown(self):
-        security._declared_bind = self._saved
-
-    def test_unknown_bind_is_treated_as_exposed(self):
-        with mock.patch.dict(os.environ, {"HOST": "", "VULNSIGHT_BIND": ""}, clear=False):
-            self.assertEqual(security.resolved_bind_host(), "0.0.0.0")
-
-    def test_a_loopback_host_env_does_not_vouch_for_a_wsgi_bind(self):
-        """`docker run -e HOST=127.0.0.1 -p 0.0.0.0:5000:5000` must still require a token."""
-        with mock.patch.dict(os.environ, {"HOST": "127.0.0.1", "VULNSIGHT_BIND": ""}, clear=False):
-            self.assertEqual(security.resolved_bind_host(), "0.0.0.0")
-            self.assertFalse(security.is_loopback_bind(security.resolved_bind_host()))
-
-    def test_a_self_declared_bind_wins(self):
-        security.declare_self_bind("127.0.0.1")
-        with mock.patch.dict(os.environ, {"HOST": "0.0.0.0"}, clear=False):
-            self.assertEqual(security.resolved_bind_host(), "127.0.0.1")
-
-    def test_operator_can_declare_a_loopback_wsgi_bind_explicitly(self):
-        with mock.patch.dict(os.environ, {"HOST": "", "VULNSIGHT_BIND": "127.0.0.1"}, clear=False):
-            self.assertEqual(security.resolved_bind_host(), "127.0.0.1")
-
-    def test_credentials_on_an_unknown_bind_mint_a_token(self):
-        env = {"HOST": "", "VULNSIGHT_BIND": "", "VULNSIGHT_API_TOKEN": "", "GLM_TOKEN": "live"}
-        with tempfile.TemporaryDirectory() as tmp, \
-             mock.patch.dict(os.environ, {**env, "VULNSIGHT_DATA_DIR": tmp}, clear=False):
-            token = security.ensure_api_token_for_bind(security.resolved_bind_host())
-            self.assertTrue(token)
-            self.assertTrue(os.path.isfile(os.path.join(tmp, security.TOKEN_FILENAME)))
-
-    def test_a_second_worker_reuses_the_first_workers_token(self):
-        """Both workers used to write; the file kept one token and each worker
-        authenticated against its own, so a client got 401 from one and 200
-        from the next."""
-        env = {"VULNSIGHT_API_TOKEN": "", "GLM_TOKEN": "live"}
-        with tempfile.TemporaryDirectory() as tmp, \
-             mock.patch.dict(os.environ, {**env, "VULNSIGHT_DATA_DIR": tmp}, clear=False):
-            path = os.path.join(tmp, security.TOKEN_FILENAME)
-            first = security._load_or_create_token(path)
-            second = security._load_or_create_token(path)
-            self.assertEqual(first, second)
-
-    def test_a_worker_that_loses_the_race_reuses_the_winners_token(self):
-        """The real race: both workers are already past the "no file yet"
-        check when the first one writes. Without an exclusive create the
-        second overwrites it, so the file holds one token while each worker
-        authenticates against its own -- a client gets 401 from one and 200
-        from the next, with no diagnosable pattern."""
-        env = {"VULNSIGHT_API_TOKEN": "", "GLM_TOKEN": "live"}
-        with tempfile.TemporaryDirectory() as tmp, \
-             mock.patch.dict(os.environ, {**env, "VULNSIGHT_DATA_DIR": tmp}, clear=False):
-            path = os.path.join(tmp, security.TOKEN_FILENAME)
-            first = security._load_or_create_token(path)
-            with mock.patch("os.path.isfile", return_value=False):
-                second = security._load_or_create_token(path)
-        self.assertEqual(second, first)
-
-    def test_the_generated_token_is_not_printed_when_stderr_is_not_a_tty(self):
-        """The shipped Dockerfile pipes stderr to --error-logfile -."""
-        env = {"VULNSIGHT_API_TOKEN": "", "GLM_TOKEN": "live"}
-        with tempfile.TemporaryDirectory() as tmp, \
-             mock.patch.dict(os.environ, {**env, "VULNSIGHT_DATA_DIR": tmp}, clear=False):
-            buf = io.StringIO()  # a StringIO is not a tty
-            with mock.patch.object(sys, "stderr", buf):
-                token = security._load_or_create_token(
-                    os.path.join(tmp, security.TOKEN_FILENAME))
-            self.assertNotIn(token, buf.getvalue())
-            self.assertIn("not logged", buf.getvalue())
-
-
 class TestClientKey(unittest.TestCase):
     def test_forwarded_for_ignored_unless_proxy_is_trusted(self):
         with mock.patch.dict(os.environ, {"VULNSIGHT_TRUST_PROXY": ""}, clear=False):
@@ -326,70 +202,36 @@ class TestClientKey(unittest.TestCase):
     def test_missing_remote_addr_still_yields_a_key(self):
         self.assertEqual(security.client_key(None, None), "unknown")
 
-    def test_public_bind_with_secrets_refuses(self):
-        with mock.patch.dict(
-            os.environ, {"GLM_TOKEN": "live", "VULNSIGHT_EXPOSE": ""}, clear=False
-        ):
-            with self.assertRaises(SystemExit):
-                security.assert_safe_bind("0.0.0.0")
 
-    def test_expose_override_requires_token(self):
-        with mock.patch.dict(
-            os.environ,
-            {"GLM_TOKEN": "live", "VULNSIGHT_EXPOSE": "1", "VULNSIGHT_API_TOKEN": ""},
-            clear=False,
-        ):
-            with self.assertRaises(SystemExit):
-                security.assert_safe_bind("0.0.0.0")
-
-    def test_expose_override(self):
-        with mock.patch.dict(
-            os.environ,
-            {
-                "GLM_TOKEN": "live",
-                "VULNSIGHT_EXPOSE": "1",
-                "VULNSIGHT_API_TOKEN": "secret",
-            },
-            clear=False,
-        ):
-            security.assert_safe_bind("0.0.0.0")
-
+class TestDebugGuard(unittest.TestCase):
     def test_debug_refused_off_loopback(self):
         with self.assertRaises(SystemExit):
             security.assert_safe_debug("0.0.0.0", True)
         security.assert_safe_debug("127.0.0.1", True)
         security.assert_safe_debug("0.0.0.0", False)
 
-    def test_ensure_token_loopback_stays_optional(self):
-        with mock.patch.dict(
-            os.environ, {"GLM_TOKEN": "live", "VULNSIGHT_API_TOKEN": ""}, clear=False
-        ):
-            self.assertEqual(security.ensure_api_token_for_bind("127.0.0.1"), "")
-
-    def test_ensure_token_autogens_on_public_bind(self):
-        import tempfile
-        data_dir = tempfile.mkdtemp()
-        # Holds a generated API token; every other case here uses a
-        # TemporaryDirectory and this one leaked a token per run.
-        self.addCleanup(shutil.rmtree, data_dir, ignore_errors=True)
-        env = {
-            "GLM_TOKEN": "live",
-            "VULNSIGHT_API_TOKEN": "",
-            "VULNSIGHT_DATA_DIR": data_dir,
-            "HOST": "0.0.0.0",
-        }
-        with mock.patch.dict(os.environ, env, clear=False):
-            token = security.ensure_api_token_for_bind("0.0.0.0")
-        self.assertTrue(token)
-        path = os.path.join(data_dir, ".vulnsight_api_token")
-        with open(path, encoding="utf-8") as fh:
-            self.assertEqual(fh.read().strip(), token)
-        with mock.patch.dict(os.environ, {**env, "VULNSIGHT_API_TOKEN": ""}, clear=False):
-            again = security.ensure_api_token_for_bind("0.0.0.0")
-        self.assertEqual(again, token)
+    def test_every_loopback_spelling_counts_and_wildcards_do_not(self):
+        """The Werkzeug debugger is RCE: a wildcard bind must never pass for
+        loopback, and a loopback spelling must not be refused by accident."""
+        for host in ("127.0.0.1", "127.0.0.2", "localhost", "::1", "[::1]"):
+            with self.subTest(host=host):
+                self.assertTrue(security.is_loopback_bind(host))
+        for host in ("0.0.0.0", "::", "", "192.168.1.9", "localhost.evil.com"):
+            with self.subTest(host=host):
+                self.assertFalse(security.is_loopback_bind(host))
 
 
 class TestRateLimiter(unittest.TestCase):
+    """The in-process window: what a process without a database counts with,
+    and what every process falls back to when the database is down."""
+
+    def setUp(self):
+        # Pinned rather than assumed: these must exercise _allow_local even if
+        # an earlier test left a database configured.
+        patcher = mock.patch.object(db, "configured", return_value=False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_blocks_after_budget(self):
         limiter = security.RateLimiter(2, 60)
         self.assertTrue(limiter.allow("a"))
@@ -397,13 +239,26 @@ class TestRateLimiter(unittest.TestCase):
         self.assertFalse(limiter.allow("a"))
         self.assertTrue(limiter.allow("b"))
 
+    def test_exhausted_counts_the_window_and_records_nothing(self):
+        clock = [1_000.0]
+        fake_time = types.SimpleNamespace(time=time.time, monotonic=lambda: clock[0])
+        limiter = security.RateLimiter(2, 60)
+        with mock.patch.object(security, "time", fake_time):
+            self.assertFalse(limiter.exhausted("a"))
+            self.assertNotIn("a", limiter._hits, "a peek created a bucket")
+            limiter.allow("a")
+            limiter.allow("a")
+            self.assertTrue(limiter.exhausted("a"))
+            self.assertEqual(len(limiter._hits["a"]), 2)
+            clock[0] = 1_061.0
+            self.assertFalse(limiter.exhausted("a"), "expired hits still counted")
+
     def test_evicts_when_key_cap_reached(self):
         limiter = security.RateLimiter(1, 60, max_keys=2)
         self.assertTrue(limiter.allow("a"))
         self.assertTrue(limiter.allow("b"))
         self.assertTrue(limiter.allow("c"))
         self.assertLessEqual(len(limiter._hits), 2)
-
 
     def test_the_key_being_rate_limited_is_not_the_one_evicted(self):
         """Eviction used to scan every key for the oldest *hit*, under the
@@ -418,6 +273,163 @@ class TestRateLimiter(unittest.TestCase):
         self.assertLessEqual(len(limiter._hits), 2)
         self.assertFalse(limiter.allow("attacker"),
                          "evicting the limited key resets its window")
+
+
+class TestSharedRateLimiter(PgTestCase, unittest.TestCase):
+    """The database-backed window.
+
+    Two RateLimiter instances stand in for two processes: they share nothing
+    in memory, so anything they agree on came through rate_limit_hits. An
+    in-process window multiplies the limit by the number of processes, which
+    on a platform that scales instances on demand is no limit at all.
+    """
+
+    def _hits(self, scope):
+        with db.connection() as conn:
+            row = conn.execute(
+                "SELECT count(*) AS n FROM rate_limit_hits WHERE scope = %s", (scope,)
+            ).fetchone()
+        assert row is not None
+        return row["n"]
+
+    def test_two_processes_with_one_scope_share_one_window(self):
+        first = security.RateLimiter(2, 60, scope="search")
+        second = security.RateLimiter(2, 60, scope="search")
+        self.assertTrue(first.allow("10.0.0.1"))
+        self.assertTrue(second.allow("10.0.0.1"))
+        self.assertFalse(first.allow("10.0.0.1"))
+        self.assertFalse(second.allow("10.0.0.1"))
+        # Per key, still: a neighbour is not punished for someone else's burst.
+        self.assertTrue(second.allow("10.0.0.2"))
+        # Nothing was counted locally, so the agreement is the database's.
+        self.assertEqual(len(first._hits), 0)
+        self.assertEqual(len(second._hits), 0)
+
+    def test_a_refused_request_is_not_recorded(self):
+        """Recording refusals would let a client that keeps hammering grow
+        the table without bound and push its own lockout forward forever."""
+        limiter = security.RateLimiter(2, 60, scope="search")
+        for _ in range(10):
+            limiter.allow("10.0.0.1")
+        self.assertEqual(self._hits("search"), 2)
+
+    def test_different_scopes_do_not_share_a_window(self):
+        """Spending the search budget must not lock a user out of sign-in."""
+        search = security.RateLimiter(1, 60, scope="search")
+        login = security.RateLimiter(1, 60, scope="login")
+        self.assertTrue(search.allow("10.0.0.1"))
+        self.assertFalse(search.allow("10.0.0.1"))
+        self.assertTrue(login.allow("10.0.0.1"))
+
+    def test_the_window_slides_and_expired_hits_are_deleted(self):
+        clock = [1_000.0]
+        fake_time = types.SimpleNamespace(time=lambda: clock[0], monotonic=time.monotonic)
+        limiter = security.RateLimiter(1, 60, scope="ai")
+        with mock.patch.object(security, "time", fake_time):
+            self.assertTrue(limiter.allow("k"))
+            clock[0] = 1_059.0
+            self.assertFalse(limiter.allow("k"), "the hit at t=1000 is still inside 60s")
+            clock[0] = 1_061.0
+            self.assertTrue(limiter.allow("k"), "the window never slid")
+        # The expired hit is gone, not merely ignored: UNLOGGED or not, a
+        # table written on every request must not keep every row forever.
+        self.assertEqual(self._hits("ai"), 1)
+
+    def test_concurrent_requests_cannot_both_take_the_last_slot(self):
+        """Without the advisory lock in rate_limit_hit(), two requests both
+        count max-1 and both get in.
+
+        A real race, at the function's signature: the limiter's own callers
+        queue on a pool that starts with one connection, so they rarely
+        overlapped and the lock's removal went unnoticed 7 runs in 8. Here
+        every caller holds its own connection, opened and warmed up front,
+        and a barrier releases all of them into the same statement at once,
+        several rounds over."""
+        budget, callers, rounds = 4, 12, 5
+        conns = [psycopg.connect(db.database_url(), autocommit=True)
+                 for _ in range(callers)]
+        for conn in conns:
+            self.addCleanup(conn.close)
+            # Compile the plpgsql body on every session first, so no caller
+            # trails the others by its first-call cost.
+            conn.execute("SELECT rate_limit_hit('warm-up', 'k', 0, 60, 1)")
+
+        for round_no in range(rounds):
+            key, now = f"10.0.1.{round_no}", time.time()
+            barrier = threading.Barrier(callers)
+            results: list[bool | None] = [None] * callers
+
+            def hit(index, key=key, now=now, barrier=barrier, results=results):
+                barrier.wait()
+                row = conns[index].execute(
+                    "SELECT rate_limit_hit(%s, %s, %s, %s, %s)",
+                    ("search", key, now, 60.0, budget)).fetchone()
+                results[index] = bool(row and row[0])
+
+            threads = [threading.Thread(target=hit, args=(i,)) for i in range(callers)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=60)
+            with self.subTest(round=round_no):
+                self.assertNotIn(None, results, "a caller never answered")
+                self.assertEqual(results.count(True), budget)
+        self.assertEqual(self._hits("search"), budget * rounds)
+
+    def test_exhausted_peeks_without_recording(self):
+        """Sign-in counts failures only, so it must be able to ask "is this
+        address out of budget?" without that question being a hit."""
+        limiter = security.RateLimiter(2, 60, scope="login")
+        for _ in range(5):
+            self.assertFalse(limiter.exhausted("10.0.0.1"))
+        self.assertEqual(self._hits("login"), 0)
+        self.assertTrue(limiter.allow("10.0.0.1"))
+        self.assertFalse(limiter.exhausted("10.0.0.1"))
+        self.assertTrue(limiter.allow("10.0.0.1"))
+        self.assertTrue(limiter.exhausted("10.0.0.1"))
+        self.assertFalse(limiter.exhausted("10.0.0.2"), "the budget is per key")
+        # Another process sees the same window.
+        self.assertTrue(security.RateLimiter(2, 60, scope="login").exhausted("10.0.0.1"))
+        self.assertEqual(self._hits("login"), 2)
+
+    def test_exhausted_honours_the_sliding_window(self):
+        clock = [1_000.0]
+        fake_time = types.SimpleNamespace(time=lambda: clock[0], monotonic=time.monotonic)
+        limiter = security.RateLimiter(1, 60, scope="login")
+        with mock.patch.object(security, "time", fake_time):
+            self.assertTrue(limiter.allow("k"))
+            clock[0] = 1_059.0
+            self.assertTrue(limiter.exhausted("k"))
+            clock[0] = 1_060.5
+            self.assertFalse(limiter.exhausted("k"), "an expired hit still counted")
+
+    def test_exhausted_falls_back_to_the_in_process_window(self):
+        limiter = security.RateLimiter(1, 60, scope="login")
+        outage = psycopg.OperationalError("server closed the connection")
+        with mock.patch.object(db, "pool", side_effect=outage), \
+                self.assertLogs("modules.security", "WARNING"):
+            self.assertFalse(limiter.exhausted("10.0.0.1"))
+            self.assertTrue(limiter.allow("10.0.0.1"))
+            self.assertTrue(limiter.exhausted("10.0.0.1"))
+
+    def test_a_database_error_falls_back_to_counting_in_process(self):
+        """Failing open would leave paid AI calls unmetered for the length of
+        an outage; failing closed would turn a database blip into an outage
+        of every limited endpoint. It keeps counting, locally."""
+        for label, error in (
+            ("connection lost", psycopg.OperationalError("server closed the connection")),
+            # A saturated pool raises PoolTimeout, which is a psycopg.Error too.
+            ("pool exhausted", psycopg_pool.PoolTimeout("couldn't get a connection")),
+        ):
+            with self.subTest(outage=label):
+                limiter = security.RateLimiter(1, 60, scope="search")
+                # pool() is under both connection() and autocommit(), so this
+                # holds whichever one the limiter checks a connection out with.
+                with mock.patch.object(db, "pool", side_effect=error), \
+                     self.assertLogs("modules.security", "WARNING"):
+                    self.assertTrue(limiter.allow("10.0.0.1"))
+                    self.assertFalse(limiter.allow("10.0.0.1"), "failed open")
+                self.assertIn("10.0.0.1", limiter._hits)
 
 
 class TestDocsHygiene(unittest.TestCase):
@@ -457,41 +469,6 @@ class TestDocsHygiene(unittest.TestCase):
             with open(os.path.join(self.ROOT, name), encoding="utf-8") as fh:
                 hit = pattern.search(fh.read())
             self.assertIsNone(hit, f"{name}: possible credential {hit.group(0) if hit else ''}")
-
-
-class TestAnEmptyTokenFileSaysWhatIsWrong(unittest.TestCase):
-    """An existing-but-empty token file fell through the `if existing:`
-    guard into the create path, O_EXCL raised FileExistsError, the re-read
-    was still empty, and the bare `raise` sent it out of create_app. Every
-    boot then died with a traceback saying "file exists" when the actual
-    problem is "file is empty" -- and nothing told the operator that
-    deleting a zero-byte file is the fix. A volume provisioned with
-    `touch`, or a write truncated by a full disk, gets here."""
-
-    def test_it_exits_with_a_reason_rather_than_an_errno(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = os.path.join(tmp, ".vulnsight_api_token")
-            open(path, "w").close()          # exists, empty
-            with self.assertRaises(SystemExit) as caught:
-                security._load_or_create_token(path)
-        message = str(caught.exception)
-        self.assertIn("empty", message)
-        self.assertIn(path, message)
-        self.assertIn("Delete it", message)
-
-    def test_a_file_with_a_token_in_it_is_still_used(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = os.path.join(tmp, ".vulnsight_api_token")
-            with open(path, "w", encoding="utf-8") as fh:
-                fh.write("a-real-token\n")
-            self.assertEqual(security._load_or_create_token(path), "a-real-token")
-
-    def test_a_missing_file_is_created(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = os.path.join(tmp, ".vulnsight_api_token")
-            token = security._load_or_create_token(path)
-            self.assertTrue(token)
-            self.assertEqual(oct(os.stat(path).st_mode)[-3:], "600")
 
 
 if __name__ == "__main__":

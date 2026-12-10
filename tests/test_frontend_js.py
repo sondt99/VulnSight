@@ -92,9 +92,8 @@ class TestFrontendJavaScript(unittest.TestCase):
         """Every [hidden] in this app is hidden by one declaration. The UA
         stylesheet's own `[hidden] { display: none }` loses to any rule with
         a class selector, and several components set display: .combo-list is
-        flex, .auth-gate is flex, .cat is grid. Without this rule the CWE
-        popup stays painted with hidden=true on it, and the auth scrim
-        covers the whole app permanently.
+        flex, .cat is grid. Without this rule the CWE popup stays painted
+        with hidden=true on it.
 
         No test referenced it, and the browser assertions that would have
         noticed were reading el.hidden -- the attribute, which is true
@@ -455,12 +454,13 @@ class TestTheCardSaysThingsInWords(unittest.TestCase):
 
 class TestTheAuditLooksAtTheSurfacesPeopleUse(unittest.TestCase):
     """tools/design_audit.py measured fourteen states, every one of them
-    the page at rest. Four surfaces that float above it -- the filter
-    drawer, the CWE list, a toast and the auth gate -- plus the recent
-    searches panel were never opened, so nothing had ever checked what
-    they composite onto. The drawer is the worst of those: below 1180px it
-    is the only way to reach the controls, and its rules live solely
-    inside a media query, so no state could reach them."""
+    the page at rest. The surfaces that float above it -- the filter
+    drawer, the CWE list, a toast -- and the recent searches panel were
+    never opened, so nothing had ever checked what they composite onto.
+    The drawer is the worst of those: below 1180px it is the only way to
+    reach the controls, and its rules live solely inside a media query, so
+    no state could reach them. (The token gate was one of these too; it
+    went when signing in became a page of its own.)"""
 
     def _audit(self):
         root = os.path.dirname(STATIC_DIR)
@@ -474,7 +474,7 @@ class TestTheAuditLooksAtTheSurfacesPeopleUse(unittest.TestCase):
         self.assertEqual(
             covered, set(audit.OVERLAYS),
             "an opener exists that no state uses, or the reverse")
-        for wanted in ("drawer", "combo", "toast", "gate", "history"):
+        for wanted in ("drawer", "combo", "toast", "history"):
             with self.subTest(surface=wanted):
                 self.assertIn(wanted, covered)
 
@@ -683,7 +683,7 @@ class TestProseHasAMeasure(unittest.TestCase):
     deciding an advisory matters. It ran the full width of the card: 150
     characters a line at 1440px and 186 at 1920, against the 45-80 a reader
     can track without losing the return sweep. The API reference's endpoint
-    prose ran 145.
+    prose ran 145, and its sign-in note 159.
 
     The cap is in `ch`, which is the width of a zero -- far wider than the
     average glyph in a proportional face -- so the stylesheet alone cannot
@@ -694,7 +694,7 @@ class TestProseHasAMeasure(unittest.TestCase):
     def test_every_prose_block_declares_a_measure(self):
         checked = 0
         for sheet, selectors in (("style.css", (".desc",)),
-                                 ("apidocs.css", (".desc", ".lede"))):
+                                 ("apidocs.css", (".desc", ".lede", ".note"))):
             with open(os.path.join(STATIC_DIR, sheet), encoding="utf-8") as fh:
                 css = re.sub(r"/\*.*?\*/", "", fh.read(), flags=re.S)
             for selector in selectors:
@@ -709,7 +709,7 @@ class TestProseHasAMeasure(unittest.TestCase):
                         f"{sheet} {selector} has no measure, so it runs as "
                         "wide as its container")
                     checked += 1
-        self.assertEqual(checked, 3,
+        self.assertEqual(checked, 4,
                          "a prose block stopped being checked at all")
 
     def test_the_audit_still_fails_on_an_unreadable_line(self):

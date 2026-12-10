@@ -2,38 +2,53 @@
 #
 #   cp .env.example .env          # optional AI / NVD keys
 #   GH_TOKEN=$(gh auth token) docker compose up --build
+#   docker compose exec vulnsight python -m modules.admin user add you@example.com
 #   open http://127.0.0.1:5000
 #
-# The published port is loopback-only. Gunicorn still binds 0.0.0.0 inside
-# the container, so if .env has AI/GitHub keys and no VULNSIGHT_API_TOKEN,
-# the app generates one (data volume: .vulnsight_api_token) and the UI
-# will ask for it. To listen on the LAN, change the ports bind and set
-# VULNSIGHT_API_TOKEN yourself.
+# All state lives in PostgreSQL. By default this file starts one (`db`) and
+# points the app at it. To use a hosted database instead (Neon, Supabase),
+# set DATABASE_URL in .env or the shell -- compose interpolates it below --
+# and `db` simply idles.
+#
+# The published port is loopback-only. Every page and API call requires a
+# signed-in session or a bearer token, so widening the bind exposes a
+# sign-in page; set VULNSIGHT_PUBLIC_HOST to the name browsers use so the
+# CSRF check accepts their POSTs.
 #
 # GHSA fetches go through `gh`. A host `gh auth login` keeps the token in the
 # OS keyring, which the container cannot read — export GH_TOKEN (or put it in
 # .env) instead of mounting ~/.config/gh.
-#
-# Persist the SQLite cache / OSV bulk zips:
-#   docker volume inspect vulnsight_vulnsight-data
-# Or bind-mount by replacing the named volume with:  ./data:/data
 
 services:
+  db:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: vulnsight
+      POSTGRES_PASSWORD: vulnsight
+      POSTGRES_DB: vulnsight
+    volumes:
+      - vulnsight-pg:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "vulnsight"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
   vulnsight:
     build: .
     image: vulnsight:local
+    depends_on:
+      db:
+        condition: service_healthy
     ports:
       - "127.0.0.1:${PORT:-5000}:5000"
     env_file:
       - path: .env
         required: false
     environment:
-      # HOST is read only by `python app.py`; the image runs gunicorn, so
-      # VULNSIGHT_BIND is what tells the app what it is actually bound to.
       HOST: "0.0.0.0"
-      VULNSIGHT_BIND: "0.0.0.0"
       PORT: "5000"
-      VULNSIGHT_DATA_DIR: /data
+      DATABASE_URL: ${DATABASE_URL:-postgresql://vulnsight:vulnsight@db:5432/vulnsight}
       GH_TOKEN: ${GH_TOKEN:-}
       # Preferred over GH_TOKEN above: a value in `environment` is visible
       # in `docker inspect`, /proc/1/environ and `docker compose config`,
@@ -45,10 +60,17 @@ services:
       #   GH_TOKEN= GH_TOKEN_FILE=/run/secrets/gh_token docker compose up
       #
       # Uncomment the `secrets:` blocks below to use the compose-native
-      # form, which mounts it 0400 in a tmpfs.
+      # form, which mounts it 0400 in a tmpfs. DATABASE_URL_FILE and
+      # VULNSIGHT_SECRET_KEY_FILE work the same way, and a *_FILE that is
+      # set wins over the plain variable (the entrypoint reads it last).
       GH_TOKEN_FILE: ${GH_TOKEN_FILE:-}
-    volumes:
-      - vulnsight-data:/data
+      DATABASE_URL_FILE: ${DATABASE_URL_FILE:-}
+      # Decrypts the AI keys stored in the database. Here as well as in
+      # .env (env_file above) so `VULNSIGHT_SECRET_KEY=... docker compose up`
+      # works the way GH_TOKEN does; the _FILE form keeps it out of
+      # `docker inspect`.
+      VULNSIGHT_SECRET_KEY: ${VULNSIGHT_SECRET_KEY:-}
+      VULNSIGHT_SECRET_KEY_FILE: ${VULNSIGHT_SECRET_KEY_FILE:-}
     init: true
     healthcheck:
       test:
@@ -74,4 +96,4 @@ services:
 #     GH_TOKEN_FILE: /run/secrets/gh_token
 
 volumes:
-  vulnsight-data:
+  vulnsight-pg:

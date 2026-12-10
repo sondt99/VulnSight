@@ -5,21 +5,27 @@ organised by subsystem (HTTP layer, search pipeline, source clients, AI
 classifier, taxonomy, frontend), and the files that decide how the app is
 actually launched belong to none of them. They are also the most
 security-relevant files in the repo after `modules/security.py`: they choose
-the bind address, the user, and what else is in an image that holds a GitHub
-token and AI keys.
+the bind address, the user, the database the app trusts with every piece of
+state, and what else is in an image that holds a GitHub token.
 """
 
+import json
 import os
 import re
 import shutil
 import subprocess
-import tempfile
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# Placeholder values for subprocesses. Each one gets a minimal environment:
+# this process's os.environ holds whatever the developer's .env put there,
+# which is usually the production DATABASE_URL.
+FAKE_DSN = "postgresql://vs:pw@db.example.invalid:5432/vulnsight"
 
 
 def _read(name):
@@ -38,35 +44,57 @@ def _read_directives(name):
                       if not line.lstrip().startswith("#"))
 
 
-class TestTheImageDeclaresItsOwnBind(unittest.TestCase):
-    """`HOST` is read by `app.py`'s `__main__` only. The shipped CMD is
-    gunicorn, which never runs it, so nothing calls `declare_self_bind()` and
-    the "is this exposed, and is a token therefore mandatory?" decision fell
-    through to a default. The answer was right; nothing in the image said so,
-    and a change to that default would have moved a security decision
-    silently."""
+def _compose_service(name):
+    """One service's block of docker-compose.yml, comments dropped.
 
-    def test_the_dockerfile_states_the_bind_it_chose(self):
-        dockerfile = _read("Dockerfile")
-        self.assertRegex(dockerfile, r"VULNSIGHT_BIND=0\.0\.0\.0",
-                         "the image binds 0.0.0.0 but does not declare it")
-        self.assertRegex(dockerfile, r"--bind[\"', ]+0\.0\.0\.0:",
-                         "the CMD no longer binds 0.0.0.0; re-check the declaration")
+    No YAML parser ships with the app, so this reads the block by its
+    indentation; `test_compose_accepts_the_file` has compose itself parse it.
+    """
+    lines = _read_directives("docker-compose.yml").splitlines()
+    header = f"  {name}:"
+    if header not in lines:
+        raise AssertionError(f"docker-compose.yml has no `{name}` service")
+    block = []
+    for line in lines[lines.index(header) + 1:]:
+        if line.strip() and len(line) - len(line.lstrip()) <= 2:
+            break
+        block.append(line)
+    return "\n".join(block)
 
-    def test_compose_states_the_same_bind(self):
-        compose = _read("docker-compose.yml")
-        self.assertIn('VULNSIGHT_BIND: "0.0.0.0"', compose)
 
+def _minimal_env(**extra):
+    return {"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "HOME": os.environ.get("HOME", "/tmp"), **extra}
+
+
+def _have_compose():
+    if shutil.which("docker") is None:
+        return False
+    try:
+        return subprocess.run(["docker", "compose", "version"], capture_output=True,
+                              timeout=30).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+class TestTheImageAndItsBind(unittest.TestCase):
     def test_compose_publishes_to_loopback_only(self):
-        """Every doc promises the published port is loopback-only. If that
-        ever becomes 0.0.0.0, the token stops being optional."""
-        compose = _read("docker-compose.yml")
-        ports = re.findall(r'^\s*-\s*"([^"]+)"', compose, re.M)
+        """Sign-in is mandatory, so a wider bind exposes a sign-in page, not
+        the operator's credentials. Loopback is still the default every doc
+        promises, and the login rate limit should not be the only thing
+        between the LAN and a password guess unless the operator chose that."""
+        ports = re.findall(r'^\s*-\s*"([^"]+)"', _compose_service("vulnsight"), re.M)
         self.assertTrue(ports, "no published ports found")
         for mapping in ports:
             self.assertTrue(
                 mapping.startswith("127.0.0.1:"),
                 f"published port {mapping!r} is not loopback-only")
+
+    def test_the_database_is_not_published(self):
+        """The bundled Postgres has a well-known password and holds password
+        hashes and encrypted AI keys. The app reaches it over the compose
+        network; nothing on the host needs to."""
+        self.assertNotRegex(_compose_service("db"), r"^\s*ports:", re.M)
 
     def test_the_container_runs_as_a_non_root_user(self):
         dockerfile = _read("Dockerfile")
@@ -75,27 +103,112 @@ class TestTheImageDeclaresItsOwnBind(unittest.TestCase):
         self.assertNotIn("root", users)
         self.assertEqual(users[-1], "vulnsight")
 
-    def test_one_worker_because_the_limiter_is_per_process(self):
-        """The rate limiter and the job pool are per process, and the docs
-        say so. More than one worker silently multiplies every limit."""
-        dockerfile = _read("Dockerfile")
-        match = re.search(r'"--workers",\s*"(\d+)"', dockerfile)
-        self.assertIsNotNone(match, "the worker count is no longer pinned")
-        assert match is not None
-        self.assertEqual(match.group(1), "1")
-
     def test_the_build_tool_is_not_left_in_the_shipped_image(self):
         """curl exists only to fetch the gh keyring at build time. An image
-        that holds a GitHub token and AI keys should not also ship a
-        general-purpose HTTP client."""
+        that holds a GitHub token should not also ship a general-purpose
+        HTTP client."""
         dockerfile = _read("Dockerfile")
         self.assertIn("apt-get purge -y --auto-remove curl", dockerfile)
 
 
+class TestComposeRunsItsOwnDatabase(unittest.TestCase):
+    """All state lives in PostgreSQL, so a stock `docker compose up` has to
+    bring one up, wait for it, and point the app at it."""
+
+    def test_the_db_service_is_postgres_18_with_its_data_on_a_named_volume(self):
+        """The image major and the mount path change together: the 18 images
+        keep PGDATA in a versioned directory under /var/lib/postgresql, so a
+        mount at the pre-18 path would leave the data in an anonymous volume
+        that the next `docker compose down` throws away."""
+        db = _compose_service("db")
+        self.assertRegex(db, r"image:\s*postgres:18-alpine\b")
+        self.assertRegex(db, r"(?m)^\s*-\s*vulnsight-pg:/var/lib/postgresql\s*$")
+        self.assertRegex(_read_directives("docker-compose.yml"),
+                         r"(?m)^volumes:\n\s+vulnsight-pg:")
+
+    def test_the_db_reports_healthy_only_once_it_accepts_connections(self):
+        self.assertRegex(_compose_service("db"),
+                         r"healthcheck:\s*\n\s*test:.*pg_isready")
+
+    def test_the_app_waits_for_a_healthy_database(self):
+        """Plain `depends_on: [db]` waits only for the container to start.
+        create_app() migrates on boot, so the app would crash-loop through
+        Postgres's first-run initialisation."""
+        self.assertRegex(
+            _compose_service("vulnsight"),
+            r"depends_on:\s*\n\s+db:\s*\n\s+condition:\s*service_healthy")
+
+    def test_database_url_defaults_to_the_db_service_and_stays_overridable(self):
+        """Overridable, so a hosted database is one line in .env. The default
+        must use the credentials the db service is created with, or a stock
+        `docker compose up` fails authentication."""
+        match = re.search(
+            r"DATABASE_URL:\s*\$\{DATABASE_URL:-postgresql://([^:]+):([^@]+)"
+            r"@db:5432/([^}\s]+)\}",
+            _compose_service("vulnsight"))
+        self.assertIsNotNone(match, "DATABASE_URL does not default to the db service")
+        assert match is not None
+        db = _compose_service("db")
+        for env_name, value in zip(("POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_DB"),
+                                   match.groups()):
+            with self.subTest(setting=env_name):
+                self.assertRegex(db, rf"(?m)^\s*{env_name}:\s*{re.escape(value)}\s*$")
+
+    @unittest.skipUnless(_have_compose(), "docker compose not installed")
+    def test_compose_accepts_the_file(self):
+        """The checks above read text; compose is the only real parser. Run
+        in an empty directory so no .env -- and no real DATABASE_URL -- is
+        interpolated into the model."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "docker-compose.yml")
+            shutil.copy(os.path.join(ROOT, "docker-compose.yml"), path)
+            proc = subprocess.run(
+                ["docker", "compose", "-f", path, "config", "--format", "json"],
+                cwd=tmp, env=_minimal_env(), capture_output=True, text=True, timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        model = json.loads(proc.stdout)
+        app = model["services"]["vulnsight"]
+        self.assertEqual(app["environment"]["DATABASE_URL"],
+                         "postgresql://vulnsight:vulnsight@db:5432/vulnsight")
+        self.assertEqual(app["depends_on"]["db"]["condition"], "service_healthy")
+        self.assertTrue(all(p.get("host_ip") == "127.0.0.1" for p in app["ports"]))
+        self.assertNotIn("ports", model["services"]["db"])
+
+    @unittest.skipUnless(_have_compose(), "docker compose not installed")
+    def test_the_secret_variables_reach_the_container(self):
+        """The comment promised DATABASE_URL_FILE and VULNSIGHT_SECRET_KEY_FILE
+        "work the same way" as GH_TOKEN_FILE, but neither was in
+        `environment:`, so a value set in the shell never reached the
+        entrypoint that reads it."""
+        passed = {"DATABASE_URL_FILE": "/run/secrets/dsn",
+                  "VULNSIGHT_SECRET_KEY": "from-the-shell",
+                  "VULNSIGHT_SECRET_KEY_FILE": "/run/secrets/key"}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "docker-compose.yml")
+            shutil.copy(os.path.join(ROOT, "docker-compose.yml"), path)
+            proc = subprocess.run(
+                ["docker", "compose", "-f", path, "config", "--format", "json"],
+                cwd=tmp, env=_minimal_env(**passed), capture_output=True, text=True,
+                timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        environment = json.loads(proc.stdout)["services"]["vulnsight"]["environment"]
+        for name, value in passed.items():
+            with self.subTest(variable=name):
+                self.assertEqual(environment.get(name), value)
+
+    def test_every_secret_the_entrypoint_reads_from_a_file_is_passed_through(self):
+        """Read from the file, so it also holds where compose is not installed."""
+        service = _compose_service("vulnsight")
+        for name in ("GH_TOKEN_FILE", "DATABASE_URL_FILE",
+                     "VULNSIGHT_SECRET_KEY", "VULNSIGHT_SECRET_KEY_FILE"):
+            with self.subTest(variable=name):
+                self.assertRegex(service, rf"(?m)^\s+{name}:\s*\$\{{{name}:-\}}\s*$")
+
+
 class TestTheEntrypointAndLauncher(unittest.TestCase):
     def test_both_shell_scripts_fail_fast(self):
-        """Without `set -e` a failed mkdir or pip install is a warning and
-        the server starts anyway, in a state nobody chose."""
+        """Without `set -e` a failed migration or pip install is a warning
+        and the server starts anyway, in a state nobody chose."""
         for name in ("docker-entrypoint.sh", "run.sh"):
             with self.subTest(script=name):
                 head = _read(name).splitlines()[:5]
@@ -111,7 +224,7 @@ class TestTheEntrypointAndLauncher(unittest.TestCase):
         self.assertIn('exec "$@"', _read("docker-entrypoint.sh"))
 
     def test_run_sh_protects_a_dotenv_it_finds(self):
-        """.env holds the GitHub and AI tokens in plain text."""
+        """.env holds the database URL and the GitHub and AI tokens."""
         self.assertIn("chmod 600 .env", _read("run.sh"))
 
     @unittest.skipUnless(
@@ -128,30 +241,121 @@ class TestTheEntrypointAndLauncher(unittest.TestCase):
                                  f"{name} does not parse:\n{proc.stderr}")
 
 
+class TestTheEntrypointNeedsADatabase(unittest.TestCase):
+    """The real entrypoint, run with `sh`. GH_TOKEN is set so it never
+    shells out to `gh`, and the "server" is a one-line command that records
+    what it was started with."""
+
+    def _run(self, tmp, **env):
+        marker = os.path.join(tmp, "started")
+        command = ('printf "%s|%s" "${DATABASE_URL:-}" "${VULNSIGHT_SECRET_KEY:-}" > '
+                   f'"{marker}"')
+        proc = subprocess.run(
+            ["sh", os.path.join(ROOT, "docker-entrypoint.sh"), "sh", "-c", command],
+            cwd=tmp, env=_minimal_env(GH_TOKEN="dummy", **env),
+            capture_output=True, text=True, timeout=30)
+        started = None
+        if os.path.exists(marker):
+            with open(marker, encoding="utf-8") as fh:
+                started = fh.read()
+        return proc, started
+
+    def test_it_refuses_to_start_without_a_database_url(self):
+        """Booting without one fails later, inside gunicorn, as a traceback
+        per worker. Saying so before exec is the readable version."""
+        with tempfile.TemporaryDirectory() as tmp:
+            proc, started = self._run(tmp)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("DATABASE_URL is not set", proc.stdout + proc.stderr)
+        self.assertIsNone(started, "the server was started anyway")
+
+    def test_database_url_and_secret_key_can_come_from_files(self):
+        """Both are credentials: the URL carries the database password, the
+        key decrypts every stored AI key. Neither should have to sit in
+        `environment`, where `docker inspect` shows it."""
+        with tempfile.TemporaryDirectory() as tmp:
+            dsn_file = os.path.join(tmp, "dsn")
+            key_file = os.path.join(tmp, "key")
+            # Trailing newlines, as `echo value > file` writes them; a DSN
+            # with "\n" on the end is not a DSN libpq will parse.
+            with open(dsn_file, "w", encoding="utf-8") as fh:
+                fh.write(FAKE_DSN + "\n")
+            with open(key_file, "w", encoding="utf-8") as fh:
+                fh.write("not-a-real-key\n")
+            proc, started = self._run(tmp, DATABASE_URL_FILE=dsn_file,
+                                      VULNSIGHT_SECRET_KEY_FILE=key_file)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(started, f"{FAKE_DSN}|not-a-real-key")
+        output = proc.stdout + proc.stderr
+        self.assertIn("DATABASE_URL: loaded from a file", output)
+        self.assertNotIn(FAKE_DSN, output, "the entrypoint echoed the DSN")
+        self.assertNotIn("not-a-real-key", output, "the entrypoint echoed the key")
+
+    def test_a_secret_file_wins_over_the_plain_variable(self):
+        """compose always sets DATABASE_URL (to its own db service), so a
+        DATABASE_URL_FILE only works if the entrypoint lets the file win."""
+        other = "postgresql://from:file@db.example.invalid:5432/other"
+        with tempfile.TemporaryDirectory() as tmp:
+            dsn_file = os.path.join(tmp, "dsn")
+            with open(dsn_file, "w", encoding="utf-8") as fh:
+                fh.write(other + "\n")
+            proc, started = self._run(tmp, DATABASE_URL=FAKE_DSN, DATABASE_URL_FILE=dsn_file,
+                                      VULNSIGHT_SECRET_KEY="", VULNSIGHT_SECRET_KEY_FILE="")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(started, f"{other}|")
+
+    def test_an_unreadable_secret_file_stops_the_container(self):
+        """Falling through would start the app with no credential and a
+        confusing failure several minutes later."""
+        with tempfile.TemporaryDirectory() as tmp:
+            proc, started = self._run(
+                tmp, DATABASE_URL=FAKE_DSN,
+                VULNSIGHT_SECRET_KEY_FILE=os.path.join(tmp, "missing"))
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("cannot be read", proc.stdout + proc.stderr)
+        self.assertIsNone(started)
+
+
 class TestBothPagesHaveTheSameHead(unittest.TestCase):
-    """There are two rendered templates. Everything that is a property of
-    "a VulnSight page" rather than of one page has to be on both, or the
-    second one quietly degrades -- which is what happened: index.html got a
-    favicon and apidocs.html did not, so every first load of /api/docs
-    logged a 404."""
+    """Everything that is a property of "a VulnSight page" rather than of
+    one page has to be on every rendered template, or the newest one quietly
+    degrades -- which is what happened: index.html got a favicon and
+    apidocs.html did not, so every first load of /api/docs logged a 404."""
 
-    TEMPLATES = ("templates/index.html", "templates/apidocs.html")
+    TEMPLATES = tuple(sorted(
+        os.path.join("templates", name)
+        for name in os.listdir(os.path.join(ROOT, "templates"))
+        if name.endswith(".html")))
 
-    def test_both_declare_an_icon(self):
+    def test_the_sign_in_page_is_one_of_them(self):
+        """Sign-in is the first page every visitor sees now."""
+        self.assertIn(os.path.join("templates", "login.html"), self.TEMPLATES)
+        self.assertGreaterEqual(len(self.TEMPLATES), 3)
+
+    def test_every_page_declares_an_icon(self):
         for name in self.TEMPLATES:
             with self.subTest(template=name):
                 self.assertIn('rel="icon"', _read(name),
                               f"{name} leaves the browser to guess /favicon.ico")
 
-    def test_both_declare_charset_viewport_and_description(self):
+    def test_every_page_declares_charset_viewport_and_theme(self):
         for name in self.TEMPLATES:
             source = _read(name)
-            for needle in ('charset="utf-8"', 'name="viewport"',
-                           'name="description"', 'name="theme-color"'):
+            for needle in ('charset="utf-8"', 'name="viewport"', 'name="theme-color"'):
                 with self.subTest(template=name, meta=needle):
                     self.assertIn(needle, source)
 
-    def test_both_declare_a_language(self):
+    def test_every_indexable_page_has_a_description(self):
+        # A noindex page (sign-in) is never shown in a result list, so a
+        # description there would be text nobody reads.
+        for name in self.TEMPLATES:
+            source = _read(name)
+            if re.search(r'name="robots"\s+content="[^"]*noindex', source):
+                continue
+            with self.subTest(template=name):
+                self.assertIn('name="description"', source)
+
+    def test_every_page_declares_a_language(self):
         for name in self.TEMPLATES:
             with self.subTest(template=name):
                 self.assertIn('<html lang="en"', _read(name))
@@ -163,8 +367,10 @@ class TestBothPagesHaveTheSameHead(unittest.TestCase):
 class TestEveryKnobIsDocumented(unittest.TestCase):
     """`tests/test_docs.py` checks that every documented env var exists in
     the code. It never checked the other direction, so a new knob could ship
-    read-by-the-code and documented nowhere -- which is how an operator ends
-    up unable to find the setting that governs whether a token is required."""
+    read-by-the-code and documented nowhere."""
+
+    _NAMES = (r"VULNSIGHT_[A-Z_]+|AI_[A-Z_]+|NVD_API_KEY|GH_TOKEN|GITHUB_TOKEN"
+              r"|CVE_AI_PROVIDER|MAX_REQUEST_BYTES|DATABASE_URL")
 
     def _env_vars_in_code(self):
         source = _read("app.py")
@@ -174,35 +380,44 @@ class TestEveryKnobIsDocumented(unittest.TestCase):
                 source += _read(os.path.join("modules", name))
         # os.environ.get("X") / os.environ["X"] / env_int("X", ...)
         return set(re.findall(
-            r'(?:environ\.get\(|environ\[|env_int\(|env_float\(|getenv\()\s*["\']'
-            r'(VULNSIGHT_[A-Z_]+|AI_[A-Z_]+|NVD_API_KEY|GH_TOKEN|GITHUB_TOKEN'
-            r'|CVE_AI_PROVIDER|MAX_REQUEST_BYTES)["\']', source))
+            r'(?:environ\.get\(|environ\[|env_int\(|env_float\(|env_flag\(|getenv\()'
+            r'\s*["\'](' + self._NAMES + r')["\']', source))
 
     def test_every_env_var_the_code_reads_is_documented(self):
         documented = set()
         for name in ("docs/configuration.md", ".env.example", "README.md"):
-            documented |= set(re.findall(
-                r"(VULNSIGHT_[A-Z_]+|AI_[A-Z_]+|NVD_API_KEY|GH_TOKEN"
-                r"|GITHUB_TOKEN|CVE_AI_PROVIDER|MAX_REQUEST_BYTES)",
-                _read(name)))
+            documented |= set(re.findall(self._NAMES, _read(name)))
         undocumented = sorted(self._env_vars_in_code() - documented)
         self.assertEqual(
             undocumented, [],
             f"the code reads these and no doc mentions them: {undocumented}")
 
-    def test_the_bind_knob_is_documented_where_an_operator_will_look(self):
-        """It decides whether an API token is mandatory. Of all of them this
-        is the one that must not be folklore."""
-        config = _read("docs/configuration.md")
-        self.assertIn("VULNSIGHT_BIND", config)
+    def test_the_required_settings_are_in_the_env_example(self):
+        """The scan above cannot see VULNSIGHT_SECRET_KEY: crypto.py reads it
+        through a constant. Both settings are required, and .env.example is
+        what an operator copies, so both have to be there -- with the command
+        that generates the key."""
+        example = _read(".env.example")
+        self.assertIn("DATABASE_URL", example)
+        self.assertIn("VULNSIGHT_SECRET_KEY", example)
+        self.assertIn("modules.admin secret-key", example)
+
+    def test_the_first_account_is_documented_where_a_deploy_starts(self):
+        """Sign-in is mandatory, so a fresh deploy is a locked door until an
+        account exists. The command has to be where the operator looks
+        first, not only in docs/."""
+        for name in (".env.example", "docker-compose.yml"):
+            with self.subTest(file=name):
+                self.assertIn("modules.admin user add", _read(name))
 
 
 class TestTheImageDoesNotTrustItsOwnRuntimeUser(unittest.TestCase):
     """`chown -R vulnsight:vulnsight /app /data` made the application source
     writable by the account the app runs as. The app imports from /app, so
-    any file-write primitive -- a traversal in a cache or report path, an
-    archive extraction -- became persistent code execution that survives a
-    restart. /data is the volume and needs to be writable; /app does not."""
+    any file-write primitive -- a traversal in a report path, an archive
+    extraction -- became persistent code execution that survives a restart.
+    Now that every piece of state is in PostgreSQL, nothing in the image
+    needs to be writable by that account at all."""
 
     def test_app_is_not_chowned_to_the_runtime_user(self):
         self.assertNotRegex(
@@ -210,12 +425,21 @@ class TestTheImageDoesNotTrustItsOwnRuntimeUser(unittest.TestCase):
             r"chown\s+-R\s+vulnsight:vulnsight[^\n]*\s/app",
             "/app is writable by the user the app runs as")
 
-    def test_data_is_still_writable(self):
-        self.assertRegex(_read_directives("Dockerfile"),
-                         r"chown\s+-R\s+vulnsight:vulnsight[^\n]*/data")
+    def test_app_is_owned_by_root(self):
+        self.assertRegex(_read_directives("Dockerfile"), r"chown\s+-R\s+root:root\s+/app")
 
     def test_group_and_other_write_are_stripped_from_app(self):
         self.assertIn("chmod -R go-w /app", _read_directives("Dockerfile"))
+
+    def test_the_image_keeps_no_local_state(self):
+        """A VOLUME makes `docker run` create an anonymous volume each time,
+        and any state written there diverges per container -- the exact
+        split PostgreSQL replaced. The data-dir knob is gone with it."""
+        dockerfile = _read_directives("Dockerfile")
+        self.assertNotRegex(dockerfile, r"(?m)^VOLUME\b")
+        self.assertNotIn("/data", dockerfile)
+        self.assertNotIn("VULNSIGHT_DATA_DIR", dockerfile)
+        self.assertNotIn("VULNSIGHT_DATA_DIR", _read_directives("docker-compose.yml"))
 
     def test_the_gh_apt_source_is_not_left_in_the_image(self):
         """The keyring and the sources.list entry exist to install gh at
@@ -228,21 +452,30 @@ class TestTheImageDoesNotTrustItsOwnRuntimeUser(unittest.TestCase):
 class TestDependenciesArePinnedExactly(unittest.TestCase):
     """A range plus Docker layer caching ships a stale wheel forever: the
     `pip install` layer is keyed on requirements.txt, which never changes,
-    so a rebuild after a Flask security release installs nothing new -- into
-    an image that holds a GitHub token and AI keys. Two builds from one
-    commit were also not reproducible."""
+    so a rebuild after a security release installs nothing new. Two builds
+    from one commit were also not reproducible."""
+
+    def _requirements(self):
+        return [line.strip() for line in _read("requirements.txt").splitlines()
+                if line.strip() and not line.strip().startswith("#")]
 
     def test_every_requirement_is_an_exact_version(self):
-        for line in _read("requirements.txt").splitlines():
-            line = line.strip()
-            if not line or line.startswith("#"):
-                continue
+        for line in self._requirements():
             with self.subTest(requirement=line):
                 self.assertRegex(
-                    line, r"^[A-Za-z0-9_.\-]+==[0-9][^,]*$",
+                    line, r"^[A-Za-z0-9_.\-]+(\[[A-Za-z0-9_,.\-]+\])?==[0-9][^,]*$",
                     "pin this exactly; a range cannot invalidate the layer")
                 self.assertNotIn(">", line)
                 self.assertNotIn("<", line)
+
+    def test_the_storage_and_crypto_dependencies_are_pinned(self):
+        """`psycopg[binary]`, not bare `psycopg`: the slim image has no
+        libpq, and bare psycopg cannot load without one. cryptography is the
+        AES-GCM for stored AI keys; the standard library has no AEAD."""
+        names = {line.partition("==")[0] for line in self._requirements()}
+        for name in ("psycopg[binary]", "psycopg-pool", "cryptography"):
+            with self.subTest(requirement=name):
+                self.assertIn(name, names)
 
     def test_gunicorn_is_pinned_too(self):
         self.assertRegex(_read("Dockerfile"), r'"gunicorn==[0-9]')
@@ -251,23 +484,20 @@ class TestDependenciesArePinnedExactly(unittest.TestCase):
 class TestCredentialsNeedNotLiveInTheEnvironment(unittest.TestCase):
     """A value in `environment` is visible in `docker inspect`, in
     /proc/1/environ, in a crash dump and in `docker compose config` -- the
-    last being the first thing anyone pastes into a bug report. The app
-    already writes its own token to a 0600 file, so the file-based pattern
-    exists; the entrypoint now accepts it for the inbound ones too."""
+    last being the first thing anyone pastes into a bug report. The
+    entrypoint accepts the *_FILE form for every credential instead."""
 
     def test_the_entrypoint_reads_every_credential_from_a_file_if_asked(self):
-        entrypoint = _read("docker-entrypoint.sh")
+        # The loop's own list: DATABASE_URL also appears in the "not set"
+        # check further down, so a substring test passed with it missing here.
+        match = re.search(r"for var in ([^;]+); do", _read("docker-entrypoint.sh"))
+        self.assertIsNotNone(match, "the *_FILE loop is gone")
+        assert match is not None
+        loop_vars = set(match.group(1).replace("\\", " ").split())
         for var in ("GH_TOKEN", "GITHUB_TOKEN", "NVD_API_KEY", "AI_TOKEN",
-                    "VULNSIGHT_API_TOKEN"):
+                    "VULNSIGHT_API_TOKEN", "DATABASE_URL", "VULNSIGHT_SECRET_KEY"):
             with self.subTest(var=var):
-                self.assertIn(var, entrypoint)
-        self.assertIn("_FILE", entrypoint)
-
-    def test_an_unreadable_secret_file_stops_the_container(self):
-        """Falling through would start the app with no credential and a
-        confusing auth failure several minutes later."""
-        self.assertRegex(_read("docker-entrypoint.sh"),
-                         r"cannot be read[\s\S]{0,80}exit 1")
+                self.assertIn(var, loop_vars)
 
     def test_the_secret_value_is_never_echoed(self):
         entrypoint = _read_directives("docker-entrypoint.sh")
@@ -279,8 +509,13 @@ class TestCredentialsNeedNotLiveInTheEnvironment(unittest.TestCase):
                 self.assertNotIn("$(cat", stripped)
 
     def test_the_image_still_declares_a_healthcheck_of_its_own(self):
-        """compose has one; `docker run` does not read compose."""
-        self.assertIn("HEALTHCHECK", _read("Dockerfile"))
+        """compose has one; `docker run` does not read compose. Both must
+        probe a route that answers without a session, or the container
+        reports unhealthy forever now that sign-in is mandatory."""
+        dockerfile = _read("Dockerfile")
+        self.assertIn("HEALTHCHECK", dockerfile)
+        self.assertIn("/api/meta", dockerfile[dockerfile.index("HEALTHCHECK"):])
+        self.assertIn("/api/meta", _compose_service("vulnsight"))
 
 
 class TestTheLauncherRefusesAReadableDotEnv(unittest.TestCase):
@@ -304,7 +539,7 @@ class TestTheLauncherRefusesAReadableDotEnv(unittest.TestCase):
         self.assertRegex(run_sh, r"stat .*\.env")
         self.assertRegex(run_sh, r"600\|400")
 
-    def _run_launcher(self, mode):
+    def _run_launcher(self, mode, dotenv="GH_TOKEN=xxx\n", migrate_exit=0):
         """The real script, against a real .env at *mode*.
 
         Copied into a scratch directory because run.sh does
@@ -312,7 +547,8 @@ class TestTheLauncherRefusesAReadableDotEnv(unittest.TestCase):
         it would read this repo's own .env. A stub .venv skips the
         bootstrap, and a chmod shim lets the mode under test survive to the
         check, which is the state an operator reaches when .env is owned by
-        someone else.
+        someone else. pip, gh and python are shims too; python appends its
+        arguments to python.log instead of migrating or serving anything.
         """
         with tempfile.TemporaryDirectory() as tmp:
             shutil.copy(os.path.join(ROOT, "run.sh"), os.path.join(tmp, "run.sh"))
@@ -321,30 +557,84 @@ class TestTheLauncherRefusesAReadableDotEnv(unittest.TestCase):
                 fh.write("# stub\n")
             env_path = os.path.join(tmp, ".env")
             with open(env_path, "w", encoding="utf-8") as fh:
-                fh.write("GH_TOKEN=xxx\n")
+                fh.write(dotenv)
             os.chmod(env_path, mode)
             shim = os.path.join(tmp, "bin")
             os.makedirs(shim)
-            with open(os.path.join(shim, "chmod"), "w", encoding="utf-8") as fh:
-                fh.write("#!/bin/sh\nexit 0\n")
-            os.chmod(os.path.join(shim, "chmod"), 0o755)
-            # pip must not actually run; the check is meant to come first.
-            with open(os.path.join(shim, "pip"), "w", encoding="utf-8") as fh:
-                fh.write("#!/bin/sh\necho PIP-RAN\nexit 0\n")
-            os.chmod(os.path.join(shim, "pip"), 0o755)
-            env = dict(os.environ, PATH=shim + os.pathsep + os.environ["PATH"])
-            return subprocess.run(
-                ["bash", os.path.join(tmp, "run.sh")],
-                cwd=tmp, env=env, capture_output=True, text=True, timeout=120)
+            log = os.path.join(tmp, "python.log")
+            shims = {
+                "chmod": "exit 0",
+                # pip must not actually run; the mode check is meant to come first.
+                "pip": "echo PIP-RAN; exit 0",
+                "gh": "exit 0",
+                "python": (f'echo "$*" >> "{log}"\n'
+                           f'case "$*" in *migrate*) exit {migrate_exit};; esac\nexit 0'),
+            }
+            for name, body in shims.items():
+                path = os.path.join(shim, name)
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write(f"#!/bin/sh\n{body}\n")
+                os.chmod(path, 0o755)
+            proc = subprocess.run(
+                ["bash", os.path.join(tmp, "run.sh")], cwd=tmp,
+                env=_minimal_env(PATH=shim + os.pathsep + os.environ.get("PATH", "")),
+                capture_output=True, text=True, timeout=120)
+            calls = []
+            if os.path.exists(log):
+                with open(log, encoding="utf-8") as fh:
+                    calls = fh.read().splitlines()
+            return proc, calls
 
     def test_a_group_readable_dotenv_stops_the_launcher(self):
-        proc = self._run_launcher(0o644)
+        proc, _calls = self._run_launcher(0o644)
         output = proc.stdout + proc.stderr
         self.assertNotEqual(proc.returncode, 0,
                             "the launcher started with a readable .env")
         self.assertIn("Refusing to start", output)
         self.assertNotIn("PIP-RAN", output,
                          "it did a minute of work before checking")
+
+    def test_no_database_url_stops_the_launcher_before_anything_runs(self):
+        proc, calls = self._run_launcher(0o600, dotenv="GH_TOKEN=xxx\n")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("DATABASE_URL is not set", proc.stdout + proc.stderr)
+        self.assertEqual(calls, [], "it migrated or served without a database")
+
+    def test_it_migrates_and_only_then_serves(self):
+        proc, calls = self._run_launcher(0o600, dotenv=f"DATABASE_URL={FAKE_DSN}\n")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(calls, ["-m modules.admin migrate", "app.py"])
+
+    def test_it_accepts_every_line_the_app_reads(self):
+        """modules/config.py takes `export DATABASE_URL=...`, blanks around
+        `=` and a quoted value; the launcher's `^DATABASE_URL=.` refused
+        them and stopped a setup the app itself would have run."""
+        for line in (f"export DATABASE_URL={FAKE_DSN}",
+                     f'  DATABASE_URL = "{FAKE_DSN}"',
+                     f"export DATABASE_URL='{FAKE_DSN}'"):
+            with self.subTest(line=line):
+                proc, calls = self._run_launcher(0o600, dotenv=f"GH_TOKEN=x\n{line}\n")
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertEqual(calls, ["-m modules.admin migrate", "app.py"])
+
+    def test_it_refuses_every_line_the_app_reads_as_unset(self):
+        """`DATABASE_URL=""` passed `^DATABASE_URL=.`; the app strips the
+        quotes and has no database."""
+        for line in ('DATABASE_URL=""', "DATABASE_URL=", f"# DATABASE_URL={FAKE_DSN}",
+                     "DATABASE_URL_FILE=/run/secrets/dsn"):
+            with self.subTest(line=line):
+                proc, calls = self._run_launcher(0o600, dotenv=f"{line}\n")
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("DATABASE_URL is not set", proc.stdout + proc.stderr)
+                self.assertEqual(calls, [])
+
+    def test_a_failed_migration_does_not_start_the_server(self):
+        """A server on a schema it does not expect fails per request, with
+        errors that point everywhere but the migration."""
+        proc, calls = self._run_launcher(0o600, dotenv=f"DATABASE_URL={FAKE_DSN}\n",
+                                         migrate_exit=1)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(calls, ["-m modules.admin migrate"])
 
 
 if __name__ == "__main__":

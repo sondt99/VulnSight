@@ -26,8 +26,10 @@ for (const value of ['=2+2', '+CMD', '-1+2', '@SUM(A1:A2)', '  =HYPERLINK("x")']
 assert.equal(csvCell('\tformula-like'), "'\tformula-like");
 assert.equal(csvCell('ordinary text'), 'ordinary text');
 assert.match(appSource, /function apiPost/);
-assert.match(appSource, /X-VulnSight-Token/);
-assert.match(appSource, /AUTH_REQUIRED/);
+// No credential lives in the page any more: the session is an HttpOnly
+// cookie that script cannot read, so app.js must neither store nor send one.
+assert.doesNotMatch(appSource, /sessionStorage|X-VulnSight-Token/,
+  'app.js handles a credential again; the session cookie is HttpOnly for a reason');
 assert.equal(csvCell('alpha,beta'), '"alpha,beta"');
 assert.equal(csvCell('say "hello"'), '"say ""hello"""');
 
@@ -108,6 +110,45 @@ for (const ok of [
 assert.equal(safeUrl('https://x.test/a?b=1&c=2'), 'https://x.test/a?b=1&amp;c=2');
 for (const value of [null, undefined, 0, {}]) {
   assert.doesNotThrow(() => safeUrl(value), `safeUrl threw on ${String(value)}`);
+}
+
+// --- Session expiry -----------------------------------------------------
+// The page is only served to a signed-in browser, so a 401 from the API
+// means the session ended under it. The user goes through sign-in and comes
+// back to this exact view: path and query ride along in `next`, encoded, or
+// the view's own query string would be split off it.
+const redirectSource = extract('redirectToSignIn', '\n    async function apiPost');
+let assigned = null;
+Function('window', `'use strict'; ${redirectSource}\n; return redirectToSignIn;`)({
+  location: {
+    pathname: '/',
+    search: '?ecosystem=npm&severity=high',
+    assign: (url) => { assigned = url; },
+  },
+})();
+assert.equal(assigned, '/login?next=%2F%3Fecosystem%3Dnpm%26severity%3Dhigh');
+
+// apiPost() is where every write meets a 401. It must redirect and still
+// reject, so the caller stops rather than rendering an empty result -- and
+// only on 401: a 403 from the CSRF gate is not an expired session.
+// extract() starts at `function`, so the `async` keyword is put back here.
+const apiPostSource = extract('apiPost', '\n    function esc(');
+function apiPostAnswering(status, onRedirect) {
+  const fakeFetch = async () => ({
+    status, ok: status < 400, json: async () => ({ error: `HTTP ${status}` }),
+  });
+  return Function('fetch', 'redirectToSignIn',
+    `'use strict'; return async ${apiPostSource};`)(fakeFetch, onRedirect);
+}
+for (const [status, redirects] of [[401, 1], [403, 0], [500, 0]]) {
+  let seen = 0;
+  apiPostAnswering(status, () => { seen += 1; })('/api/v1/search', {}).then(
+    () => assert.fail(`apiPost resolved on HTTP ${status}`),
+    (err) => {
+      assert.equal(err.message, `HTTP ${status}`);
+      assert.equal(seen, redirects, `HTTP ${status} redirected ${seen} time(s)`);
+    },
+  );
 }
 
 console.log('frontend escaping checks passed');

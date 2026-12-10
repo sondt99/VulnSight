@@ -8,8 +8,8 @@ CVE ↔ GHSA ↔ OSV alias graph. A record found in more than one source is tagg
 |---|---|---|---|
 | **GHSA** | server-side | 1 request per 100 results, CWE-count independent | the primary browse engine; any ecosystem |
 | **NVD** | server-side | **1 request per CWE**, ~6.5 s apart without an API key | CVSS v3/v4 vectors, CPE, KEV flags |
-| **OSV** | local | one bulk zip per ecosystem, then in-memory | breadth; needs a specific ecosystem |
-| **OSV native** | none — there is no CWE | same zip, keyword prefilter | **records with no CWE at all**, only reachable via the AI pass |
+| **OSV** | in the database | one bulk zip per ecosystem per day, ingested into PostgreSQL; then indexed queries | breadth; needs a specific ecosystem |
+| **OSV native** | none — there is no CWE | same ingest, keyword tags computed at ingest | **records with no CWE at all**, only reachable via the AI pass |
 
 ## GHSA
 
@@ -43,8 +43,10 @@ trimming.
 
 ## OSV
 
-Downloads `{ecosystem}/all.zip` from OSV's storage bucket, caches it in
-`osv_cache/` for 24 h, and filters locally. Sizes are **not** uniform:
+OSV's REST API is package-centric — it has no CWE filter and no "everything in
+an ecosystem" listing — so the tool takes OSV's per-ecosystem bulk export,
+`{ecosystem}/all.zip`, and indexes it in PostgreSQL itself. Sizes are **not**
+uniform:
 
 | Ecosystem | Export size |
 |---|---|
@@ -52,11 +54,81 @@ Downloads `{ecosystem}/all.zip` from OSV's storage bucket, caches it in
 | go | ~11 MB |
 | **npm** | **~220 MB** |
 
-Parsing the zip dominates the cost and is independent of how many CWEs you
-selected. The parsed result is memoised in-process (1 h TTL, 5 ecosystems).
+### Ingest
 
-Selecting both `OSV` and `OSV native` downloads and parses the export **once**,
-even with force-refresh on.
+1. **Download** — streamed in 1 MB chunks into a temporary file, never into
+   memory, and refused past 512 MB so a broken or hostile upstream cannot fill
+   the disk. Each zip member is inflated with a 64 MB cap, which bounds a
+   decompression bomb. A response that is not a valid zip is rejected before
+   anything is written, so a bad download never replaces an index that works.
+2. **Normalize** — each record into the same shape as a GHSA advisory, with
+   the columns a search filters on pulled out beside it: the record's CWE ids,
+   whether it is *native* (no GHSA id and no CWE — reachable only through the
+   AI path), and which bug-class keywords its text contains.
+3. **Write** — into `osv_records`, in **one transaction** under a
+   per-ecosystem advisory lock. Nothing is visible to a search until the
+   refresh commits, and two processes refreshing at once do the work once:
+   the loser re-checks freshness under the lock and finds it done.
+
+Three decisions shape that write:
+
+- **A diff, not a replace.** Each row carries a hash of its content; a refresh
+  writes only the rows whose hash changed and deletes the ones OSV dropped.
+  OSV changes a few hundred records a day, and deleting and re-inserting all of
+  npm's rows on each refresh left as many dead tuples behind — the table grew
+  by its own size per refresh until vacuum caught up, which on a hosted
+  database is storage you pay for.
+- **One compression dictionary per ecosystem.** Each record's JSON is
+  raw-deflate compressed against a 32 KiB zlib preset dictionary sampled from
+  the export, and the dictionary is kept across refreshes (a new one would
+  change every payload's bytes and force a full rewrite). A single ~1 KB record
+  has almost nothing to compress against on its own: measured on npm, 232,611
+  records take ~40 MB of payload this way against ~166 MB compressed one by
+  one. Go, Maven and npm together come to 123 MB including indexes.
+  `python -m modules.admin osv refresh npm --rebuild` builds a fresh dictionary
+  and rewrites every row.
+- **Keyword tags are computed at ingest.** The native path used to test every
+  CWE-less record's text against the selected classes' keywords on every
+  search — npm alone has ~194k of them, measured at up to 2.7 s per query
+  against a hosted database. Each record is now tagged once with every keyword
+  any valid class could ask for, and a search is an indexed array overlap.
+
+### Query
+
+Matching rows are read newest-first in pages of 500, by keyset pagination on
+`(published, osv_id)`, decompressed, and passed through the shared
+`published` / `affects` / `severity` filters; decoding stops as soon as
+`max_results` rows have passed. Each page is one statement — one round trip —
+that also returns the digest of the dictionary its rows were compressed with,
+read in the same snapshot, so a dictionary rebuild that commits mid-query is
+detected and the page re-read rather than decoded with the wrong dictionary.
+Measured: median 1 ms against a local database, ~40 ms from Vietnam to a Neon
+database in Singapore.
+
+Before the switch, the database-backed path was checked against the in-memory
+implementation it replaced on 330 query cases: 0 mismatches.
+
+### Freshness
+
+An ecosystem is re-ingested when its index is older than 24 h, when the code's
+keyword list has changed since it was built (each ingest records a fingerprint
+of that list, so tags from an old list are never mistaken for current ones),
+or when a refresh is forced — the UI's **Force-refresh OSV cache**, or
+`python -m modules.admin osv refresh` from cron (see
+[Operations](operations.md#keeping-the-osv-index-fresh)).
+
+If a refresh fails, the existing index is used and the age is logged — a stale
+index beats no index — unless its keyword tags came from a different keyword
+list, which would answer the native path with wrong rows rather than old ones,
+or the refresh was forced, in which case the failure is reported.
+
+The **first** search of an ecosystem has no index to fall back on, so it
+downloads and ingests on the request path: for npm, a ~220 MB download and a
+quarter of a million rows before the first result. Refresh it ahead of time
+with the admin command to keep that off a user's request.
+
+Selecting both `OSV` and `OSV native` ingests the export **once**, even with
+force-refresh on.
 
 ## OSV native
 
@@ -121,8 +193,9 @@ sub-metrics, so subsequent-system impact counted the same as vulnerable-system
 impact.
 
 How wrong it was, measured rather than argued. Every v4-only record in the
-cached exports carries the publisher's own qualitative severity, which gives
-1,104 cases to check the approximation against:
+Go and Maven exports on disk at the time carried the publisher's own
+qualitative severity, which gives 1,104 cases to check the approximation
+against:
 
 | Approximation vs. publisher | Records |
 |---|---|
@@ -135,7 +208,7 @@ The overstatements were not marginal: 351 records went `high` → `critical` and
 person looks at, that is the expensive direction to be wrong in — `critical`
 gets triaged, `unknown` gets checked. So it was removed rather than tuned.
 
-Nothing is lost by that. Measured over the cached Go and Maven exports (15,686
+Nothing is lost by that. Measured over the same Go and Maven exports (15,686
 records):
 
 | Record shape | Count | What it gets |

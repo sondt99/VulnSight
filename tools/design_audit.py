@@ -23,6 +23,15 @@ This drives a real browser and measures:
 Exits non-zero when something measured fails. Needs playwright
 (requirements-dev.txt) and a browser; it skips with a message otherwise.
 
+Signing in is mandatory, so every state but the sign-in page is measured
+through a real session. The server this starts runs against a throwaway
+database from tests/pgtest.py -- the test suite's own disposable server,
+never the database `.env` names -- with one account whose random password
+exists nowhere else. Against `--url` there is no database to create an
+account in, so it signs in as VULNSIGHT_AUDIT_EMAIL with the password in
+VULNSIGHT_AUDIT_PASSWORD, and without them measures the sign-in page alone
+and says what it skipped.
+
 Three cautions this script exists to encode, each of which produced a false
 finding before it was understood:
 
@@ -46,6 +55,7 @@ import socket
 import sys
 import threading
 import time
+from urllib.parse import urlsplit
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -89,8 +99,17 @@ STATES = [
     ("16-cwe-combo", "", 1440, 900, "light", False, "combo"),
     ("17-toast", "", 1440, 900, "dark", False, "toast"),
     ("18-history", "", 1440, 900, "light", False, "history"),
-    ("19-auth-gate", "", 1440, 900, "dark", False, "gate"),
+    # The sign-in page replaced the token dialog that floated over the
+    # workspace, and it is the one page every user meets first. At phone
+    # width, where a form is likeliest to break, and in light, which the
+    # dialog's state never measured.
+    ("19-sign-in", "login", 390, 844, "light", False),
 ]
+
+# Paths that answer without a session. Everything else is measured signed
+# in, and a state that lands anywhere else -- the sign-in page, after a
+# redirect that answers 200 -- is reported rather than measured.
+PUBLIC_PATHS = frozenset({"login"})
 
 # Each opener puts exactly one extra surface on screen, and names the
 # selector that must be VISIBLE before anything is measured. The wait is
@@ -104,7 +123,6 @@ OVERLAYS = {
     "combo": ".combo-list li",
     "toast": ".toast",
     "history": "#history-section .history-list li",
-    "gate": "#auth-gate .auth-gate-card",
 }
 
 # There is deliberately no "export" entry. open-findings.md listed the
@@ -241,14 +259,14 @@ def _open_overlay(page, kind: str) -> None:
         }""")
     elif kind == "history":
         # Recent searches are read from localStorage at load, so they have
-        # to be seeded before the page runs rather than after.
+        # to be seeded before the page runs rather than after -- under the
+        # signed-in account's own key. The page deletes the old global
+        # 'vulnsight_history' on load, so seeding that measured an empty
+        # panel, and the wait below timed out on a list that was never there.
         page.evaluate(
-            "rows => localStorage.setItem('vulnsight_history', rows)", _HISTORY)
+            "rows => localStorage.setItem("
+            "'vulnsight_history:' + window.BOOT.HISTORY_SCOPE, rows)", _HISTORY)
         page.reload(wait_until="networkidle")
-    elif kind == "gate":
-        # Nothing to do: this state runs against a server started with a
-        # token, and the page raises the gate itself on load.
-        pass
     elif kind == "combo":
         page.fill("#cwe-search", "sql")
     else:
@@ -459,51 +477,101 @@ def free_port() -> int:
         return sock.getsockname()[1]
 
 
-@contextlib.contextmanager
-def serve(token: str | None = None):
-    """Run the app on a loopback port, as the e2e suite does.
+# The account the audit signs in with when it starts its own server. Its
+# password is random per run and the database it lives in is dropped at exit.
+AUDIT_EMAIL = "design-audit@example.test"
 
-    `token` configures VULNSIGHT_API_TOKEN for this server only. The auth
-    gate is reachable no other way: the UI shows it when the *server* said
-    a token is required, so flipping a flag in the page would audit a
-    lookalike rather than the dialog an operator actually meets -- and
-    would skip the background-inert and focus-trap the real path applies,
-    which is most of what there is to measure about a modal.
+# Pinned rather than inherited from a developer's .env, which load_dotenv
+# never lets override a variable that is already set. A Secure session
+# cookie is never sent back to http://127.0.0.1, so with
+# VULNSIGHT_SECURE_COOKIES on the audit would sign in and then measure the
+# sign-in page eighteen times; and the limiter would refuse a run that
+# loads the page this often.
+_PINNED_ENV = {
+    "VULNSIGHT_RATE_LIMIT": "off",
+    "VULNSIGHT_SECURE_COOKIES": "",
+    "VULNSIGHT_TRUST_PROXY": "",
+}
+
+
+@contextlib.contextmanager
+def serve():
+    """Run the app on a loopback port with one account, as the e2e suite does.
+
+    Yields (base URL, email, password). The database is a throwaway one
+    from tests/pgtest.py -- created on the suite's disposable server,
+    migrated, and dropped at exit -- and DATABASE_URL is pointed at it as
+    well as the in-process override, so nothing can fall through to the
+    database a developer's `.env` names, which is production.
     """
+    import secrets
     import wsgiref.simple_server
     from wsgiref.simple_server import WSGIRequestHandler
 
     sys.path.insert(0, str(ROOT))
-    os.environ.setdefault("VULNSIGHT_BIND", "127.0.0.1")
-    os.environ["VULNSIGHT_RATE_LIMIT"] = "off"
-    previous = os.environ.get("VULNSIGHT_API_TOKEN")
-    if token:
-        os.environ["VULNSIGHT_API_TOKEN"] = token
-    else:
-        os.environ.pop("VULNSIGHT_API_TOKEN", None)
-    import app as app_module
+    sys.path.insert(0, str(ROOT / "tests"))
+    import pgtest
+    from modules import accounts, db
 
-    class Quiet(WSGIRequestHandler):
-        # The parameter name matches BaseHTTPRequestHandler's, shadowing the
-        # builtin; renaming it is a signature mismatch to a type checker.
-        def log_message(self, format, *args):
-            pass
-
-    port = free_port()
-    httpd = wsgiref.simple_server.make_server(
-        "127.0.0.1", port, app_module.create_app(), handler_class=Quiet)
-    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
-    thread.start()
+    pinned = {**_PINNED_ENV, "DATABASE_URL": pgtest.database_url_for_tests()}
+    previous = {key: os.environ.get(key) for key in pinned}
+    os.environ.update(pinned)
     try:
-        yield f"http://127.0.0.1:{port}/"
+        pgtest.use_test_database()
+        if db.database_url() != pinned["DATABASE_URL"]:
+            raise RuntimeError("the audit server is not on its throwaway database")
+        password = secrets.token_urlsafe(18)
+        accounts.create_user(AUDIT_EMAIL, password)
+        import app as app_module
+
+        class Quiet(WSGIRequestHandler):
+            # The parameter name matches BaseHTTPRequestHandler's, shadowing
+            # the builtin; renaming it is a signature mismatch to a type
+            # checker.
+            def log_message(self, format, *args):
+                pass
+
+        port = free_port()
+        httpd = wsgiref.simple_server.make_server(
+            "127.0.0.1", port, app_module.create_app(), handler_class=Quiet)
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{port}/", AUDIT_EMAIL, password
+        finally:
+            httpd.shutdown()
+            httpd.server_close()      # shutdown() alone leaks the listening socket
+            thread.join(timeout=5)
     finally:
-        httpd.shutdown()
-        httpd.server_close()      # shutdown() alone leaks the listening socket
-        thread.join(timeout=5)
-        if previous is None:
-            os.environ.pop("VULNSIGHT_API_TOKEN", None)
-        else:
-            os.environ["VULNSIGHT_API_TOKEN"] = previous
+        pgtest.release_test_database()
+        for key, value in previous.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
+def sign_in(browser, base: str, email: str, password: str):
+    """Through the real form, once. Returns the session as storage state.
+
+    Raises when the form does not let the account in: every state measured
+    after a failed sign-in would be the sign-in page under another name.
+    """
+    context = browser.new_context()
+    try:
+        page = context.new_page()
+        page.goto(base + "login", wait_until="networkidle")
+        page.fill("#login-email", email)
+        page.fill("#login-password", password)
+        page.click(".login-card button[type=submit]")
+        page.wait_for_load_state("networkidle")
+        if urlsplit(page.url).path.rstrip("/").endswith("/login"):
+            error = page.locator(".login-error")
+            reason = error.text_content() if error.count() else "no error shown"
+            raise RuntimeError(f"sign-in as {email} failed: {reason}")
+        return context.storage_state()
+    finally:
+        context.close()
 
 
 def launch(pw):
@@ -552,18 +620,33 @@ def duplicate_states(report: dict, states) -> list[str]:
     return found
 
 
-def audit(base: str, out: pathlib.Path | None,
-          states=None, report=None, problems=None) -> tuple[dict, list]:
+def audit(base: str, out: pathlib.Path | None, states=None,
+          credentials: tuple[str, str] | None = None) -> tuple[dict, list]:
+    """Measure each state. Signed-in states need *credentials* (email, password)."""
     from playwright.sync_api import sync_playwright
 
-    report = {} if report is None else report
-    problems = [] if problems is None else problems
+    report: dict = {}
+    problems: list = []
     with sync_playwright() as pw:
         browser = launch(pw)
+        session = None
+        if credentials is not None:
+            try:
+                session = sign_in(browser, base, *credentials)
+            except Exception as exc:  # reported below, state by state
+                problems.append(f"could not sign in: {type(exc).__name__}: {exc}")
         for state in (STATES if states is None else states):
             name, path, width, height, theme, populate = state[:6]
             overlay = state[6] if len(state) > 6 else None
-            page = browser.new_page(viewport={"width": width, "height": height})
+            public = path in PUBLIC_PATHS
+            if not public and session is None:
+                problems.append(f"{name}: not measured; it needs a signed-in "
+                                f"session and the audit has no account")
+                continue
+            # A public page gets a fresh context: signed in, /login sends the
+            # browser straight on to the app.
+            page = browser.new_page(viewport={"width": width, "height": height},
+                                    storage_state=None if public else session)
             errors: list[str] = []
             page.on("pageerror",
                     lambda exc, sink=errors: sink.append(f"pageerror: {exc}"))
@@ -578,6 +661,16 @@ def audit(base: str, out: pathlib.Path | None,
             if response is not None and response.status >= 400:
                 problems.append(
                     f"{name}: {base + path} returned HTTP {response.status}; "
+                    f"nothing below measured the intended page")
+                page.close()
+                continue
+            # The other way to measure the wrong page: a session that lapsed
+            # or never took is a redirect to /login, which answers 200 and
+            # passes every structural check here.
+            landed = urlsplit(page.url).path
+            if landed != urlsplit(base + path).path:
+                problems.append(
+                    f"{name}: asked for /{path} and landed on {landed}; "
                     f"nothing below measured the intended page")
                 page.close()
                 continue
@@ -674,12 +767,13 @@ def summarise(report: dict, problems: list, out: pathlib.Path | None) -> int:
     # nineteen surfaces rather than nineteen runs.
     problems += duplicate_states(report, STATES)
 
-    first = report[STATES[0][0]]
-    print("\ntype scale (landing):",
-          ", ".join(f"{px}px x{n}" for px, n in first["typeScale"][:8]))
-    print("fonts:")
-    for font in first["fonts"]:
-        print(f"  {font}")
+    first = report.get(STATES[0][0])
+    if first is not None:
+        print("\ntype scale (landing):",
+              ", ".join(f"{px}px x{n}" for px, n in first["typeScale"][:8]))
+        print("fonts:")
+        for font in first["fonts"]:
+            print(f"  {font}")
 
     if out:
         (out / "report.json").write_text(json.dumps(report, indent=1))
@@ -714,28 +808,23 @@ def main(argv: list[str]) -> int:
         return 77
 
     if args.url:
-        # An already-running server has whatever token policy it was
-        # started with, so the gate cannot be forced; say so rather than
-        # report 18 clean states and imply 19 were measured.
-        states = [s for s in STATES if (len(s) < 7 or s[6] != "gate")]
-        report, problems = audit(args.url, args.out, states=states)
-        problems.append("19-auth-gate: skipped; --url cannot configure a "
-                        "token, so the gate was not measured")
+        # No database to create an account in, so the operator names one.
+        # The password comes from the environment, never argv, where every
+        # other user on the host can read it in the process list.
+        base = args.url if args.url.endswith("/") else args.url + "/"
+        email = os.environ.get("VULNSIGHT_AUDIT_EMAIL", "").strip()
+        password = os.environ.get("VULNSIGHT_AUDIT_PASSWORD", "")
+        credentials = (email, password) if email and password else None
+        report, problems = audit(base, args.out, credentials=credentials)
+        if credentials is None:
+            problems.append("set VULNSIGHT_AUDIT_EMAIL and VULNSIGHT_AUDIT_PASSWORD "
+                            "to measure the signed-in states of a running server")
         return summarise(report, problems, args.out)
 
-    gate = [s for s in STATES if len(s) > 6 and s[6] == "gate"]
-    rest = [s for s in STATES if s not in gate]
-    with serve() as base:
+    with serve() as (base, email, password):
         time.sleep(0.3)
-        report, problems = audit(base, args.out, states=rest)
-    # A second server, configured with a token, so the auth gate is
-    # measured on the path that really raises it.
-    with serve(token="audit-only-token") as base:
-        time.sleep(0.3)
-        report, problems = audit(base, args.out, states=gate,
-                                 report=report, problems=problems)
+        report, problems = audit(base, args.out, credentials=(email, password))
     return summarise(report, problems, args.out)
-
 
 if __name__ == "__main__":
     raise SystemExit(main(sys.argv[1:]))

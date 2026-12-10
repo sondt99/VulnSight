@@ -15,15 +15,20 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import json
 import re
-import tempfile
 import unittest
 from unittest import mock
 
-from modules import ai_classifier, cache, openapi
+from modules import ai_classifier, jobs, openapi
+from pgtest import PgTestCase
 from samples import SAMPLE
+
+# The document describes the API a script drives, so the suite authenticates
+# the way a script does: a bearer token, here the static one from the env.
+_TOKEN = "openapi-suite-token"
 
 
 def validate(value, schema, path="$") -> list[str]:
@@ -95,39 +100,32 @@ def tearDownModule():
         _epss_patch.stop()
 
 
-class _AppCase(unittest.TestCase):
+class _AppCase(PgTestCase, unittest.TestCase):
     """Shared fixture. Holds no tests, so subclasses do not re-run each other's."""
 
     def setUp(self):
+        super().setUp()
         self.spec = openapi.build_spec()
-        self.tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
-        self.tmp.close()
-        self._orig_db = cache.DB_PATH
-        cache.DB_PATH = self.tmp.name
         self._env = mock.patch.dict(os.environ, {
-            "VULNSIGHT_API_TOKEN": "", "VULNSIGHT_RATE_LIMIT": "off",
+            "VULNSIGHT_API_TOKEN": _TOKEN, "VULNSIGHT_RATE_LIMIT": "off",
             "HOST": "127.0.0.1",
-            "VULNSIGHT_BIND": "127.0.0.1",
-        }, clear=False)
+        })
         self._env.start()
         from app import create_app
         self.app = create_app()
         self.app.config["TESTING"] = True
         self.client = self.app.test_client()
+        self.client.environ_base["HTTP_AUTHORIZATION"] = f"Bearer {_TOKEN}"
 
     def tearDown(self):
-        from modules import jobs
+        # Before the database is released: a job worker still running would
+        # write its result into it.
         jobs.shutdown(wait=True)
         # Disposing of the pool must not leave the process-wide stop
         # signal raised for every later test in the run.
         jobs.resume()
         self._env.stop()
-        cache.DB_PATH = self._orig_db
-        for ext in ["", "-wal", "-shm"]:
-            try:
-                os.unlink(self.tmp.name + ext)
-            except OSError:
-                pass
+        super().tearDown()
 
     def _live_v1_routes(self) -> dict[str, set[str]]:
         """Flask spells parameters `<job_id>`; OpenAPI spells them `{job_id}`."""
@@ -326,6 +324,30 @@ class TestEveryStatusTheHandlersSendIsDocumented(_AppCase):
         """It is the handler that decides, and the handler requires one."""
         body = self.spec["paths"]["/api/v1/ai/test"]["post"]["requestBody"]
         self.assertTrue(body["required"])
+
+
+class TestTheSpecSaysWhatNeedsCredentials(_AppCase):
+    """Signing in became mandatory and the document kept describing the old
+    rule -- reference GETs public, the token "required on every mutating
+    call, and on job polling" -- so a client generated from it sends no
+    credentials to /cwes and meets a 401 the spec never mentioned.
+
+    Checked against a real anonymous request, not just the document."""
+
+    def test_every_operation_but_meta_declares_credentials_and_its_401(self):
+        anonymous = self.app.test_client()
+        self.assertIn("/api/v1/meta", self.spec["paths"], "the one public path is gone")
+        for path, operations in self.spec["paths"].items():
+            for method, operation in operations.items():
+                with self.subTest(method=method, path=path):
+                    public = path == "/api/v1/meta"
+                    live = anonymous.open(re.sub(r"\{[^}]+\}", "0" * 24, path),
+                                          method=method.upper())
+                    security = operation.get("security", self.spec.get("security", []))
+                    self.assertEqual(live.status_code, 200 if public else 401)
+                    self.assertEqual(bool(security), not public,
+                                     "declared security disagrees with the server")
+                    self.assertEqual("401" in operation["responses"], not public)
 
 
 class TestTheComponentsAreActuallyReferenced(_AppCase):

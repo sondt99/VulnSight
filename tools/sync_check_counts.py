@@ -50,6 +50,8 @@ TITLES = {
     "redesign": "The redesign, and the review that read it back",
     "simplify": "Taking the chrome off the workspace: views, folds, ranks",
     "declutter": "One taxonomy, not two: the map, the fold, the entry",
+    "storage": "PostgreSQL, mandatory sign-in and encrypted AI keys",
+    "qa": "What QA found: outages, races, refused input, keys",
 }
 
 # A group with no title would be headed by its bare dict key. Caught here

@@ -25,7 +25,6 @@ import socket
 import sys
 import threading
 import unittest
-import urllib.request
 from unittest import mock
 import wsgiref.simple_server
 from wsgiref.simple_server import WSGIRequestHandler
@@ -39,8 +38,14 @@ except ImportError:  # pragma: no cover
     sync_playwright = None
 
 import app as app_module
-from modules import cache
+import pgtest
+from modules import accounts, ai_classifier
 from modules import ghsa_client as ghsa
+
+E2E_EMAIL = "e2e@example.test"
+E2E_PASSWORD = "e2e-password-not-a-secret"
+# Where an unauthenticated page lands: the sign-in form, carrying `next`.
+SIGN_IN_URL = re.compile(r"/login\?next=")
 
 
 class _QuietHandler(WSGIRequestHandler):
@@ -109,25 +114,39 @@ class UITestCase(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls._db = os.path.join(os.path.dirname(__file__), "_e2e_cache.db")
-        cls._orig_db = cache.DB_PATH
-        cache.DB_PATH = cls._db
-        for name in ("VULNSIGHT_API_TOKEN", "VULNSIGHT_RATE_LIMIT"):
-            os.environ.pop(name, None)
-        os.environ["VULNSIGHT_RATE_LIMIT"] = "off"
-        # This harness binds 127.0.0.1 below, but it reaches create_app()
-        # through the WSGI path, where the bind is not discoverable and so
-        # counts as exposed -- which on a developer box with `gh` credentials
-        # would mint an API token and 401 every request. Declare the real bind.
-        cls._orig_bind = os.environ.get("VULNSIGHT_BIND")
-        os.environ["VULNSIGHT_BIND"] = "127.0.0.1"
-
-        # The browser suite renders the real shell, which reports gh auth
-        # status -- unmocked that is a real `gh auth status` with the
-        # operator's credentials, from a suite documented as needing
-        # neither network nor credentials.
-        cls._gh = mock.patch.object(ghsa, "gh_auth_ok", return_value=True)
-        cls._gh.start()
+        # Class cleanups, not tearDownClass: they also run when setUpClass
+        # fails part-way, so a sign-in that times out cannot leave a live
+        # Playwright loop behind to break every later class with "Sync API
+        # inside the asyncio loop".
+        #
+        # The server runs in this process, so it shares pgtest's throwaway
+        # database: modules.db ignores DATABASE_URL under a test runner,
+        # because the .env that sets it names production.
+        pgtest.use_test_database()
+        cls.addClassCleanup(pgtest.release_test_database)
+        for patcher in (
+            # Pinned rather than inherited from a developer's .env: a Secure
+            # cookie or a token requirement would change what every test sees.
+            mock.patch.dict(os.environ, {
+                "VULNSIGHT_API_TOKEN": "", "VULNSIGHT_RATE_LIMIT": "off",
+                "VULNSIGHT_SECURE_COOKIES": "", "VULNSIGHT_TRUST_PROXY": "",
+            }),
+            # The browser suite renders the real shell, which reports gh auth
+            # status -- unmocked that is a real `gh auth status` with the
+            # operator's credentials, from a suite documented as needing
+            # neither network nor credentials.
+            mock.patch.object(ghsa, "gh_auth_ok", return_value=True),
+            # Production scrypt is 128 MiB a hash; it buys nothing here.
+            mock.patch("modules.crypto.SCRYPT_N", 2 ** 12),
+            # The AI pill reads "Ready" or "Not configured" depending on the
+            # developer's .env, and the topbar tests measure that text. Pin
+            # the longer one -- the worst case, and what a fresh deploy shows.
+            mock.patch.object(ai_classifier, "load_config",
+                              return_value=ai_classifier.AIConfig("anthropic", "", [], "")),
+        ):
+            patcher.start()
+            cls.addClassCleanup(patcher.stop)
+        accounts.create_user(E2E_EMAIL, E2E_PASSWORD)
 
         cls.port = _free_port()
         cls.server = wsgiref.simple_server.make_server(
@@ -135,17 +154,42 @@ class UITestCase(unittest.TestCase):
             handler_class=_QuietHandler)
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
         cls.thread.start()
+        cls.addClassCleanup(cls._stop_server)
 
         assert sync_playwright is not None   # guarded by skipIf on the class
         cls.playwright = sync_playwright().start()
+        cls.addClassCleanup(cls.playwright.stop)
         try:
             cls.browser = _launch(cls.playwright)
         except Exception as exc:  # pragma: no cover - no browser available
-            cls.playwright.stop()
-            cls._stop_server()
-            cache.DB_PATH = cls._orig_db
             raise unittest.SkipTest(f"no usable browser: {exc}") from exc
+        cls.addClassCleanup(cls.browser.close)
         cls.base = f"http://127.0.0.1:{cls.port}/"
+        cls.signed_in = cls._sign_in_once()
+
+    @classmethod
+    def sign_in(cls, page, password=E2E_PASSWORD):
+        """Fill and submit the real sign-in form the page was sent to."""
+        # A regex, not the glob "**/login?next=*": a glob `*` stops at "/",
+        # and `next` is a path.
+        page.wait_for_url(SIGN_IN_URL)
+        page.fill("#login-email", E2E_EMAIL)
+        page.fill("#login-password", password)
+        page.click(".login-card button[type=submit]")
+
+    @classmethod
+    def _sign_in_once(cls):
+        """Through the form, once per class. Every test page then starts
+        from the cookie it set, as a returning browser would."""
+        context = cls.browser.new_context()
+        try:
+            page = context.new_page()
+            page.goto(cls.base)
+            cls.sign_in(page)
+            page.wait_for_url(cls.base)
+            return context.storage_state()
+        finally:
+            context.close()
 
     @classmethod
     def _stop_server(cls):
@@ -156,28 +200,17 @@ class UITestCase(unittest.TestCase):
         cls.server.server_close()
         cls.thread.join(timeout=5)
 
-    @classmethod
-    def tearDownClass(cls):
-        cls._gh.stop()
-        cls.browser.close()
-        cls.playwright.stop()
-        cls._stop_server()
-        cache.DB_PATH = cls._orig_db
-        if cls._orig_bind is None:
-            os.environ.pop("VULNSIGHT_BIND", None)
-        else:
-            os.environ["VULNSIGHT_BIND"] = cls._orig_bind
-        for suffix in ("", "-wal", "-shm"):
-            path = cls._db + suffix
-            if os.path.exists(path):
-                os.unlink(path)
+    def new_page(self, **kwargs):
+        """A page in a fresh context that is already signed in."""
+        kwargs.setdefault("viewport", {"width": 1400, "height": 1000})
+        return self.browser.new_page(storage_state=self.signed_in, **kwargs)
 
     def setUp(self):
         self.errors = []
         # Substrings a test declares it expects to see logged, e.g. when it
         # deliberately makes an endpoint return 500.
         self.tolerated_errors: list[str] = []
-        self.page = self.browser.new_page(viewport={"width": 1400, "height": 1000})
+        self.page = self.new_page()
         self.page.on("pageerror", lambda e: self.errors.append(str(e)))
         self.page.on(
             "console",
@@ -716,92 +749,134 @@ class TestFocusSurvivesARerender(UITestCase):
                         f"scroll jumped from {before} to {after}")
 
 
-class TestAuthGateTrapsFocus(UITestCase):
-    """The card carries role="dialog" aria-modal="true" and trapped nothing.
+class TestSignIn(UITestCase):
+    """The page is served only to a signed-in browser. These drive the real
+    form from a browser with no cookie, rather than starting from the
+    session every other class shares -- which is also why signing out here
+    uses a session of its own."""
 
-    A keyboard user could Tab past "Continue" into the CWE search box behind
-    the scrim -- invisible, focus ring under the overlay, and every control
-    they reached would 401. A screen reader honouring aria-modal was
-    meanwhile told there was nothing outside the dialog.
+    def _anonymous_page(self):
+        return self.browser.new_page(viewport={"width": 1400, "height": 1000})
 
-    These used to set `inert` from the test and then assert it was there,
-    which is the test performing the behaviour it is checking: with
-    `setAuthGateBackgroundInert` reduced to a no-op *and* `trapAuthGateTab`
-    returning immediately, both still passed. They drive the real path now
-    -- the page is served with AUTH_REQUIRED true and no stored token, so
-    app.js calls showAuthGate() on init exactly as it would in production.
-    """
+    @classmethod
+    def _restoring_page(cls):
+        """An anonymous page in a browser that keeps a back/forward cache.
 
-    def _page_with_auth_required(self):
-        """A page whose BOOT says a token is required, so the gate opens
-        through showAuthGate() rather than by the test opening it."""
-        with urllib.request.urlopen(self.base, timeout=10) as response:
-            html = response.read().decode("utf-8")
-        self.assertIn("AUTH_REQUIRED: false", html,
-                      "the e2e server is already requiring a token")
-        html = html.replace("AUTH_REQUIRED: false", "AUTH_REQUIRED: true")
+        Playwright launches Chromium with --disable-back-forward-cache, so in
+        the shared browser Back always re-requests the page and the server
+        answers it -- which hides exactly the restore these tests are about.
+        """
+        if getattr(cls, "restoring_browser", None) is None:
+            keep_cache = ["--disable-back-forward-cache"]
+            try:
+                cls.restoring_browser = cls.playwright.chromium.launch(
+                    ignore_default_args=keep_cache)
+            except Exception:
+                cls.restoring_browser = cls.playwright.chromium.launch(
+                    channel="chrome", ignore_default_args=keep_cache)
+            cls.addClassCleanup(cls.restoring_browser.close)
+        return cls.restoring_browser.new_page(viewport={"width": 1400, "height": 1000})
 
-        page = self.browser.new_page(viewport={"width": 1400, "height": 1000})
-        # Fulfilled from here rather than route.fetch(): fetching through the
-        # same page that is blocked on the route deadlocks.
-        page.route(self.base,
-                   lambda route: route.fulfill(status=200, body=html,
-                                               content_type="text/html"))
-        page.goto(self.base, wait_until="networkidle")
-        page.wait_for_function(
-            "() => !document.getElementById('auth-gate').hidden", timeout=5000)
-        return page
-
-    def test_the_gate_opens_by_itself_when_a_token_is_required(self):
-        """If this fails the other two prove nothing."""
-        self.open()
-        page = self._page_with_auth_required()
+    def test_signing_in_returns_to_the_page_that_asked(self):
+        page = self._anonymous_page()
         try:
-            self.assertFalse(page.evaluate(
-                "() => document.getElementById('auth-gate').hidden"))
+            page.goto(self.base + "?from=e2e")
+            # A wrong password re-renders the form, and `next` must survive
+            # that round trip in its hidden field or the user lands on "/".
+            self.sign_in(page, password="not the password")
+            self.assertEqual(page.locator(".login-error").text_content(),
+                             "Incorrect email or password.")
+            page.fill("#login-password", E2E_PASSWORD)
+            page.click(".login-card button[type=submit]")
+            page.wait_for_url(self.base + "?from=e2e")
+            self.assertTrue(page.locator(".pill-signout").is_visible())
         finally:
             page.close()
 
-    def test_the_background_is_inert_while_the_gate_is_open(self):
-        self.open()
-        page = self._page_with_auth_required()
+    def test_signing_out_closes_the_page_again(self):
+        page = self._anonymous_page()
         try:
-            inert = page.evaluate(
-                "() => [...document.querySelectorAll('.topbar, .layout')]"
-                "        .every(el => el.hasAttribute('inert'))")
-            self.assertTrue(inert, "the page behind the gate stayed interactive")
+            page.goto(self.base)
+            self.sign_in(page)
+            page.wait_for_url(self.base)
+            page.click(".pill-signout")
+            page.wait_for_url(re.compile(r"/login$"))
+            self.assertEqual(
+                [c for c in page.context.cookies()
+                 if c.get("name") == app_module.SESSION_COOKIE], [],
+                "signing out left the session cookie in the browser")
+            page.goto(self.base)
+            page.wait_for_url(SIGN_IN_URL)
+            self.assertTrue(page.locator("#login-password").is_visible())
         finally:
             page.close()
 
-    def test_tabbing_cannot_reach_the_page_behind_the_gate(self):
-        self.open()
-        page = self._page_with_auth_required()
+    def test_back_after_signing_out_does_not_bring_the_page_back(self):
+        """Back after signing out redrew the signed-in page -- results,
+        verdicts, the account's email. `Cache-Control: no-store` keeps it
+        out of the HTTP cache, but Chrome restores even a no-store page from
+        the back/forward cache without asking the server, so app.js checks
+        the session itself when a page is restored."""
+        page = self._restoring_page()
         try:
-            page.evaluate("() => document.getElementById('auth-token').focus()")
-            for _ in range(8):
-                page.keyboard.press("Tab")
-                # No `|| activeElement === body` escape hatch: focus landing
-                # nowhere is a trap that lost the user, not a trap that held.
-                self.assertTrue(
-                    page.evaluate(
-                        "() => document.getElementById('auth-gate')"
-                        "        .contains(document.activeElement)"),
-                    "Tab escaped into the page behind the scrim")
+            page.goto(self.base)
+            self.sign_in(page)
+            page.wait_for_url(self.base)
+            page.wait_for_load_state("networkidle")
+            page.click(".pill-signout")
+            page.wait_for_url(re.compile(r"/login$"))
+            # "commit": a restored page fires pageshow, never load.
+            page.go_back(wait_until="commit")
+            page.wait_for_url(SIGN_IN_URL, timeout=5000)
+            self.assertTrue(page.locator("#login-password").is_visible())
+            self.assertEqual(page.locator(".pill-signout").count(), 0)
         finally:
             page.close()
 
-    def test_shift_tab_is_trapped_too(self):
-        self.open()
-        page = self._page_with_auth_required()
+    def test_back_while_still_signed_in_keeps_the_page_as_it_was(self):
+        """The check must not cost a signed-in user their results: a page
+        restored while the session holds is shown again untouched. It also
+        proves the browser above really restores pages, without which the
+        sign-out test would pass on the server's redirect alone."""
+        page = self._restoring_page()
         try:
-            page.evaluate("() => document.getElementById('auth-token').focus()")
-            for _ in range(8):
-                page.keyboard.press("Shift+Tab")
-                self.assertTrue(
-                    page.evaluate(
-                        "() => document.getElementById('auth-gate')"
-                        "        .contains(document.activeElement)"),
-                    "Shift+Tab escaped backwards out of the dialog")
+            page.goto(self.base)
+            self.sign_in(page)
+            page.wait_for_url(self.base)
+            page.wait_for_load_state("networkidle")
+            page.evaluate("() => { window.__untouched = true; }")
+            page.goto(self.base + "api/docs")
+            page.go_back(wait_until="commit")
+            page.wait_for_url(self.base, wait_until="commit")
+            page.wait_for_function(
+                "() => document.documentElement.style.visibility === ''")
+            # True only if this is the same document, restored -- a reload
+            # would have started a fresh window.
+            self.assertTrue(page.evaluate("() => window.__untouched === true"),
+                            "the page was reloaded, not restored")
+            self.assertTrue(page.locator(".pill-signout").is_visible())
+        finally:
+            page.close()
+
+    def test_a_session_that_ends_under_the_page_sends_it_back_through_sign_in(self):
+        """Expired, signed out in another tab, or revoked: the next API call
+        is a 401, and leaving every control failing in place strands the
+        user. app.js sends them through sign-in and back here instead.
+
+        The session is really ended, not a 401 faked by a route: with the
+        cookie still valid, /login would bounce the browser straight back."""
+        page = self._anonymous_page()
+        try:
+            page.goto(self.base)
+            self.sign_in(page)
+            page.wait_for_url(self.base)
+            page.wait_for_load_state("networkidle")
+            cookie = next(c for c in page.context.cookies()
+                          if c.get("name") == app_module.SESSION_COOKIE)
+            accounts.end_session(cookie.get("value"))   # revoked elsewhere
+            page.click("#search-btn")                   # unrouted: the real server
+            page.wait_for_url(re.compile(r"/login\?next=%2F$"))
+            self.assertTrue(page.locator("#login-password").is_visible())
         finally:
             page.close()
 
@@ -857,6 +932,40 @@ class TestRecentSearches(UITestCase):
         self.page.wait_for_selector(".card")
         self.assertEqual(self.page.input_value("#ecosystem"), "maven")
 
+    def test_another_account_on_the_same_browser_does_not_see_these_searches(self):
+        """History was one global localStorage key, so whoever signed in
+        next on the same browser was shown the previous account's searches."""
+        self.open()
+        self.search_and_wait()
+        self.assertEqual(self.page.locator("#history-list .history-run").count(), 1)
+        # Same context, so the same localStorage; only the account changes.
+        # Cookies are cleared rather than signing out, which would end the
+        # session every other test in this class starts from.
+        other = "second-e2e@example.test"
+        if not any(row["email"] == other for row in accounts.list_users()):
+            accounts.create_user(other, E2E_PASSWORD)
+        self.page.context.clear_cookies()
+        self.page.goto(self.base)
+        self.page.wait_for_url(SIGN_IN_URL)
+        self.page.fill("#login-email", other)
+        self.page.fill("#login-password", E2E_PASSWORD)
+        self.page.click(".login-card button[type=submit]")
+        self.page.wait_for_url(self.base)
+        self.page.wait_for_load_state("networkidle")
+        self.assertEqual(self.page.locator("#history-list .history-run").count(), 0)
+        self.assertTrue(self.page.locator("#history-section").is_hidden())
+
+    def test_the_old_shared_list_is_dropped_not_inherited(self):
+        """It has no owner, so it must not become whoever loads first's."""
+        self.open()
+        self.page.evaluate("""() => localStorage.setItem('vulnsight_history',
+            JSON.stringify([{sig: 's', at: Date.now(), count: 1,
+                             query: {categories: ['bac'], sources: ['ghsa']}}]))""")
+        self.page.reload(wait_until="networkidle")
+        self.assertIsNone(self.page.evaluate(
+            "() => localStorage.getItem('vulnsight_history')"))
+        self.assertEqual(self.page.locator("#history-list .history-run").count(), 0)
+
 
 class TestAccessibility(UITestCase):
     def test_the_page_has_exactly_one_h1(self):
@@ -873,7 +982,7 @@ class TestAccessibility(UITestCase):
 
     def test_mobile_panel_takes_focus_and_traps_it(self):
         self.open()
-        page = self.browser.new_page(viewport={"width": 390, "height": 844})
+        page = self.new_page(viewport={"width": 390, "height": 844})
         try:
             page.goto(self.base, wait_until="networkidle")
             page.click("#filters-toggle")
@@ -916,8 +1025,10 @@ class TestTopbarLayoutHolds(UITestCase):
       // The logo as well as the wordmark: the brand column was
       // minmax(0, 1fr), so at 320px it collapsed to 21px and the 32px mark
       // painted straight over the first status pill.
+      // The sign-out <form> is display: contents -- no box of its own, so
+      // `> *` alone filtered it out and never looked at its button.
       return {brand: pick('.topbar .brand-name, .topbar .logo'),
-              status: pick('.topbar .system-status > *')};
+              status: pick('.topbar .system-status > *, .topbar .signout > *')};
     }"""
 
     def _overlaps(self, page):
@@ -931,13 +1042,17 @@ class TestTopbarLayoutHolds(UITestCase):
         return hits, boxes
 
     def _at(self, width, height=844):
-        page = self.browser.new_page(viewport={"width": width, "height": height})
+        page = self.new_page(viewport={"width": width, "height": height})
         page.goto(self.base, wait_until="networkidle")
         return page
 
+    # The signed-in topbar's Sign out pill used to cut the wordmark at
+    # 470-480 and 610-670px and put the logo under a pill at 490-570px.
     def test_the_brand_never_paints_under_the_status_pills(self):
         self.open()
-        for width in (320, 360, 390, 414, 460, 480, 700, 900, 1400):
+        # 520 and 640 sit inside the ranges the Sign out pill broke; the
+        # old samples stepped straight over both.
+        for width in (320, 360, 390, 414, 460, 480, 520, 640, 700, 900, 1400):
             page = self._at(width)
             try:
                 hits, boxes = self._overlaps(page)
@@ -960,7 +1075,7 @@ class TestTopbarLayoutHolds(UITestCase):
         it must fit the box it is given."""
         self.open()
         shown_somewhere = False
-        for width in (320, 390, 414, 480, 700, 900, 1400):
+        for width in (320, 390, 414, 480, 520, 640, 700, 900, 1400):
             page = self._at(width)
             try:
                 state = page.evaluate("""() => {
@@ -1321,8 +1436,7 @@ class TestTheFilterDrawerIsOpaque(UITestCase):
     def test_the_open_drawer_hides_the_page_behind_it(self):
         self.open()
         for width in (320, 390, 700, 899):
-            page = self.browser.new_page(
-                viewport={"width": width, "height": 844})
+            page = self.new_page(viewport={"width": width, "height": 844})
             try:
                 page.goto(self.base, wait_until="networkidle")
                 page.click("#filters-toggle")
