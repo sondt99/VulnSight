@@ -10,7 +10,7 @@
     "check": "npm run lint && npm run lint:css && npm run typecheck && npm test"
   },
   "devDependencies": {
-    "eslint": "9.17.0",
+    "eslint": "9.39.5",
     "globals": "15.14.0",
     "stylelint": "16.12.0",
     "stylelint-config-standard": "36.0.1",
