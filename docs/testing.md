@@ -1,7 +1,7 @@
 # Testing
 
 ```bash
-.venv/bin/python -m unittest discover -s tests        # 1295 tests: 1162 offline + 133 browser
+.venv/bin/python -m unittest discover -s tests        # 1302 tests: 1162 offline + 140 browser
 .venv/bin/python -m unittest discover -s tests -v     # with names
 .venv/bin/python tests/test_app.py                    # a single file
 ```
@@ -24,7 +24,7 @@ GHSA, NVD, OSV and the AI provider are all mocked.
 | `test_nvd_client.py` | 48 | date windowing, normalisation, rate-limit and 403 handling |
 | `test_http_retry.py` | 32 | the one retry policy: backoff, `Retry-After`, deadlines, what retries |
 | `test_osv_client.py` | 54 | normalisation, download cap, ingest as a diff, the compression dictionary, keyword tags, paged newest-first queries, the stale-index fallback, a read across an ingest |
-| `test_ui_e2e.py` | 133 | the real UI in a browser — *optional*, see below |
+| `test_ui_e2e.py` | 140 | the real UI in a browser — *optional*, see below |
 | `test_cache.py` | 21 | advisories and AI verdicts in PostgreSQL: upserts, batched reads, fingerprinted verdicts across categories |
 | `test_doc_sync_tools.py` | 34 | the module-map, bug-class and testing-doc generators: rewrite, `--check`, alignment, failure paths |
 | `test_jobs.py` | 51 | job lifecycle, orphan reconciliation by heartbeat across processes, error redaction, pruning, queue depth |
@@ -118,7 +118,7 @@ a third-party dependency and it **skips itself** unless both pieces are present:
 ```bash
 pip install -r requirements-dev.txt
 playwright install chromium          # or rely on a system Chrome
-.venv/bin/python -m unittest discover -s tests    # the 133 e2e tests join in
+.venv/bin/python -m unittest discover -s tests    # the 140 e2e tests join in
 ```
 
 Hiding the import makes every class in that module report itself skipped,

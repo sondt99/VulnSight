@@ -163,9 +163,11 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
         # Beside the wordmark and Sign out on a 320px phone it was 56px wide.
         "the finder is squeezed to one letter beside the wordmark on a phone",
         [("templates/index.html",
-          'class="relative order-last w-full min-w-0 sm:order-none sm:w-auto sm:flex-1 md:max-w-xl" '
-          'id="finder"',
-          'class="relative min-w-0 flex-1 md:max-w-xl" id="finder"')],
+          "max-w-[100rem] grid-cols-[minmax(0,1fr)_auto] items-center",
+          "max-w-[100rem] grid-cols-[auto_minmax(0,1fr)_auto] items-center"),
+         ("templates/index.html",
+          'class="finder col-span-2 row-start-2 sm:col-span-1 sm:col-start-2 sm:row-start-1" id="finder"',
+          'class="finder col-start-2 row-start-1" id="finder"')],
         "test_ui_e2e",
     ),
 

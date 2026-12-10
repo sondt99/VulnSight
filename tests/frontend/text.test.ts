@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import {
-  csvCell, esc, finiteOrNull, publishedWindow, relativeTime, safeSeverity, safeUrl, severityRank,
+  csvCell, esc, finiteOrNull, highlightHtml, publishedWindow, relativeTime, safeSeverity, safeUrl, severityRank,
   shortClassLabel,
 } from '../../frontend/src/text.ts';
 import { orderWords } from '../../frontend/src/queue.ts';
@@ -40,6 +40,44 @@ describe('esc', () => {
     assert.equal(esc(true), 'true');
     assert.equal(esc(['<a>', 'b']), '&lt;a&gt;,b');
     assert.doesNotThrow(() => esc({}));
+  });
+});
+
+describe('highlightHtml', () => {
+  const M = (s: string): string => `<mark class="combo-hit">${s}</mark>`;
+
+  test('marks every occurrence of every word, whatever the case', () => {
+    assert.equal(highlightHtml('SQL Injection, NoSQL', 'sql'), `${M('SQL')} Injection, No${M('SQL')}`);
+    assert.equal(highlightHtml('Path Traversal', 'path  TRAV'), `${M('Path')} ${M('Trav')}ersal`);
+    assert.equal(highlightHtml('CWE-639', '639'), `CWE-${M('639')}`);
+  });
+
+  test('overlapping and adjacent matches become one mark', () => {
+    assert.equal(highlightHtml('aaaa', 'aa a'), M('aaaa'));
+    assert.equal(highlightHtml('abcd', 'ab cd'), M('abcd'));
+  });
+
+  test('escapes inside and around a mark, and never matches inside an entity', () => {
+    assert.equal(highlightHtml('<b>&"x', '<'), `${M('&lt;')}b&gt;&amp;&quot;x`);
+    // The query is matched against the raw text: "amp" is not in "&", "lt" is not in "<".
+    assert.equal(highlightHtml('a&b<c', 'amp lt quot'), 'a&amp;b&lt;c');
+    assert.equal(highlightHtml('<img src=x onerror=alert(1)>', 'img'),
+      `&lt;${M('img')} src=x onerror=alert(1)&gt;`);
+    assert.equal(highlightHtml(`it's`, `'`), `it${M('&#39;')}s`);
+  });
+
+  test('no query, no text or no match is escaped text alone', () => {
+    assert.equal(highlightHtml('<x>', ''), '&lt;x&gt;');
+    assert.equal(highlightHtml('<x>', '   '), '&lt;x&gt;');
+    assert.equal(highlightHtml('<x>', 'zzz'), '&lt;x&gt;');
+    assert.equal(highlightHtml(undefined, 'x'), '');
+    assert.equal(highlightHtml(null, 'x'), '');
+    assert.equal(highlightHtml(639, '63'), M('63') + '9');
+  });
+
+  test('marks nothing where lower-casing changes the length, rather than the wrong letters', () => {
+    // "İ".toLowerCase() is two code units long, so every later offset would shift.
+    assert.equal(highlightHtml('İstanbul <injection>', 'injection'), 'İstanbul &lt;injection&gt;');
   });
 });
 

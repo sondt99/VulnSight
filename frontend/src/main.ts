@@ -3,7 +3,7 @@
 // the pure pieces it calls are in finder/history/queue/render/text.
 
 import type { Advisory, Boot, CatalogEntry, SearchState, Verdict } from './types.ts';
-import { Catalog } from './finder.ts';
+import { COMBO_LIMIT, Catalog, groupByKind } from './finder.ts';
 import {
   LEGACY_HISTORY_KEY, categoryName, historyDetail, historyKey, historyLabel, loadHistory,
   recordSearch, sanitizeCategories, saveHistory, stateSignature,
@@ -13,7 +13,8 @@ import {
   staleCategories, unscoredCount, verdictFor, DIRECTION_WORDS,
 } from './queue.ts';
 import {
-  classChipHtml, comboOptionHtml, cweChipHtml, detailEmptyHtml, detailHtml, historyItemHtml,
+  classChipHtml, comboCountText, comboEmptyHtml, comboGroupHtml, comboOptionHtml, cweChipHtml,
+  detailEmptyHtml, detailHtml, historyItemHtml,
   registerHtml, rowHtml,
 } from './render.ts';
 import { csvCell, esc, publishedWindow } from './text.ts';
@@ -266,30 +267,47 @@ function isPicked(entry: CatalogEntry, classKeys: Set<string>): boolean {
   return entry.kind === 'class' ? classKeys.has(entry.key) : pickedCwes.has(entry.id ?? '');
 }
 
+/** The panel under the finder is closed, the intro an empty focused field
+ * shows, or the listbox of matches. aria-expanded follows the listbox only:
+ * the intro is help text, not a popup of options. */
+function setFinderPanel(mode: 'closed' | 'intro' | 'list'): void {
+  $('#finder-panel').hidden = mode === 'closed';
+  $('#finder-intro').hidden = mode !== 'intro';
+  $('#cwe-options').hidden = mode !== 'list';
+  $('#finder-foot').hidden = mode !== 'list' || !comboMatches.length;
+  input('cwe-search').setAttribute('aria-expanded', String(mode === 'list'));
+}
+
 function renderCombo(): void {
   const list = $('#cwe-options');
   const field = input('cwe-search');
   const query = field.value.trim();
   $('#cwe-clear').hidden = !query;
   if (!query) {
+    // An empty field with focus says what it can find, instead of nothing.
+    const focused = document.activeElement === field;
     closeCombo();
+    if (focused) setFinderPanel('intro');
     return;
   }
-  comboMatches = catalog.search(query);
+  // Bug classes and CWEs in two groups, the group with the best match first.
+  const groups = groupByKind(catalog.search(query));
+  comboMatches = groups.flatMap((group) => group.entries);
   if (comboMatches.length && comboActive < 0) comboActive = 0;
   if (!comboMatches.length) {
-    const why = catalog.error ? 'The CWE catalog did not load' : 'No bug class or CWE matches';
-    list.innerHTML = `<li class="combo-empty" role="presentation">${esc(why)} “${esc(query)}”.</li>`;
+    list.innerHTML = comboEmptyHtml(query, Boolean(catalog.error), catalog.classes.length);
   } else {
     comboActive = Math.min(comboActive, comboMatches.length - 1);
     const classKeys = new Set(selectedClassKeys());
-    list.innerHTML = comboMatches.map((entry, i) => comboOptionHtml(
-      entry, i, i === comboActive, isPicked(entry, classKeys),
-      entry.kind === 'cwe' ? catalog.classByCwe[entry.id ?? '']?.[0] : undefined,
-    )).join('');
+    let index = 0;
+    list.innerHTML = groups.map((group) => comboGroupHtml(group.kind) + group.entries.map((entry) => {
+      const i = index++;
+      return comboOptionHtml(entry, i, i === comboActive, isPicked(entry, classKeys),
+        entry.kind === 'cwe' ? catalog.classByCwe[entry.id ?? '']?.[0] : undefined, query);
+    }).join('')).join('');
+    $('#finder-count').textContent = comboCountText(comboMatches.length, COMBO_LIMIT);
   }
-  list.hidden = false;
-  field.setAttribute('aria-expanded', 'true');
+  setFinderPanel('list');
   if (comboMatches.length) field.setAttribute('aria-activedescendant', `cwe-option-${comboActive}`);
   else field.removeAttribute('aria-activedescendant');
 }
@@ -297,10 +315,8 @@ function renderCombo(): void {
 function closeCombo(): void {
   comboActive = -1;
   comboMatches = [];
-  const list = $('#cwe-options');
-  list.hidden = true;
-  list.innerHTML = '';
-  input('cwe-search').setAttribute('aria-expanded', 'false');
+  $('#cwe-options').innerHTML = '';
+  setFinderPanel('closed');
   input('cwe-search').removeAttribute('aria-activedescendant');
 }
 
@@ -950,6 +966,9 @@ function wire(): void {
   const field = input('cwe-search');
   field.addEventListener('input', () => { comboActive = -1; renderCombo(); });
   field.addEventListener('focus', renderCombo);
+  // A click on a field that already has focus (after Esc closed the panel)
+  // opens it again, as focusing it did.
+  field.addEventListener('click', () => { if ($('#finder-panel').hidden) renderCombo(); });
   field.addEventListener('keydown', (e) => {
     if (e.key === 'ArrowDown') { e.preventDefault(); moveComboActive(1); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); moveComboActive(-1); }
@@ -962,9 +981,22 @@ function wire(): void {
       pickEntry(comboMatches[comboActive >= 0 ? comboActive : 0]);
     } else if (e.key === 'Escape') {
       e.stopPropagation();
-      if (!$('#cwe-options').hidden) closeCombo();
+      if (!$('#finder-panel').hidden) closeCombo();
       else field.blur();
     }
+  });
+  // An example fills the field and searches it. mousedown keeps the focus in
+  // the field; click does the work, so a screen reader's activation works too.
+  $('#finder-intro').addEventListener('mousedown', (e) => {
+    if ((e.target as HTMLElement).closest('[data-example]')) e.preventDefault();
+  });
+  $('#finder-intro').addEventListener('click', (e) => {
+    const example = (e.target as HTMLElement).closest<HTMLElement>('[data-example]');
+    if (!example) return;
+    field.value = example.dataset['example'] ?? '';
+    comboActive = -1;
+    field.focus();
+    renderCombo();
   });
   $('#cwe-clear').addEventListener('click', () => {
     field.value = '';

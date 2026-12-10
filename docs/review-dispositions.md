@@ -28,7 +28,7 @@ checkout; the numbers are from the last run.
 
 | What | Command | Result |
 |---|---|---|
-| Tests | `python -m unittest discover -s tests -p "test_*.py"` | 1295 pass |
+| Tests | `python -m unittest discover -s tests -p "test_*.py"` | 1302 pass |
 | Frontend | `npm ci && npm run check` (types, eslint, stylelint, node tests, build drift) | pass |
 | Lint | `ruff check .` | clean |
 | Types | `pyright` | 0 errors |
@@ -438,7 +438,7 @@ codebase and the test module that now refuses to let it back in.
 | two spellings of the same pill radius come back | `tests/test_frontend_js.py` |
 | esc stops coercing its argument | `tests/test_frontend_unit.py` |
 | Enter commits an option nothing highlighted | `tests/test_ui_e2e.py` |
-| an empty listbox row stops being presentational | `tests/test_ui_e2e.py` |
+| an empty listbox row stops being presentational | `tests/test_frontend_unit.py` |
 | toasts stop sharing one live region | `tests/test_ui_e2e.py` |
 
 ### Removals, extractions and caches (property-asserted) (16)

@@ -37,7 +37,7 @@ to the page — and the query that was on screen is put back, ready to run again
 | Your email · **Sign out** | Who is signed in, and the way out |
 
 The GitHub and AI status appear from 768 px wide up, and your email from
-1024 px; below that the email is not shown, though the Sign out button still
+1280 px; below that the email is not shown, though the Sign out button still
 names it to a screen reader.
 
 ## 2 · Find a bug class or CWE
@@ -50,6 +50,11 @@ The finder in the top bar matches **both** the 29 curated bug classes and all
 | `639`, `CWE-639`, `13` | CWE **code**, exact then prefix |
 | `authorization bypass`, `prototype pollution` | MITRE's **official name** |
 | `IDOR`, `BOLA`, `BFLA`, `SSRF`, `XXE`, `SSTI`, `SQLi` | **community aliases** |
+
+Click the field or press `/`, and before you type it says what it covers and
+offers a few examples — click one to search it. Matches come in two groups,
+**Bug classes** and **CWEs**, the group holding the best match first, with the
+letters that matched in bold; the count is at the foot of the list.
 
 `↑`/`↓` moves, `Enter` adds, `Esc` closes the list (a second `Esc` leaves the
 field), `Tab` leaves and closes it. Picking a **class** selects it; picking a

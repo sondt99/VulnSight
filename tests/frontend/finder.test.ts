@@ -4,7 +4,7 @@
 
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { COMBO_LIMIT, Catalog, classCwes, classHaystack } from '../../frontend/src/finder.ts';
+import { COMBO_LIMIT, Catalog, classCwes, classHaystack, groupByKind } from '../../frontend/src/finder.ts';
 import type { BugClass, CatalogEntry } from '../../frontend/src/types.ts';
 import { BAC, CLASSES, CWE_ROWS, PROTO } from './fixtures.ts';
 
@@ -142,6 +142,36 @@ describe('limits and hostile queries', () => {
     // "('" is the opening of "('Prototype Pollution')": found, literally.
     assert.ok(keys(catalog.search("('prototype")).includes('cwe:1321'));
     assert.deepEqual(catalog.search('.*'), []);
+  });
+});
+
+describe('groupByKind', () => {
+  const entry = (kind: CatalogEntry['kind'], key: string): CatalogEntry =>
+    ({ kind, key, code: key, label: key, note: '', aliases: [], hay: key });
+
+  test('keeps score order inside each group, and the group of the best match goes first', () => {
+    const groups = groupByKind([entry('cwe', 'cwe:639'), entry('class', 'bac'), entry('cwe', 'cwe:284'), entry('class', 'idor')]);
+    assert.deepEqual(groups.map((g) => [g.kind, g.entries.map((e) => e.key)]),
+      [['cwe', ['cwe:639', 'cwe:284']], ['class', ['bac', 'idor']]]);
+    assert.deepEqual(groupByKind([]), []);
+  });
+
+  test('the first row after grouping is still the best match, so Enter adds the same entry', () => {
+    const catalog = loaded();
+    for (const query of ['639', 'cwe-639', 'idor', 'sql', 'injection', 'access']) {
+      const matches = catalog.search(query);
+      assert.ok(matches.length, query);
+      assert.equal(groupByKind(matches).flatMap((g) => g.entries)[0], matches[0], query);
+    }
+    assert.equal(groupByKind(catalog.search('639'))[0]?.kind, 'cwe', 'a number leads with its CWE');
+    assert.equal(groupByKind(catalog.search('idor'))[0]?.kind, 'class', 'an alias leads with the class');
+  });
+
+  test('loses and duplicates nothing', () => {
+    const matches = loaded().search('a');
+    const flat = groupByKind(matches).flatMap((g) => g.entries);
+    assert.equal(flat.length, matches.length);
+    assert.deepEqual(new Set(flat), new Set(matches));
   });
 });
 

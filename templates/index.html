@@ -25,34 +25,48 @@
   <h1 class="sr-only">VulnSight — vulnerability advisory search by bug class and CWE</h1>
 
   <header class="sticky top-0 z-30 border-b border-rule bg-ground/95 backdrop-blur" id="topbar">
-    <!-- Below sm the finder takes a row of its own: squeezed between the
-         wordmark and Sign out on a phone it was one letter wide. -->
-    <div class="mx-auto flex min-h-14 max-w-[100rem] flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2 sm:h-14 sm:flex-nowrap sm:py-0 lg:px-6">
-      <a class="flex shrink-0 items-baseline gap-2 no-underline" href="/" aria-label="VulnSight home">
-        <span class="font-serif text-heading font-semibold tracking-tight">VulnSight</span>
-        <span class="hidden text-meta text-muted xl:inline">advisories by bug class</span>
-      </a>
+    <!-- Three columns from sm: the wordmark, the finder centred in the space
+         between, and the status line. Below sm the finder takes a row of its
+         own: squeezed between the wordmark and Sign out on a phone it was one
+         letter wide. -->
+    <div class="mx-auto grid min-h-14 max-w-[100rem] grid-cols-[minmax(0,1fr)_auto] items-center gap-x-6 gap-y-2 px-4 py-2 sm:h-14 sm:grid-cols-[auto_minmax(0,1fr)_auto] sm:py-0 lg:px-6 xl:gap-x-8">
+      <a class="no-underline" href="/" aria-label="VulnSight home"><span class="font-serif text-heading font-semibold tracking-tight">VulnSight</span></a>
 
-      <div class="relative order-last w-full min-w-0 sm:order-none sm:w-auto sm:flex-1 md:max-w-xl" id="finder">
+      <div class="finder col-span-2 row-start-2 sm:col-span-1 sm:col-start-2 sm:row-start-1" id="finder">
         <label class="sr-only" for="cwe-search">Find a bug class or CWE</label>
-        <div class="finder-field flex h-9 items-center gap-2 rounded-sm border border-rule-strong bg-panel px-3">
-          <svg class="size-4 flex-none text-muted" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="m10.5 10.5 3 3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
-          <input id="cwe-search" class="h-full min-w-0 flex-1 bg-transparent outline-none placeholder:text-faint"
+        <div class="finder-field">
+          <svg class="finder-icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="m10.5 10.5 3 3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+          <input id="cwe-search" class="finder-input"
                  type="text" role="combobox" autocomplete="off" spellcheck="false"
-                 placeholder="Find a bug class or CWE — IDOR, 639, SQL injection"
+                 placeholder="Find a bug class or CWE"
                  aria-expanded="false" aria-controls="cwe-options" aria-autocomplete="list"
                  aria-describedby="cwe-search-help">
           <button class="chip-x" id="cwe-clear" type="button" hidden aria-label="Clear the search">×</button>
-          <kbd class="kbd hidden sm:inline" aria-hidden="true">/</kbd>
+          <kbd class="finder-key" aria-hidden="true" title="Press / to search">/</kbd>
         </div>
         <p class="sr-only" id="cwe-search-help">Searches {{ categories|length }} bug classes and all {{ cwe_count }} CWEs of CWE {{ cwe_version }} by number, name or alias. Arrow keys move, Enter adds.</p>
-        <ul class="combo-list" id="cwe-options" role="listbox" aria-label="Matching bug classes and CWEs" hidden></ul>
+        <div class="finder-panel" id="finder-panel" hidden>
+          <div class="finder-intro" id="finder-intro" hidden>
+            <p>Search the {{ categories|length }} bug classes and all {{ cwe_count }} CWEs by name, alias or number.</p>
+            <p class="finder-try">
+              <span>Try</span>
+              {% for example in ['IDOR', 'SQL injection', '639', 'deserialization'] %}
+              <button class="finder-example" type="button" tabindex="-1" data-example="{{ example }}">{{ example }}</button>
+              {% endfor %}
+            </p>
+          </div>
+          <ul class="combo-list" id="cwe-options" role="listbox" aria-label="Matching bug classes and CWEs" hidden></ul>
+          <div class="finder-foot" id="finder-foot" aria-hidden="true" hidden>
+            <span class="finder-keys"><kbd>↑</kbd><kbd>↓</kbd><span>move</span><kbd>↵</kbd><span>add</span><kbd>esc</kbd><span>close</span></span>
+            <span id="finder-count"></span>
+          </div>
+        </div>
       </div>
 
       <!-- Between md and lg the state words are read out but not drawn: the
            dot's shape (filled, or a ring) carries the state, and the width
            goes to the finder, which was 128px wide at 768. -->
-      <div class="ml-auto flex shrink-0 items-center gap-1" role="group" aria-label="Status and account">
+      <div class="flex items-center gap-1 justify-self-end" role="group" aria-label="Status and account">
         <span class="hidden items-center gap-1.5 px-2 text-meta md:flex" title="{{ 'GitHub CLI is authenticated' if gh_ok else 'GitHub CLI is not authenticated: GHSA searches will fail' }}">
           <span class="dot {{ 'dot-ok' if gh_ok else 'dot-bad' }}" aria-hidden="true"></span>
           <span>GitHub <span class="text-muted max-lg:sr-only">{{ 'connected' if gh_ok else 'not connected' }}</span></span>
@@ -66,7 +80,7 @@
         </button>
         {% if user_email %}
         <form class="flex items-center" method="post" action="{{ url_for('logout') }}" id="account">
-          <span class="hidden max-w-48 truncate px-2 text-meta text-muted lg:inline" title="Signed in as {{ user_email }}">{{ user_email }}</span>
+          <span class="hidden max-w-48 truncate px-2 text-meta text-muted xl:inline" title="Signed in as {{ user_email }}">{{ user_email }}</span>
           <button class="btn btn-quiet px-2.5" type="submit" aria-label="Sign out {{ user_email }}">Sign out</button>
         </form>
         {% endif %}

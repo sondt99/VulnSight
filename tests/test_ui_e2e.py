@@ -441,6 +441,14 @@ class TestTheFinder(UITestCase):
     def list_is_open(self):
         return self.shown("#cwe-options")
 
+    def rows(self):
+        """The listbox top to bottom: "#Heading" for a group heading, the
+        data-key for an option."""
+        return self.page.eval_on_selector_all(
+            "#cwe-options li",
+            "els => els.map(li => li.classList.contains('combo-group')"
+            " ? '#' + li.textContent.trim() : (li.dataset.key || li.className))")
+
     def test_community_alias_finds_the_cwe_with_its_full_name(self):
         self.open()
         self.type_query("idor")
@@ -558,6 +566,77 @@ class TestTheFinder(UITestCase):
         self.type_query("broken access")
         bac = next(r for r in self.options() if r["key"] == "bac")
         self.assertEqual(bac["note"], "added")
+
+    def test_matches_come_in_two_groups_and_the_best_match_still_leads(self):
+        """Classes and CWEs interleaved by score read as one undifferentiated
+        list. Grouped, the group holding the best match comes first, so Enter
+        still adds what was best."""
+        self.open()
+        self.type_query("sql")
+        rows = self.rows()
+        self.assertEqual([r for r in rows if r.startswith("#")], ["#Bug classes", "#CWEs"], rows)
+        self.assertEqual(rows[:2], ["#Bug classes", "sqli"])
+        self.type_query("639")
+        rows = self.rows()
+        self.assertEqual(rows[:2], ["#CWEs", "cwe:639"], "a number leads with its CWE")
+        # Headings are not options: option 0 is still the first match.
+        self.assertEqual(self.page.get_attribute("#cwe-search", "aria-activedescendant"), "cwe-option-0")
+        self.assertEqual(self.page.get_attribute("#cwe-option-0", "data-key"), "cwe:639")
+        roles = self.page.eval_on_selector_all("#cwe-options .combo-group", "els => els.map(e => e.getAttribute('role'))")
+        self.assertEqual(set(roles), {"presentation"})
+
+    def test_what_matched_the_query_is_marked(self):
+        self.open()
+        self.type_query("idor")
+        hits = self.page.eval_on_selector_all("#cwe-options .combo-hit", "els => els.map(e => e.textContent)")
+        self.assertTrue(hits, "nothing was marked")
+        self.assertEqual({h.lower() for h in hits}, {"idor"})
+
+    def test_cwe_names_wrap_instead_of_being_cut(self):
+        """The best match for "sql" was "Improper Neutralization of Special
+        Elements used in an SQL C...": the one row that could not be read."""
+        for width in (390, 1440):
+            page = self.new_page(viewport={"width": width, "height": 900})
+            page.goto(self.base, wait_until="networkidle")
+            page.fill("#cwe-search", "sql")
+            page.wait_for_selector('#cwe-options .combo-option[data-key="cwe:89"]')
+            cut = page.eval_on_selector(
+                '#cwe-options .combo-option[data-key="cwe:89"] .combo-label',
+                "el => el.scrollWidth > el.clientWidth + 1 || getComputedStyle(el).textOverflow === 'ellipsis'")
+            with self.subTest(width=width):
+                self.assertFalse(cut)
+
+    def test_an_empty_field_with_focus_says_what_it_can_find(self):
+        self.open()
+        self.page.click("#cwe-search")
+        self.assertTrue(self.shown("#finder-intro"))
+        self.assertFalse(self.list_is_open())
+        self.assertEqual(self.page.get_attribute("#cwe-search", "aria-expanded"), "false",
+                         "the intro is help text, not a popup of options")
+        self.assertIn("29 bug classes", self.text("#finder-intro"))
+        self.page.click('#finder-intro [data-example="IDOR"]')
+        self.assertEqual(self.page.input_value("#cwe-search"), "IDOR")
+        self.assertTrue(self.list_is_open())
+        self.assertEqual(self.page.evaluate("() => document.activeElement.id"), "cwe-search")
+        self.page.keyboard.press("Escape")
+        self.assertFalse(self.shown("#finder-panel"))
+        self.page.click("#cwe-search")
+        self.assertTrue(self.list_is_open(), "a click on the focused field opens the panel again")
+
+    def test_the_foot_counts_the_matches(self):
+        self.open()
+        self.type_query("sql")
+        count = len(self.options())
+        self.assertEqual(self.text("#finder-count"), f"{count} match{'' if count == 1 else 'es'}")
+        self.type_query("zzzzz-no-such-bug-class")
+        self.assertFalse(self.shown("#finder-foot"), "no count under no matches")
+
+    def test_the_slash_hint_goes_once_the_field_is_in_use(self):
+        self.open()
+        self.page.evaluate("() => document.activeElement.blur()")
+        self.assertTrue(self.shown(".finder-key"))
+        self.page.click("#cwe-search")
+        self.assertFalse(self.shown(".finder-key"))
 
     def test_the_no_matches_row_is_not_announced_as_an_option(self):
         self.open()
@@ -2203,6 +2282,22 @@ class TestTopbarLayoutHolds(UITestCase):
             with self.subTest(width=width):
                 self.assertGreaterEqual(state["field"], state["needs"], f"{state}")
                 self.assertGreaterEqual(state["list"], 280, f"{state}")
+
+    def test_the_finder_sits_centred_between_the_wordmark_and_the_status_line(self):
+        """Left-aligned at 36rem it hugged the wordmark and left a band of
+        nothing before the status line."""
+        for width in (768, 1024, 1440, 1920):
+            page = self.at(width)
+            gaps = page.evaluate("""() => {
+              const r = s => document.querySelector(s).getBoundingClientRect();
+              const mark = r('#topbar a[href="/"]'), field = r('.finder-field');
+              const status = r('#topbar [role=group]');
+              return {left: field.left - mark.right, right: status.left - field.right, width: field.width};
+            }""")
+            with self.subTest(width=width):
+                self.assertAlmostEqual(gaps["left"], gaps["right"], delta=1, msg=f"{gaps}")
+                self.assertGreaterEqual(gaps["left"], 23.5, f"{gaps}")
+                self.assertLessEqual(gaps["width"], 640.5, f"{gaps}")
 
     def test_the_home_link_is_announced_in_full(self):
         self.open()

@@ -245,7 +245,11 @@ class TestThePerformanceFixesAreStillInPlace(unittest.TestCase):
         body = render.group(0)
         hoisted = body.find("const classKeys = new Set(selectedClassKeys());")
         self.assertGreater(hoisted, -1, "the checked classes are not read once per render")
-        self.assertLess(hoisted, body.find("comboMatches.map("),
+        # The options are rendered per group now: the per-option map is the
+        # one over a group's entries.
+        per_option = body.find("group.entries.map(")
+        self.assertGreater(per_option, -1, "renderCombo no longer maps each group's options")
+        self.assertLess(hoisted, per_option,
                         "the checked classes are read per option, inside the map")
 
     def test_the_osv_export_is_parsed_once_per_ecosystem(self):
