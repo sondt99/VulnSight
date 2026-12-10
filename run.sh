@@ -36,13 +36,13 @@ if [ -f .env ]; then
     600|400) ;;
     "") echo "!! Could not read the mode of .env; continuing." ;;
     *)
-      echo "!! .env is mode $mode — group or world readable, and it holds"
+      echo "!! .env is mode $mode: group or world readable, and it holds"
       echo "!! your GitHub and AI tokens. Refusing to start."
       exit 1
       ;;
   esac
 else
-  echo "!! No .env found — copy .env.example and add your own AI token for AI."
+  echo "!! No .env found. Copy .env.example and add your own AI token for AI."
 fi
 
 echo "==> Installing dependencies"
@@ -60,10 +60,12 @@ if [ -z "${DATABASE_URL:-}" ] && ! grep -Eqs \
   echo "!! all of its state in PostgreSQL; see .env.example."
   exit 1
 fi
-if ! command -v gh >/dev/null 2>&1; then
-  echo "!! gh CLI not found. Install it: https://cli.github.com/"
-elif ! gh auth status >/dev/null 2>&1; then
-  echo "!! gh not authenticated. Run: gh auth login"
+if [ -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ] \
+   && ! grep -qE "^[[:space:]]*(export +)?GH_TOKEN[[:space:]]*=[[:space:]]*[^[:space:]\"']" .env 2>/dev/null \
+   && ! { command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; }; then
+  echo "!! No GitHub token. GHSA searches will still work, but GitHub allows"
+  echo "!! an unauthenticated address only 60 requests an hour. Run"
+  echo "!! \`gh auth login\`, or set GH_TOKEN in .env."
 fi
 
 

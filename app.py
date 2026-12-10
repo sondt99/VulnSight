@@ -1,4 +1,4 @@
-"""VulnSight — Flask web UI for browsing security advisories by bug class.
+"""VulnSight: a Flask web UI for browsing security advisories by bug class.
 
 Run:
     ./run.sh          # or: python app.py
@@ -89,7 +89,7 @@ def _search_payload(q: search_service.SearchQuery, outcome) -> dict:
     """The body of a search response.
 
     Shared with the job runner so a polled result is identical to a synchronous
-    one — a client that switches to /jobs for a slow query should not have to
+    one: a client that switches to /jobs for a slow query should not have to
     parse a second shape to read the same search.
     """
     return {
@@ -429,7 +429,7 @@ def create_app():
 
     # Error handlers. A script driving /api/ is promised {"error": ...} on every
     # failure, but only 413 was handled, so a wrong path or an unhandled
-    # exception answered with a Werkzeug HTML page — and a client doing
+    # exception answered with a Werkzeug HTML page, and a client doing
     # r.json() got a parse error instead of the reason. HTML is still correct
     # for the UI, so the shape is chosen by _is_api_request().
     def _api_error(message: str, status: int, original):
@@ -607,7 +607,7 @@ def create_app():
             popular_packages=POPULAR_PACKAGES,
             osv_supported=list(osv_client.ECOSYSTEM_MAP.keys()),
             ai_configured=ai_cfg.configured,
-            gh_ok=ghsa.gh_auth_ok(),
+            gh_ok=ghsa.has_token(),
             csp_nonce=g.csp_nonce,
             user_email=g.user.email if g.get("user") else None,
             history_scope=_history_scope(g.get("user")),
@@ -634,7 +634,7 @@ def create_app():
                 },
                 "ecosystems": ECOSYSTEMS,
                 "severities": SEVERITIES,
-                "gh_ok": ghsa.gh_auth_ok(),
+                "gh_ok": ghsa.has_token(),
                 "ai_configured": ai_classifier.load_config().configured,
             }
         )
@@ -673,7 +673,7 @@ def create_app():
         Not Swagger UI: that means ~1.4 MB of vendored minified JavaScript in a
         tool whose stated constraint is that an operator can read it end to end,
         and relaxing style-src to 'unsafe-inline' for the styles it injects at
-        runtime. The spec itself remains the interoperable artefact — load
+        runtime. The spec itself remains the interoperable artefact: load
         /api/v1/openapi.json into Swagger Editor, Postman or a generator.
         """
         return render_template("apidocs.html", csp_nonce=g.get("csp_nonce", ""))

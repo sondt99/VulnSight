@@ -1,30 +1,52 @@
 """GitHub Security Advisory (GHSA) client.
 
-Fetches advisories from the global GitHub Advisory Database via the
-authenticated `gh` CLI (`gh api /advisories`). Using `gh` means we reuse the
-user's existing credentials and rate limits without handling tokens ourselves.
+Fetches advisories from the global GitHub Advisory Database over its REST
+API, `GET https://api.github.com/advisories`.
 
 Docs: https://docs.github.com/rest/security-advisories/global-advisories
+
+Requests carry a token when one can be found, in this order:
+
+  1. GH_TOKEN, then GITHUB_TOKEN, from the environment;
+  2. `gh auth token`, when the GitHub CLI is installed and signed in, so a
+     workstation that already ran `gh auth login` needs no setup;
+  3. none. The endpoint is public and answers without a token, but GitHub
+     allows an unauthenticated address 60 requests an hour, and on a shared
+     platform such as Vercel that address is shared with strangers.
+
+The endpoint needs no permission, so the right token is a fine-grained one
+with read access to public repositories and nothing else.
+
+This used to shell out to `gh api`, which made the CLI a hard dependency:
+where it is not installed (Vercel's functions, a slim container image) every
+GHSA search failed. Calling the API directly removes that, together with a
+process per page and the parsing of gh's output.
 
 Supported server-side filters we use:
   ecosystem, cwes (comma list), affects (package), severity, type,
   published/updated (date ranges), sort, direction.
 
-Pagination is cursor based via the `Link` response header; we follow `rel=next`
-until we hit `max_results` so the caller can bound cost.
+Pagination is cursor based via the `Link` response header; we follow
+`rel=next` until we hit `max_results` so the caller can bound cost.
 """
 
 from __future__ import annotations
 
 import functools
+import http.client
 import json
 import logging
+import os
 import re
 import shutil
 import subprocess
 import threading
 import time
+import urllib.error
+import urllib.request
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from email.message import Message
 from urllib.parse import urlencode, urlsplit
 
 from . import http_retry
@@ -32,85 +54,117 @@ from .cwe_categories import normalize_cwe_id
 
 logger = logging.getLogger(__name__)
 
+API_HOST = "api.github.com"
+ADVISORIES_URL = f"https://{API_HOST}/advisories"
+API_VERSION = "2022-11-28"
+USER_AGENT = "vulnsight/1.0 (+ghsa)"
+REQUEST_TIMEOUT_SECONDS = 30
 
-class GhCliError(RuntimeError):
-    """Raised when the gh CLI is missing, unauthenticated, or errors out."""
+#: Where a token is looked for first, in order.
+TOKEN_ENV_VARS = ("GH_TOKEN", "GITHUB_TOKEN")
+
+
+class GhsaError(RuntimeError):
+    """A GHSA request that failed.
+
+    `transient` says whether another attempt could succeed. It is decided
+    where the failure is raised, from the HTTP status or the kind of network
+    error, rather than guessed later from the message.
+    """
+
+    def __init__(self, message: str, *, transient: bool = False) -> None:
+        super().__init__(message)
+        self.transient = transient
 
 
 _LINK_NEXT_RE = re.compile(r'<([^>]+)>\s*;\s*rel="next"')
 
 
+# ---------------------------------------------------------------------------
+# The token
+# ---------------------------------------------------------------------------
+
 @functools.lru_cache(maxsize=1)
 def gh_executable() -> str | None:
     """Absolute path to `gh`, resolved once.
 
-    Invoking it by bare name resolved through the inherited PATH on every
-    call. gh_available() already did the lookup, so this reuses it and the
-    subprocess calls below get an absolute path.
+    A bare `gh` would be resolved against PATH at exec time, so whatever came
+    first on an operator's PATH would be asked for their GitHub token.
     """
     return shutil.which("gh")
 
 
-def gh_available() -> bool:
-    return gh_executable() is not None
+#: How long a token read from `gh auth token` is reused. Signing in or out
+#: is rare; rendering a page is not.
+TOKEN_CACHE_SECONDS = 300.0
+_gh_token_cache: tuple[float, str | None] | None = None
+_gh_token_lock = threading.Lock()
 
 
-#: How long a `gh auth status` result is reused. Logging in or out is rare;
-#: rendering a page is not.
-AUTH_CACHE_SECONDS = 300.0
-_auth_cache: tuple[float, bool] | None = None
-_auth_lock = threading.Lock()
-
-
-def _gh_auth_uncached() -> bool:
-    if not gh_available():
-        return False
+def _gh_cli_token_uncached() -> str | None:
+    exe = gh_executable()
+    if exe is None:
+        return None
     try:
-        r = subprocess.run(
-            [gh_executable() or "gh", "auth", "status"],
-            capture_output=True,
-            text=True,
-            timeout=15,
-        )
-    except Exception:
-        return False
-    else:
-        return r.returncode == 0
+        r = subprocess.run([exe, "auth", "token"], capture_output=True,
+                           text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    token = r.stdout.strip()
+    return token if r.returncode == 0 and token else None
 
 
-def gh_auth_ok(*, force: bool = False) -> bool:
-    """Whether the `gh` CLI is authenticated. Cached for AUTH_CACHE_SECONDS.
+def _gh_cli_token() -> str | None:
+    """The token `gh auth token` prints, cached for TOKEN_CACHE_SECONDS.
 
-    This forks a process and makes an authenticated round trip to GitHub —
-    measured at 639 ms, and again at 626 ms immediately afterwards, because
-    nothing cached it. It is called while rendering `GET /` and `GET
-    /api/meta`, neither of which requires authentication or is rate limited,
-    and the Docker healthcheck hits `/api/meta` every 30 seconds. An
-    unauthenticated caller could therefore spend two thirds of a second of
-    server time, and a slice of the operator's GitHub quota, per request — on
-    endpoints that are otherwise sub-millisecond.
+    It is asked for while rendering `GET /` and `GET /api/meta`, and the
+    Docker healthcheck polls the second every 30 seconds, so a process per
+    call would be paid on endpoints that are otherwise sub-millisecond. A
+    missing token is cached too.
     """
-    global _auth_cache
+    global _gh_token_cache
     now = time.monotonic()
-    with _auth_lock:
-        if not force and _auth_cache is not None:
-            cached_at, value = _auth_cache
-            if now - cached_at < AUTH_CACHE_SECONDS:
-                return value
+    with _gh_token_lock:
+        if _gh_token_cache is not None and now - _gh_token_cache[0] < TOKEN_CACHE_SECONDS:
+            return _gh_token_cache[1]
     # Deliberately outside the lock: the subprocess must not block other
-    # threads, and a duplicated check costs less than serialising every caller.
-    value = _gh_auth_uncached()
-    with _auth_lock:
-        _auth_cache = (time.monotonic(), value)
-    return value
+    # threads, and a duplicated lookup costs less than serialising every caller.
+    token = _gh_cli_token_uncached()
+    with _gh_token_lock:
+        _gh_token_cache = (time.monotonic(), token)
+    return token
 
 
-def reset_auth_cache() -> None:
-    """Forget the cached result. For tests, and after logging in or out."""
-    global _auth_cache
-    with _auth_lock:
-        _auth_cache = None
+def reset_token_cache() -> None:
+    """Forget the token read from `gh`. For tests, and after signing in or out."""
+    global _gh_token_cache
+    with _gh_token_lock:
+        _gh_token_cache = None
 
+
+def api_token() -> str | None:
+    """The token GHSA requests carry, or None to go unauthenticated."""
+    for name in TOKEN_ENV_VARS:
+        value = os.environ.get(name, "").strip()
+        if value:
+            return value
+    return _gh_cli_token()
+
+
+def has_token() -> bool:
+    """Whether GHSA requests are authenticated: `gh_ok` in `GET /api/v1/meta`,
+    and the GitHub status in the top bar.
+
+    Configured, not verified. Verifying would cost a round trip to GitHub on
+    every page render and healthcheck; a token GitHub refuses fails the
+    first search instead, and the log says why.
+    """
+    return api_token() is not None
+
+
+# ---------------------------------------------------------------------------
+# Query
+# ---------------------------------------------------------------------------
 
 @dataclass
 class SearchParams:
@@ -150,101 +204,139 @@ class SearchParams:
         return q
 
 
-def _run_gh_api(path_with_query: str, timeout: int = 60) -> tuple[list | dict, str | None]:
-    """Call `gh api -i <path>` and return (json_body, next_url).
+# ---------------------------------------------------------------------------
+# One page
+# ---------------------------------------------------------------------------
 
-    json_body is a list for /advisories, a dict for /advisories/{id}, or []
-    on an empty body. `-i` includes response headers so we can read the Link
-    header for the pagination cursor.
-    """
-    cmd = [gh_executable() or "gh", "api", "-i", "-X", "GET", path_with_query,
-           "-H", "Accept: application/vnd.github+json"]
+#: GitHub's answers worth another attempt. Every other 4xx says the request
+#: itself is wrong, or the token is, and fails identically next time; a rate
+#: limit is handled on its own, below.
+_TRANSIENT_STATUSES = frozenset({500, 502, 503, 504})
+
+
+def _urlopen(request: urllib.request.Request, timeout: float):
+    """The one network call, kept apart so the tests can stand in for GitHub."""
+    return urllib.request.urlopen(request, timeout=timeout)
+
+
+def _get_page(url: str) -> tuple[list | dict, str | None]:
+    """GET one page of advisories: (json body, URL of the next page or None)."""
+    request = urllib.request.Request(url, method="GET", headers={
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": API_VERSION,
+        "User-Agent": USER_AGENT,
+    })
+    token = api_token()
+    if token:
+        # Unredirected: urllib copies ordinary headers onto a redirect, to
+        # whichever host its Location names. The token is for GitHub alone.
+        request.add_unredirected_header("Authorization", f"Bearer {token}")
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-    except FileNotFoundError as e:
-        raise GhCliError("gh CLI not found on PATH") from e
-    except subprocess.TimeoutExpired as e:
-        raise GhCliError(f"gh api timed out after {timeout}s") from e
+        with _urlopen(request, REQUEST_TIMEOUT_SECONDS) as response:
+            raw = response.read()
+            next_url = _next_link(response.headers)
+    except urllib.error.HTTPError as e:
+        raise _refusal(e, authenticated=bool(token)) from None
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
+        # No answer at all: DNS, a refused or reset connection, TLS, a
+        # timeout, a truncated body. Another attempt may well get one.
+        reason = getattr(e, "reason", None) or e
+        raise GhsaError(f"GitHub could not be reached: {reason}", transient=True) from e
 
-    if proc.returncode != 0:
-        raise GhCliError(
-            f"gh api failed (exit {proc.returncode}): {proc.stderr.strip() or proc.stdout.strip()}"
-        )
-
-    raw = proc.stdout
-    # Split headers from body: headers end at the first blank line, which may
-    # be \n\n or \r\n\r\n depending on how gh emits the response.
-    parts = re.split(r"\r?\n\r?\n", raw, maxsplit=1)
-    header_blob = parts[0]
-    body = parts[1] if len(parts) > 1 else ""
-
-    next_url = None
-    for line in header_blob.splitlines():
-        if not line.lower().startswith("link:"):
-            continue
-        m = _LINK_NEXT_RE.search(line)
-        if m:
-            next_url = m.group(1)
-            break
-        # Keep scanning: HTTP permits repeated Link headers, and breaking on
-        # the first one regardless of whether it held rel="next" stopped
-        # pagination at page 1 if rel="prev" happened to arrive first.
-
-    body = body.strip()
-    if not body:
+    text = raw.decode("utf-8", errors="replace").strip()
+    if not text:
         return [], next_url
     try:
-        data = json.loads(body)
+        data = json.loads(text)
     except json.JSONDecodeError as e:
-        raise GhCliError(f"could not parse gh api response: {e}") from e
-
-    if isinstance(data, dict) and "message" in data and "documentation_url" in data:
-        raise GhCliError(f"GitHub API error: {data['message']}")
-    # data is a list for /advisories, a dict for /advisories/{id}; callers decide.
+        raise GhsaError(f"could not parse the GHSA response: {e}") from e
+    # A list for /advisories; the caller decides what anything else means.
     return data, next_url
 
 
-# GitHub answers through the `gh` CLI, so a transient failure arrives as a
-# subprocess result rather than an HTTPError. These are the ones worth another
-# attempt; anything else (a bad query, no credentials) will fail identically.
-# Phrases, matched anywhere in the message.
-_TRANSIENT_GH_PHRASES = (
-    "timed out", "bad gateway", "service unavailable",
-    "gateway timeout", "connection reset", "connection refused",
-    "temporary failure", "tls handshake",
-)
-# Short tokens that must match as whole words. As bare substrings these were
-# false positives waiting to happen: "502"/"503"/"504" sit inside any GHSA id
-# or CVE number containing those digits, and "eof" inside words. A permanent
-# `HTTP 404: ... GHSA-xxxx-1503-xxxx` was retried three times.
-_TRANSIENT_GH_TOKENS = ("502", "503", "504", "eof")
-_TRANSIENT_TOKEN_RE = re.compile(
-    r"(?<![0-9a-z])(?:" + "|".join(_TRANSIENT_GH_TOKENS) + r")(?![0-9a-z])")
+def _next_link(headers: Message) -> str | None:
+    """The rel="next" target of the Link header, or None on the last page.
 
-# Deliberately NOT transient: a rate limit is not a "try again in 1.5
-# seconds" condition. GitHub's primary limit resets up to an hour out and
-# its secondary-limit guidance says to stop rather than retry; retry_after_of
-# cannot help because a GhCliError is not an HTTPError, so the reset time in
-# the response was never read. Three futile retries per page, across five
-# pages and four sources, is ~15 extra authenticated calls against the same
-# exhausted budget -- which is what abuse detection looks for.
-_PERMANENT_GH_PHRASES = ("rate limit", "secondary rate limit")
+    HTTP permits the field to repeat, so every Link header is read. Stopping
+    at the first one whether or not it held rel="next" ended pagination at
+    page 1 whenever rel="prev" happened to arrive first.
+    """
+    for value in headers.get_all("Link") or ():
+        m = _LINK_NEXT_RE.search(value)
+        if m:
+            return m.group(1)
+    return None
 
 
-def _is_transient_gh_error(exc: BaseException) -> bool:
-    if not isinstance(exc, GhCliError):
-        return False
-    text = str(exc).lower()
-    if any(phrase in text for phrase in _PERMANENT_GH_PHRASES):
-        return False
-    if any(phrase in text for phrase in _TRANSIENT_GH_PHRASES):
-        return True
-    return bool(_TRANSIENT_TOKEN_RE.search(text))
+def _refusal(e: urllib.error.HTTPError, *, authenticated: bool) -> GhsaError:
+    """The GhsaError for an error answer from GitHub, transient or not."""
+    status = e.code
+    message = _message_of(e)
+    if status == 429 or (status == 403 and _rate_limited(e, message)):
+        # Not transient. The primary limit resets up to an hour out, and
+        # GitHub's guidance for the secondary one is to stop rather than
+        # retry: more requests against a spent budget are what its abuse
+        # detection looks for.
+        hint = "" if authenticated else (
+            " Without a token GitHub allows 60 requests an hour; set GH_TOKEN.")
+        return GhsaError(f"GitHub rate limit reached{_reset_note(e)}.{hint}",
+                         transient=False)
+    if status == 401:
+        return GhsaError("GitHub refused the token (401). Check GH_TOKEN.")
+    if status in _TRANSIENT_STATUSES:
+        return GhsaError(f"GitHub answered {status}.", transient=True)
+    return GhsaError(f"GitHub answered {status}: {message}")
 
+
+def _header(e: urllib.error.HTTPError, name: str) -> str | None:
+    return e.headers.get(name) if e.headers is not None else None
+
+
+def _rate_limited(e: urllib.error.HTTPError, message: str) -> bool:
+    """Whether a 403 is a rate limit rather than a refusal.
+
+    The primary limit says so in x-ratelimit-remaining; the secondary one
+    sends Retry-After, or only says so in its message.
+    """
+    return (_header(e, "x-ratelimit-remaining") == "0"
+            or _header(e, "retry-after") is not None
+            or "rate limit" in message.lower())
+
+
+def _reset_note(e: urllib.error.HTTPError) -> str:
+    """When the limit resets, from x-ratelimit-reset; empty when GitHub did not say."""
+    try:
+        when = datetime.fromtimestamp(int(_header(e, "x-ratelimit-reset") or ""), timezone.utc)
+    except (ValueError, OverflowError, OSError):
+        return ""
+    return f"; it resets at {when:%H:%M} UTC"
+
+
+def _message_of(e: urllib.error.HTTPError) -> str:
+    """GitHub's own `message` for an error, shortened, or the reason phrase."""
+    message = ""
+    try:
+        data = json.loads(e.read().decode("utf-8", errors="replace"))
+        if isinstance(data, dict):
+            message = str(data.get("message") or "")
+    except (OSError, ValueError, AttributeError):
+        pass
+    return (message or str(e.reason or ""))[:200]
+
+
+def _is_transient(exc: BaseException) -> bool:
+    """Whether a failed page is worth another attempt."""
+    return isinstance(exc, GhsaError) and exc.transient
+
+
+# ---------------------------------------------------------------------------
+# Every page
+# ---------------------------------------------------------------------------
 
 # A whole fetch, pagination included, may not outlast this. The 50-page guard
-# times a 60s per-call timeout was otherwise a 50-minute worst case inside one
-# request, against the 180s the shipped gunicorn config allows.
+# times a 30s per-request timeout would otherwise be a 25-minute worst case
+# inside one request, against the 180s the shipped gunicorn config allows and
+# the 300s a Vercel function gets.
 FETCH_DEADLINE_SECONDS = 150.0
 
 
@@ -256,13 +348,12 @@ def fetch_advisories(params: SearchParams) -> list[dict]:
     advisories because page 3 of 5 hit a 502 made a flaky page look like a
     dead source.
     """
-    q = params.to_query()
-    path = "/advisories?" + urlencode(q)
+    url = ADVISORIES_URL + "?" + urlencode(params.to_query())
     deadline = time.monotonic() + FETCH_DEADLINE_SECONDS
 
     results: list[dict] = []
     guard = 0
-    while path and len(results) < params.max_results:
+    while url and len(results) < params.max_results:
         guard += 1
         if guard > 50:  # safety: never loop forever
             break
@@ -271,36 +362,34 @@ def fetch_advisories(params: SearchParams) -> list[dict]:
             break
         try:
             batch, next_url = http_retry.with_retries(
-                lambda p=path: _run_gh_api(p),
+                lambda u=url: _get_page(u),
                 what=f"GHSA page {guard}",
                 deadline=deadline,
-                retryable=_is_transient_gh_error,
+                retryable=_is_transient,
             )
-        except GhCliError:
+        except GhsaError:
             if not results:
                 raise          # nothing collected: the source really did fail
             logger.warning("GHSA: keeping %d advisory(ies) from the pages that "
                            "succeeded; a later page kept failing", len(results))
             break
         # Both of the checks below used to raise from inside this loop,
-        # three lines under the handler that exists to keep earlier pages --
-        # so a bad shape or a bad cursor on page 4 discarded pages 1-3, which
-        # is the regression that handler was written for. They end the walk
+        # three lines under the handler that exists to keep earlier pages,
+        # so a bad shape or a bad cursor on page 4 discarded pages 1-3: the
+        # regression that handler was written for. They end the walk
         # instead, and only fail the source outright if nothing was collected.
         if not isinstance(batch, list):
             if not results:
-                raise GhCliError("unexpected GHSA response shape (expected a list)")
+                raise GhsaError("unexpected GHSA response shape (expected a list)")
             logger.warning("GHSA: page %d was not a list; keeping %d advisory(ies) "
                            "from the pages that parsed", guard, len(results))
             break
         results.extend(batch)
         if not next_url:
             break
-        # next_url is a full https URL; gh api accepts a full URL too, but we
-        # strip to the path+query for consistency.
         try:
-            path = _strip_to_path(next_url)
-        except GhCliError:
+            url = _checked_next_url(next_url)
+        except GhsaError:
             if not results:
                 raise
             logger.warning("GHSA: refusing the page-%d cursor; keeping %d "
@@ -310,24 +399,22 @@ def fetch_advisories(params: SearchParams) -> list[dict]:
     return results[: params.max_results]
 
 
-def _strip_to_path(url: str) -> str:
-    """The pagination cursor, reduced to the path+query `gh api` accepts.
+def _checked_next_url(url: str) -> str:
+    """The pagination cursor, accepted only as another page of this list.
 
-    The value comes from a response header and becomes an argv element, so it
-    is checked rather than trusted: anything that is not an /advisories path
-    would otherwise be handed to gh's flag parser.
-
-    The check is equality, not a prefix. `startswith("/advisories")` also
-    accepted "/advisories/../user" -- which the API server resolves back to
-    /user, the endpoint that returns the operator's account -- as well as a
-    sibling route like "/advisories-beta". This endpoint paginates one list,
-    so the only cursor it can legitimately hand back is a query string on
-    /advisories itself.
+    The URL comes from a response header and is fetched with the token on
+    it, so it is checked rather than trusted. Another host would be handed
+    the token. Another path on GitHub would be answered with the token's
+    authority: "/advisories/../user" resolves at the server to /user, the
+    token owner's account, which is why the path test is equality and not a
+    prefix ("/advisories-beta" is a sibling route, too).
     """
     parts = urlsplit(url)
+    if parts.scheme != "https" or parts.netloc != API_HOST:
+        raise GhsaError(f"refusing a pagination cursor for another host: {url!r}")
     if parts.path != "/advisories":
-        raise GhCliError(f"refusing a pagination cursor outside /advisories: {url!r}")
-    return f"{parts.path}?{parts.query}" if parts.query else parts.path
+        raise GhsaError(f"refusing a pagination cursor outside /advisories: {url!r}")
+    return url
 
 
 # ---------------------------------------------------------------------------

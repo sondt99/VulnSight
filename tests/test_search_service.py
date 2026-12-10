@@ -33,7 +33,7 @@ def _configured_ai():
 
 # EPSS enrichment runs inside run_search, and nothing was mocking it, so the
 # "offline" suite made 12 live DNS lookups to api.first.org per run. It passed
-# only because epss_client swallows every failure — which also meant these
+# only because epss_client swallows every failure, which also meant these
 # tests would pass identically if EPSS enrichment were entirely broken.
 # Individual tests that patch fetch_epss themselves still win: an inner
 # mock.patch takes precedence over this one.
@@ -482,7 +482,7 @@ class TestRunSearch(PgTestCase, unittest.TestCase):
     def test_ghsa_only_failure_is_502(self):
         q = search_service.parse_search_query({"categories": ["bac"]})  # sources == ["ghsa"]
         with mock.patch("modules.ghsa_client.fetch_advisories",
-                        side_effect=ghsa.GhCliError("nope")):
+                        side_effect=ghsa.GhsaError("nope")):
             with self.assertRaises(search_service.SearchError) as cm:
                 search_service.run_search(q)
         self.assertEqual(cm.exception.status, 502)
@@ -493,7 +493,7 @@ class TestRunSearch(PgTestCase, unittest.TestCase):
         q = search_service.parse_search_query(
             {"categories": ["bac"], "sources": ["ghsa", "osv"], "ecosystem": "go"})
         with mock.patch("modules.ghsa_client.fetch_advisories",
-                        side_effect=ghsa.GhCliError("nope")), \
+                        side_effect=ghsa.GhsaError("nope")), \
              mock.patch("modules.osv_client.fetch_osv", return_value=[]):
             out = search_service.run_search(q)
         self.assertTrue(any("GHSA fetch failed" in w for w in out.warnings))
@@ -657,7 +657,7 @@ class TestEverySourceFailingIsA502(PgTestCase, unittest.TestCase):
              ghsa_rows=None):
         def ghsa_fetch(params):
             if ghsa_fails:
-                raise search_service.ghsa.GhCliError("gh exploded")
+                raise search_service.ghsa.GhsaError("gh exploded")
             return list(ghsa_rows or [])
 
         def osv_fetch(*a, **kw):
@@ -715,7 +715,7 @@ class TestOneBadGhsaRecordDoesNotSinkTheSearch(PgTestCase, unittest.TestCase):
     """ghsa.normalize dereferences identifiers[].value, cwes[].cwe_id and
     severity.lower(), none of which the API guarantees. Normalizing a page
     with a list comprehension made any one of them fatal: the resulting
-    AttributeError is not a GhCliError, so it bypassed the per-source
+    AttributeError is not a GhsaError, so it bypassed the per-source
     degradation and 500'd the whole search, discarding what the other
     sources had already returned."""
 
@@ -1265,7 +1265,7 @@ class TestATotalFailureIsMeasuredAgainstWhatRan(PgTestCase, unittest.TestCase):
 
     def test_a_skipped_source_does_not_mask_a_total_failure(self):
         def boom(*a, **k):
-            raise ghsa.GhCliError("gh exploded")
+            raise ghsa.GhsaError("gh exploded")
 
         query = search_service.parse_search_query({
             "categories": ["bac"],

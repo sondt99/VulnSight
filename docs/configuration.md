@@ -172,7 +172,7 @@ The first three are read at import, so they need a restart to change;
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `GH_TOKEN` / `GITHUB_TOKEN` | none | Used by `gh`. Required inside Docker, where the host keyring is unreachable |
+| `GH_TOKEN` / `GITHUB_TOKEN` | none | The token GHSA requests carry. Optional: without one GitHub allows an address 60 requests an hour, with one 5,000. Falls back to `gh auth token` when the CLI is signed in, which a container cannot do |
 | `NVD_API_KEY` | none | Without it NVD sleeps ~6.5 s between requests instead of ~0.7 s. [Free key](https://nvd.nist.gov/developers/request-an-api-key) |
 
 ## Server

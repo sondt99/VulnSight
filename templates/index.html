@@ -67,9 +67,9 @@
            dot's shape (filled, or a ring) carries the state, and the width
            goes to the finder, which was 128px wide at 768. -->
       <div class="flex items-center gap-1 justify-self-end" role="group" aria-label="Status and account">
-        <span class="hidden items-center gap-1.5 px-2 text-meta md:flex" title="{{ 'GitHub CLI is authenticated' if gh_ok else 'GitHub CLI is not authenticated: GHSA searches will fail' }}">
+        <span class="hidden items-center gap-1.5 px-2 text-meta md:flex" title="{{ 'GHSA requests carry a token' if gh_ok else 'No GitHub token: GHSA searches work, but GitHub allows this address only 60 requests an hour' }}">
           <span class="dot {{ 'dot-ok' if gh_ok else 'dot-bad' }}" aria-hidden="true"></span>
-          <span>GitHub <span class="text-muted max-lg:sr-only">{{ 'connected' if gh_ok else 'not connected' }}</span></span>
+          <span>GitHub <span class="text-muted max-lg:sr-only">{{ 'token set' if gh_ok else 'no token' }}</span></span>
         </span>
         <button class="btn btn-quiet hidden px-2 text-meta md:inline-flex" id="ai-test" type="button" title="Send one test request to the configured AI provider">
           <span class="dot {{ 'dot-ok' if ai_configured else 'dot-bad' }}" aria-hidden="true"></span>

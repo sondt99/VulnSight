@@ -167,7 +167,7 @@ class TestFlaskApp(_AppCase):
     # ------------------------------------------------------------------ meta
 
     def test_meta(self):
-        with mock.patch("modules.ghsa_client.gh_auth_ok", return_value=False):
+        with mock.patch("modules.ghsa_client.has_token", return_value=False):
             r = self.client.get("/api/meta")
         self.assertEqual(r.status_code, 200)
         data = r.get_json()
@@ -227,7 +227,7 @@ class TestFlaskApp(_AppCase):
         self.assertIn("bug class", r.get_json()["error"].lower())
 
     def test_search_ghsa_error_502(self):
-        with mock.patch("modules.ghsa_client.fetch_advisories", side_effect=ghsa.GhCliError("nope")):
+        with mock.patch("modules.ghsa_client.fetch_advisories", side_effect=ghsa.GhsaError("nope")):
             r = self.client.post("/api/search", json={"categories": ["bac"]})
         self.assertEqual(r.status_code, 502)
         self.assertEqual(r.get_json()["error"], "GHSA fetch failed.")
@@ -433,21 +433,21 @@ class TestFlaskApp(_AppCase):
         self.assertEqual(data["query"]["per_source"].get("ghsa"), 1)
 
     def test_index_has_nvd_checkbox(self):
-        with mock.patch("modules.ghsa_client.gh_auth_ok", return_value=False):
+        with mock.patch("modules.ghsa_client.has_token", return_value=False):
             r = self.client.get("/")
         self.assertIn(b'value="nvd"', r.data)
 
     # ----------------------------------------------------------------- pages
 
     def test_index_renders(self):
-        with mock.patch("modules.ghsa_client.gh_auth_ok", return_value=False):
+        with mock.patch("modules.ghsa_client.has_token", return_value=False):
             r = self.client.get("/")
         self.assertEqual(r.status_code, 200)
         self.assertIn(b"VulnSight", r.data)
         self.assertIn(b"window.BOOT", r.data)  # server data is injected via BOOT
 
     def test_index_boot_and_static_assets(self):
-        with mock.patch("modules.ghsa_client.gh_auth_ok", return_value=False):
+        with mock.patch("modules.ghsa_client.has_token", return_value=False):
             r = self.client.get("/")
         self.assertIn(b"window.BOOT", r.data)
         self.assertIn(b"app.js", r.data)
@@ -461,7 +461,7 @@ class TestFlaskApp(_AppCase):
         ids from the previous layout, so a rebuilt page could drop an element
         main.ts throws without -- `$()` raises on a missing element and stops
         the whole controller -- while this test checked ids nothing read."""
-        with mock.patch("modules.ghsa_client.gh_auth_ok", return_value=False):
+        with mock.patch("modules.ghsa_client.has_token", return_value=False):
             html = self.client.get("/").get_data(as_text=True)
 
         required, optional = _controller_ids()
@@ -545,7 +545,7 @@ class TestFlaskApp(_AppCase):
         pointing at a 404 that no Python test would otherwise notice --
         the CSP allows nothing but 'self', so there is no CDN to fall back on."""
         anonymous = self.app.test_client()
-        with mock.patch("modules.ghsa_client.gh_auth_ok", return_value=False):
+        with mock.patch("modules.ghsa_client.has_token", return_value=False):
             pages = {"/": self.client.get("/").get_data(as_text=True),
                      "/login": anonymous.get("/login").get_data(as_text=True)}
         expected = {"/static/app.js", "/static/style.css", "/static/favicon.svg"}
@@ -566,7 +566,7 @@ class TestFlaskApp(_AppCase):
         cache.count_advisories() for it: a `count(*)` over the advisories
         table on every page load, against a database that may be a hosted
         round trip away, for a value no template read."""
-        with mock.patch("modules.ghsa_client.gh_auth_ok", return_value=False), \
+        with mock.patch("modules.ghsa_client.has_token", return_value=False), \
                 mock.patch.object(cache, "count_advisories",
                                   side_effect=AssertionError("index() counted the cache")):
             r = self.client.get("/")
@@ -586,7 +586,7 @@ class TestFlaskApp(_AppCase):
         self.assertEqual(data["columns"], ["id", "label", "aliases", "level"])
         self.assertGreater(len(data["rows"]), 900)
         by_id = {row[0]: row for row in data["rows"]}
-        # Full name and code for every entry — that is the point of the picker.
+        # Full name and code for every entry: that is the point of the picker.
         self.assertEqual(by_id["639"][1], "Authorization Bypass Through User-Controlled Key")
         self.assertIn("IDOR", by_id["639"][2].split("|"))
         self.assertEqual(by_id["639"][3], "Base")
@@ -648,7 +648,7 @@ class TestFlaskApp(_AppCase):
 
     def test_index_exposes_the_ai_call_budget_to_the_client(self):
         """The UI sizes its batches from this, so it must be in BOOT."""
-        with mock.patch("modules.ghsa_client.gh_auth_ok", return_value=False):
+        with mock.patch("modules.ghsa_client.has_token", return_value=False):
             html = self.client.get("/").get_data(as_text=True)
         self.assertIn(
             f"AI_CALL_BUDGET: {app_module.MAX_AI_CALLS_PER_REQUEST}", html
@@ -715,7 +715,7 @@ class TestFlaskApp(_AppCase):
     def test_search_ghsa_error_does_not_leak_cli_stderr(self):
         with mock.patch(
             "modules.ghsa_client.fetch_advisories",
-            side_effect=ghsa.GhCliError("token ghp_LEAKED"),
+            side_effect=ghsa.GhsaError("token ghp_LEAKED"),
         ):
             r = self.client.post("/api/search", json={"categories": ["bac"]})
         self.assertEqual(r.status_code, 502)
@@ -769,7 +769,7 @@ class TestFlaskApp(_AppCase):
         self.assertNotIn("ghp_LEAKED", body)
 
     def test_index_csp_nonce_matches_header(self):
-        with mock.patch("modules.ghsa_client.gh_auth_ok", return_value=False):
+        with mock.patch("modules.ghsa_client.has_token", return_value=False):
             r = self.client.get("/")
         html = r.get_data(as_text=True)
         csp = r.headers["Content-Security-Policy"]
@@ -786,7 +786,7 @@ class TestFlaskApp(_AppCase):
         pages have an inline script (the pre-paint theme), and the index a
         second one (BOOT); each must carry the nonce the header names."""
         anonymous = self.app.test_client()
-        with mock.patch("modules.ghsa_client.gh_auth_ok", return_value=False):
+        with mock.patch("modules.ghsa_client.has_token", return_value=False):
             responses = {"/": self.client.get("/"), "/login": anonymous.get("/login")}
         for page, r in responses.items():
             html = r.get_data(as_text=True)
@@ -841,7 +841,7 @@ class TestApiVersioning(_AppCase):
         versioned = {
             "/api" + r[len("/api/v1"):] for r in rules if r.startswith("/api/v1/")
         }
-        self.assertTrue(legacy, "no /api routes found — the check would be vacuous")
+        self.assertTrue(legacy, "no /api routes found, so the check would be vacuous")
         self.assertEqual(
             legacy - versioned, set(),
             "these /api routes have no /api/v1 alias",
@@ -854,7 +854,7 @@ class TestApiVersioning(_AppCase):
             ("/api/osv/status", "/api/v1/osv/status"),
         ):
             with self.subTest(path=versioned):
-                with mock.patch("modules.ghsa_client.gh_auth_ok", return_value=True):
+                with mock.patch("modules.ghsa_client.has_token", return_value=True):
                     a = self.client.get(legacy)
                     b = self.client.get(versioned)
                 self.assertEqual(a.status_code, 200)
@@ -978,7 +978,7 @@ class TestNothingSignedInIsCached(_AppCase):
 
     def test_responses_are_no_store_unless_the_endpoint_chose_otherwise(self):
         client = self._make()
-        with mock.patch("modules.ghsa_client.gh_auth_ok", return_value=False):
+        with mock.patch("modules.ghsa_client.has_token", return_value=False):
             for path in ("/", "/api/docs", "/api/v1/osv/status", "/api/v1/meta"):
                 with self.subTest(path=path):
                     r = client.get(path)
@@ -1009,7 +1009,7 @@ class TestJobEndpoints(_AppCase):
         # docs/testing.md both promise the suite needs no network and no
         # credentials; two tests here were quietly breaking that.
         for target, value in (("modules.ghsa_client.fetch_advisories", [SAMPLE]),
-                              ("modules.ghsa_client.gh_auth_ok", True)):
+                              ("modules.ghsa_client.has_token", True)):
             patcher = mock.patch(target, return_value=value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -1068,7 +1068,7 @@ class TestJobEndpoints(_AppCase):
     def test_a_failing_search_becomes_a_failed_job_with_its_status(self):
         self._make()
         with mock.patch("modules.ghsa_client.fetch_advisories",
-                        side_effect=ghsa.GhCliError("nope")):
+                        side_effect=ghsa.GhsaError("nope")):
             job_id = self.client.post(
                 "/api/v1/jobs",
                 json={"categories": ["bac"], "sources": ["ghsa"]},
@@ -1201,7 +1201,7 @@ class TestSignInIsMandatory(_AppCase):
 
     def test_the_public_reads_answer_without_credentials(self):
         client = self._make(signed_in=False)
-        with mock.patch("modules.ghsa_client.gh_auth_ok", return_value=False):
+        with mock.patch("modules.ghsa_client.has_token", return_value=False):
             for path in ("/login", "/static/style.css", "/static/app.js",
                          "/api/meta", "/api/v1/meta"):
                 with self.subTest(path=path), client.get(path) as response:
@@ -1233,7 +1233,7 @@ class TestSignInIsMandatory(_AppCase):
         other = accounts.create_user("second@example.test", PASSWORD)
 
         def scope(page_client):
-            with mock.patch("modules.ghsa_client.gh_auth_ok", return_value=False):
+            with mock.patch("modules.ghsa_client.has_token", return_value=False):
                 html = page_client.get("/").get_data(as_text=True)
             match = re.search(r'HISTORY_SCOPE: "([^"]*)"', html)
             self.assertIsNotNone(match, "BOOT carries no HISTORY_SCOPE")
@@ -1283,7 +1283,7 @@ class TestSignInIsMandatory(_AppCase):
 
     def test_the_page_offers_sign_out_to_the_user_it_belongs_to(self):
         client = self._make()
-        with mock.patch("modules.ghsa_client.gh_auth_ok", return_value=False):
+        with mock.patch("modules.ghsa_client.has_token", return_value=False):
             html = client.get("/").get_data(as_text=True)
         form = re.search(r'(<form\b[^>]*\baction="/logout"[^>]*>)(.*?)</form>', html, re.S)
         self.assertIsNotNone(form, "no sign-out form on the page")
@@ -1301,7 +1301,7 @@ class TestSignInIsMandatory(_AppCase):
     def test_a_bearer_caller_gets_the_page_without_a_sign_out_form(self):
         """A token has no user behind it, so there is no one to sign out."""
         client = self._make({"VULNSIGHT_API_TOKEN": "s3cret"}, signed_in=False)
-        with mock.patch("modules.ghsa_client.gh_auth_ok", return_value=False):
+        with mock.patch("modules.ghsa_client.has_token", return_value=False):
             r = client.get("/", headers={"X-VulnSight-Token": "s3cret"})
         self.assertEqual(r.status_code, 200)
         self.assertNotIn('action="/logout"', r.get_data(as_text=True))
@@ -1361,7 +1361,7 @@ class TestLogin(_AppCase):
         keeps_origin = {"same-origin", "strict-origin", "strict-origin-when-cross-origin"}
         sign_in_page = self.client.get("/login")
         self._sign_in(self.client)
-        with mock.patch("modules.ghsa_client.gh_auth_ok", return_value=False):
+        with mock.patch("modules.ghsa_client.has_token", return_value=False):
             index_page = self.client.get("/")   # carries the sign-out form
         self.assertEqual([sign_in_page.status_code, index_page.status_code], [200, 200])
         self.assertIn(sign_in_page.headers["Referrer-Policy"], keeps_origin)

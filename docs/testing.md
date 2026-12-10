@@ -1,7 +1,7 @@
 # Testing
 
 ```bash
-.venv/bin/python -m unittest discover -s tests        # 1302 tests: 1162 offline + 140 browser
+.venv/bin/python -m unittest discover -s tests        # 1317 tests: 1177 offline + 140 browser
 .venv/bin/python -m unittest discover -s tests -v     # with names
 .venv/bin/python tests/test_app.py                    # a single file
 ```
@@ -28,11 +28,11 @@ GHSA, NVD, OSV and the AI provider are all mocked.
 | `test_cache.py` | 21 | advisories and AI verdicts in PostgreSQL: upserts, batched reads, fingerprinted verdicts across categories |
 | `test_doc_sync_tools.py` | 34 | the module-map, bug-class and testing-doc generators: rewrite, `--check`, alignment, failure paths |
 | `test_jobs.py` | 51 | job lifecycle, orphan reconciliation by heartbeat across processes, error redaction, pruning, queue depth |
-| `test_ghsa_client.py` | 32 | `gh` invocation, cursor pagination, `Link` parsing |
+| `test_ghsa_client.py` | 45 | where the token comes from, the request, retries, cursor pagination, `Link` parsing |
 | `test_generate_cwe_catalog.py` | 24 | generated Python compiles, and XML attributes cannot inject code |
 | `test_docs.py` | 21 | doc/code agreement: quoted numbers, routes, env vars, links, counts, the design doc's tokens against `frontend/styles/app.css` |
-| `test_deployment.py` | 55 | Dockerfile, compose, entrypoint and run.sh: compose's own `db` service, refusing to start without `DATABASE_URL`, `*_FILE` secrets, the user it drops to, exact pins, head parity |
-| `test_cleanup_stays_clean.py` | 62 | the fixes no revert can reach: dead code gone, extractions callable, caches consulted |
+| `test_deployment.py` | 54 | Dockerfile, compose, entrypoint and run.sh: compose's own `db` service, refusing to start without `DATABASE_URL`, `*_FILE` secrets, the user it drops to, exact pins, head parity |
+| `test_cleanup_stays_clean.py` | 65 | the fixes no revert can reach: dead code gone, extractions callable, caches consulted |
 | `test_records.py` | 16 | the shared per-record guard: one bad advisory costs one advisory |
 | `test_cvss.py` | 12 | v3.0/3.1 base scores against spec vectors |
 | `test_epss_client.py` | 23 | batching, malformed responses |
@@ -177,8 +177,8 @@ style preference. In an earlier layout a `.cat { display: grid }` rule beat
 the UA stylesheet's `[hidden] { display: none }`, so the class filter set
 `hidden` on every row and **changed nothing on screen**, while a
 property-based assertion stayed green. One declaration in
-`frontend/styles/app.css` does that work -- `[hidden] { display: none
-!important; }` -- because the UA stylesheet's own version loses to any rule
+`frontend/styles/app.css` does that work, `[hidden] { display: none
+!important; }`, because the UA stylesheet's own version loses to any rule
 with a class selector, and the components the page hides and shows set a
 display of their own (the bug-class rows in the filter sheet are flex). Delete
 it and the class filter goes back to hiding rows nobody can see disappear;
@@ -295,8 +295,8 @@ before it was understood:
   rings at all. Only pressing Tab is honest.
 - a focus ring usually lives on a wrapper via `:focus-within`, so checking
   only `document.activeElement` reports every composed control as bare.
-- `getComputedStyle` returns `rgb()` in 0-255 **and** `color(srgb r g b)` --
-  which is what `color-mix()` resolves to -- in 0-1. Reading the second as
+- `getComputedStyle` returns `rgb()` in 0-255 **and** `color(srgb r g b)`,
+  which is what `color-mix()` resolves to, in 0-1. Reading the second as
   the first reported 16:1 text as 1.17:1 and produced a page of
   contrast "failures" that did not exist.
 
@@ -318,7 +318,7 @@ not test the broken behaviour.
 .venv/bin/python tools/revert_checks.py cooldown   # one, by label
 ```
 
-For each of 276 named bugs it re-introduces the bug in the working tree, runs the
+For each of 278 named bugs it re-introduces the bug in the working tree, runs the
 test module that should notice, and requires the suite to go **red**, then
 restores the file. A revert that leaves the suite green means that fix is not
 covered, whatever any summary claims. It runs in a disposable copy of the tree, so your checkout is never

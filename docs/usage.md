@@ -31,7 +31,7 @@ to the page, and the query that was on screen is put back, ready to run again
 |---|---|
 | **VulnSight** | The wordmark is a link home: it loads the page afresh, back to the register with the default selection. Recent searches survive it |
 | Finder | Find a bug class or CWE (section 2). `/` jumps to it from anywhere outside a text field |
-| **GitHub** connected / not connected | Whether the `gh` CLI is authenticated. Without it, GHSA searches fail |
+| **GitHub** token set / no token | Whether GHSA requests carry a token. Without one they still work, at GitHub's 60 requests an hour for an unauthenticated address |
 | **AI** ready / not configured | Whether an AI provider is configured, not whether it answers. Click it to send one test request: it reads `testing…`, then `reachable` or `test failed`, with a toast carrying the model's reply or the error, and goes back to its configured state after about four seconds |
 | Theme | Cycles light → dark → follow the system. Following the system is the default, and the choice is kept in this browser |
 | Your email · **Sign out** | Who is signed in, and the way out |

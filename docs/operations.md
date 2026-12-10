@@ -10,7 +10,7 @@ redirects a browser to `/login` and answers a script `401`.
 
 That changes what publishing the port means: it exposes a sign-in page, not
 the operator's credentials. The defaults still stay conservative, because the
-process holds live ones (`gh` token, AI keys, NVD key) and spends them for
+process holds live ones (the GitHub token, AI keys, NVD key) and spends them for
 anyone who signs in: `python app.py` binds `127.0.0.1` unless `HOST` says
 otherwise, and compose publishes on loopback only.
 
@@ -30,8 +30,8 @@ Before you widen it:
   Accounts, AI keys and API tokens are managed only from the command line,
   by someone who can reach the database.
 - **`/api/v1/meta` is public by design.** It returns the curated taxonomy, the
-  ecosystem and severity lists, and two booleans: whether `gh` is
-  authenticated and whether AI is configured.
+  ecosystem and severity lists, and two booleans: whether a GitHub token is
+  configured and whether AI is configured.
 - `--debug` is refused off loopback: Werkzeug's debugger is remote code
   execution.
 
@@ -204,9 +204,6 @@ start does.
 
 What does not work there:
 
-- **GHSA searches.** The GitHub source runs the `gh` CLI, which Vercel does
-  not have. The status line says GitHub is not connected; NVD and OSV still
-  answer.
 - **OSV's daily re-ingest inside a search.** A search that finds an
   ecosystem's index more than a day old downloads it again in the request,
   and for npm or PyPI that can outlast the 300 seconds. Refresh the index from
@@ -306,11 +303,11 @@ is always free.
 | `Too many sign-in attempts` | `VULNSIGHT_LOGIN_RATE` per 5 minutes from your address | wait; behind a proxy, check `VULNSIGHT_TRUST_PROXY`; without it every user shares the proxy's bucket |
 | No account, or a forgotten password | accounts are created only from the command line | `python -m modules.admin user add EMAIL` / `user passwd EMAIL` |
 | A disabled user or revoked token still works for a moment | each process caches a session or token lookup for 30 s | expected; it stops within 30 s everywhere |
-| The top bar shows **GitHub not connected** | `gh` not authenticated, or unavailable | `gh auth login`; in Docker pass `GH_TOKEN` |
+| The top bar shows **GitHub no token** | no `GH_TOKEN`, and no signed-in `gh` | `gh auth login`, or set `GH_TOKEN`; searches work meanwhile, at 60 requests an hour |
 | The top bar shows **AI not configured** | no active provider with a key, base URL and model | see [Configuration → AI provider](configuration.md#ai-provider) |
 | **AI not configured**, and the log says `AI keys in the database cannot be decrypted` | `VULNSIGHT_SECRET_KEY` is missing or is not the key the AI keys were stored under | restore the right key; failing that, re-add the keys under the new one |
 | Admin commands in Docker say `DATABASE_URL is not set` | the secrets come from `*_FILE`, and `docker compose exec` bypasses the entrypoint that reads them | `docker compose exec vulnsight /entrypoint.sh python -m modules.admin ...` |
-| `GHSA fetch failed.` | `gh` error, network, or rate limit | run `gh api /advisories --paginate` manually to see the real error |
+| `GHSA fetch failed.` | network, a rate limit, or a token GitHub refused | the log line says which; `curl -i https://api.github.com/advisories?per_page=1` shows the same error by hand |
 | Search returns far fewer than `max_results` | per-source truncation then exact re-filtering, most visible with NVD + `affects` | widen `max_results`, or drop the package filter |
 | NVD takes minutes | ~6.5 s per CWE without a key | set `NVD_API_KEY`, or select fewer CWEs |
 | First OSV search for an ecosystem is slow | downloading and ingesting the export (220 MB for npm) | wait once, or ingest ahead of time with `osv refresh <ecosystem>`; see [above](#keeping-the-osv-index-fresh) |
@@ -368,7 +365,7 @@ container with the old volume attached (`docker volume ls` shows its name;
 `vulnsight_vulnsight-data` by default):
 
 ```bash
-GH_TOKEN=$(gh auth token) docker compose up --build -d
+docker compose up --build -d
 docker compose run --rm -v vulnsight_vulnsight-data:/legacy vulnsight \
   python -m modules.admin import-legacy \
     --sqlite /legacy/advisories.db --cooldown /legacy/.ai_key_cooldown.json

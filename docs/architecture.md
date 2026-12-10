@@ -34,7 +34,7 @@ modules/
   http_retry.py            181   one retry/backoff policy for all four upstreams
   cwe_categories.py        775   bug classes, labels, cwe:<id> ad-hoc classes, keywords
   cwe_catalog.py          2206   GENERATED -- full MITRE names/aliases (tools/)
-  ghsa_client.py           373   `gh api /advisories`, cursor pagination, normalize()
+  ghsa_client.py           460   api.github.com/advisories, the token, cursor pagination, normalize()
   nvd_client.py            501   NVD API v2, 120-day windowing, rate-limit sleeps
   osv_client.py            939   bulk export ingested into osv_records; CWE + keyword queries
   epss_client.py           159   FIRST EPSS scores, batched

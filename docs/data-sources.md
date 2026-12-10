@@ -13,7 +13,12 @@ CVE ↔ GHSA ↔ OSV alias graph. A record found in more than one source is tagg
 
 ## GHSA
 
-Goes through the `gh` CLI, so it inherits your `gh auth login`. The CWE set is
+Read from `https://api.github.com/advisories` over HTTPS. The request carries
+`GH_TOKEN` or `GITHUB_TOKEN` when one is set, and otherwise whatever a
+signed-in `gh` prints, so a workstation that ran `gh auth login` needs no
+setup. The endpoint is public, so the token needs no permission and is only
+about the rate limit: 60 requests an hour for an unauthenticated address,
+5,000 with a token. The CWE set is
 sent as one comma-separated `cwes` parameter, so selecting 1 CWE or 41 costs the
 same. Pagination follows the `Link` cursor at `per_page=100` and stops as soon as
 `max_results` is reached (hard page cap of 50).

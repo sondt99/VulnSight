@@ -7,19 +7,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     HOST=0.0.0.0 \
     PORT=5000
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl \
-    && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
-         -o /usr/share/keyrings/githubcli-archive-keyring.gpg \
-    && chmod go+r /usr/share/keyrings/githubcli-archive-keyring.gpg \
-    && echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
-         > /etc/apt/sources.list.d/github-cli.list \
-    && apt-get update \
-    && apt-get install -y --no-install-recommends gh \
-    && apt-get purge -y --auto-remove curl \
-    && rm -f /etc/apt/sources.list.d/github-cli.list \
-             /usr/share/keyrings/githubcli-archive-keyring.gpg \
-    && rm -rf /var/lib/apt/lists/*
+# Nothing is installed on top of the base image. GHSA is read over HTTPS
+# with urllib, so the GitHub CLI is not needed, and with it goes the
+# apt source, the keyring, and the curl that fetched them: an image that
+# holds a GitHub token should not also ship a general-purpose HTTP client.
 
 WORKDIR /app
 

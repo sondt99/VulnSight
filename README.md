@@ -28,8 +28,8 @@ All state lives in PostgreSQL, and signing in is mandatory. Docker Compose
 brings up both the app and a database:
 
 ```bash
-cp .env.example .env                                   # optional: NVD key, AI settings
-GH_TOKEN=$(gh auth token) docker compose up --build -d
+cp .env.example .env                                   # optional: GitHub and NVD keys, AI settings
+docker compose up --build -d
 docker compose exec vulnsight python -m modules.admin user add you@example.com
 # open http://127.0.0.1:5000 and sign in
 ```
@@ -42,8 +42,7 @@ one such as Neon works: use its pooled connection string), then:
 .venv/bin/python -m modules.admin user add you@example.com
 ```
 
-Needs Python 3.11+ and the [`gh` CLI](https://cli.github.com/) authenticated
-(`gh auth login`); every GHSA fetch goes through it. Not Node: the browser
+Needs Python 3.11+. Not Node: the browser
 code ships built in `static/`, and only changing the interface takes Node 22:
 `npm ci && npm run build`, then commit `static/`
 ([details](docs/getting-started.md#changing-the-interface)). Coming from the
@@ -102,7 +101,7 @@ and AI verdicts across:
 .venv/bin/python -m unittest discover -s tests
 ```
 
-The 1162 offline tests need no network and no credentials, only a PostgreSQL
+The 1177 offline tests need no network and no credentials, only a PostgreSQL
 the harness can reach: it starts a throwaway Docker container, or uses the
 server named by `VULNSIGHT_TEST_DATABASE_URL`, and never the database in
 `.env`. The 140 browser tests in `tests/test_ui_e2e.py` skip themselves unless

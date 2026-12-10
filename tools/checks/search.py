@@ -20,28 +20,23 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
         "test_nvd_client",
     ),
     (
-        "a typo in a transient-error marker stops GHSA retrying",
-        # Typo the phrases that nothing else covers. "bad gateway" has a
-        # "502" token behind it, so misspelling that one alone still
-        # retried and the check reported NOT CAUGHT -- correctly.
+        "a GHSA page that got no answer at all is not retried",
+        # DNS, a refused or reset connection, TLS, a timeout, a truncated
+        # body: no answer arrived, so another attempt may well get one.
         [("modules/ghsa_client.py",
-          '    "temporary failure", "tls handshake",',
-          '    "temprary failure", "tls handshak",'),
-         ("modules/ghsa_client.py",
-          '    "gateway timeout", "connection reset", "connection refused",',
-          '    "gateway timeout", "connection rest", "connection refused",')],
+          '        raise GhsaError(f"GitHub could not be reached: {reason}", transient=True) from e',
+          '        raise GhsaError(f"GitHub could not be reached: {reason}", transient=False) from e')],
         "test_ghsa_client",
     ),
     (
         "GHSA stops retrying a transient page at all",
         [("modules/ghsa_client.py",
-          "def _is_transient_gh_error(exc: BaseException) -> bool:\n"
-          "    if not isinstance(exc, GhCliError):\n"
-          "        return False",
-          "def _is_transient_gh_error(exc: BaseException) -> bool:\n"
-          "    return False\n"
-          "    if not isinstance(exc, GhCliError):\n"
-          "        return False")],
+          "def _is_transient(exc: BaseException) -> bool:\n"
+          '    """Whether a failed page is worth another attempt."""\n'
+          "    return isinstance(exc, GhsaError) and exc.transient",
+          "def _is_transient(exc: BaseException) -> bool:\n"
+          '    """Whether a failed page is worth another attempt."""\n'
+          "    return False")],
         "test_ghsa_client",
     ),
     (
@@ -257,13 +252,13 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
     (
         "a failing later page discards the advisories already fetched",
         [("modules/ghsa_client.py",
-          "        except GhCliError:\n"
+          "        except GhsaError:\n"
           "            if not results:\n"
           "                raise          # nothing collected: the source really did fail\n"
           '            logger.warning("GHSA: keeping %d advisory(ies) from the pages that "\n'
           '                           "succeeded; a later page kept failing", len(results))\n'
           "            break",
-          "        except GhCliError:\n            raise")],
+          "        except GhsaError:\n            raise")],
         "test_ghsa_client",
     ),
     # ----------------------------------------------------------- EPSS client
