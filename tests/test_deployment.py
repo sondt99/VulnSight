@@ -1,4 +1,4 @@
-"""The deployment surface: Dockerfile, compose, entrypoint, run.sh.
+"""The deployment surface: Dockerfile, compose, entrypoint, run.sh, Vercel.
 
 These four files were never part of the six dimension reviews -- those were
 organised by subsystem (HTTP layer, search pipeline, source clients, AI
@@ -9,6 +9,8 @@ the bind address, the user, the database the app trusts with every piece of
 state, and what else is in an image that holds a GitHub token.
 """
 
+import ast
+import fnmatch
 import json
 import os
 import re
@@ -409,6 +411,89 @@ class TestEveryKnobIsDocumented(unittest.TestCase):
         for name in (".env.example", "docker-compose.yml"):
             with self.subTest(file=name):
                 self.assertIn("modules.admin user add", _read(name))
+
+
+class TestVercelFindsTheApp(unittest.TestCase):
+    """Vercel's Python runtime reads the source rather than importing it: it
+    walks app.py, index.py, server.py, main.py, wsgi.py and asgi.py, then the
+    same names under src/, app/ and api/, and serves the first file that binds
+    `app` or `application` at the top level -- by assignment, annotated
+    assignment, def or `from ... import` -- or defines a class `handler`. A
+    deploy failed with FLASK_ENTRYPOINT_NOT_FOUND because no file did.
+    `_binds_app` is that rule, from vercel/vercel's python-analysis crate."""
+
+    NAMES = ("app", "index", "server", "main", "wsgi", "asgi")
+    DIRS = ("", "src", "app", "api")
+    BOUND = ("app", "application")
+
+    def _binds_app(self, relpath):
+        for node in ast.parse(_read(relpath)).body:
+            if isinstance(node, ast.Assign) and any(
+                    isinstance(t, ast.Name) and t.id in self.BOUND for t in node.targets):
+                return True
+            if (isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name)
+                    and node.target.id in self.BOUND):
+                return True
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in self.BOUND:
+                return True
+            if isinstance(node, ast.ImportFrom) and any(
+                    (alias.asname or alias.name) in self.BOUND for alias in node.names):
+                return True
+            if isinstance(node, ast.ClassDef) and node.name.lower() == "handler":
+                return True
+        return False
+
+    def test_the_file_vercel_serves_is_wsgi_py(self):
+        served = next((path for path in (os.path.join(d, f"{n}.py") for d in self.DIRS for n in self.NAMES)
+                       if os.path.isfile(os.path.join(ROOT, path)) and self._binds_app(path)), None)
+        self.assertEqual(served, "wsgi.py")
+
+    def test_app_py_binds_no_app_so_importing_it_builds_nothing(self):
+        """A top-level app in app.py would win the search, and would be built
+        -- a database connection and a migration run -- by every import of
+        app.py, the test suite's included."""
+        self.assertFalse(self._binds_app("app.py"))
+
+    def test_wsgi_builds_the_app_with_the_factory(self):
+        assigns = [n for n in ast.parse(_read("wsgi.py")).body if isinstance(n, ast.Assign)]
+        self.assertEqual(len(assigns), 1)
+        call = assigns[0].value
+        self.assertIsInstance(call, ast.Call)
+        assert isinstance(call, ast.Call)
+        self.assertEqual(getattr(call.func, "id", None), "create_app")
+        self.assertEqual((call.args, call.keywords), ([], []))
+
+
+class TestTheVercelConfig(unittest.TestCase):
+    def setUp(self):
+        self.config = json.loads(_read("vercel.json"))
+        self.function = self.config["functions"]["wsgi.py"]
+        self.excluded = self.function["excludeFiles"].strip("{}").split(",")
+
+    def test_every_function_it_configures_exists(self):
+        for name in self.config["functions"]:
+            self.assertTrue(os.path.isfile(os.path.join(ROOT, name)), name)
+
+    def test_the_bundle_keeps_what_the_app_reads_and_drops_the_rest(self):
+        for kept in ("app.py", "wsgi.py", "requirements.txt", "modules/db.py", "modules/cwe_catalog.py",
+                     "templates/index.html", "templates/login.html", "static/app.js", "static/style.css"):
+            self.assertFalse(any(fnmatch.fnmatch(kept, glob) for glob in self.excluded), kept)
+        for dropped in ("tests/test_app.py", "docs/operations.md", "tools/revert_checks.py",
+                        "node_modules/eslint/package.json", "modules/__pycache__/db.cpython-312.pyc"):
+            self.assertTrue(any(fnmatch.fnmatch(dropped, glob) for glob in self.excluded), dropped)
+
+    def test_it_runs_in_one_region_within_the_hobby_duration_limit(self):
+        """Every page makes several round trips to the database, so the
+        function belongs in the one region nearest it, and 300 seconds is the
+        most a Hobby project may ask for."""
+        self.assertEqual(len(self.config["regions"]), 1)
+        self.assertLessEqual(self.function["maxDuration"], 300)
+
+    def test_the_vercel_settings_are_documented(self):
+        doc = _read("docs/operations.md")
+        for name in ("wsgi.py", "vercel.json", "DATABASE_URL", "VULNSIGHT_SECRET_KEY",
+                     "VULNSIGHT_TRUST_PROXY", "VULNSIGHT_SECURE_COOKIES", self.config["regions"][0]):
+            self.assertIn(name, doc.split("## Vercel", 1)[1].split("\n## ", 1)[0], name)
 
 
 class TestTheImageDoesNotTrustItsOwnRuntimeUser(unittest.TestCase):
