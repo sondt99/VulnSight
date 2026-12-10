@@ -77,10 +77,12 @@ exist) is guarded until someone lists it as public in `app.py`.
 **A script** sends a token as `X-VulnSight-Token: <token>` or
 `Authorization: Bearer <token>`. Two kinds are accepted:
 
-- **A per-script token**: `python -m modules.admin token create "nightly cron"`
-  prints it once. Only its SHA-256 is stored (`api_tokens`), so it cannot be
-  read back; `token list` shows each token's label and when it was last used,
-  and `token revoke ID` ends it.
+- **A per-script token**. Sign in and use **API tokens** in the top bar, or
+  run `python -m modules.admin token create "nightly cron"`. Either way it is
+  printed once: only its SHA-256 is stored (`api_tokens`), so it cannot be
+  read back. It lasts 90 days by default (`--days N`, up to 365, or
+  `--forever`), and both the page and `token list` show each token's label,
+  state and last use. `token revoke ID`, or the button, ends it.
 - **`VULNSIGHT_API_TOKEN`**, one static value set in the environment and
   compared in constant time. Simpler, but shared by everything that uses it
   and only revoked by changing it and restarting.
