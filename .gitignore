@@ -8,6 +8,9 @@
 .venv/
 __pycache__/
 *.pyc
+# Pre-PostgreSQL state files. Nothing writes them any more, but existing
+# checkouts still hold them (`python -m modules.admin import-legacy` reads
+# them), and they must never be committed.
 advisories.db
 advisories.db-wal
 advisories.db-shm
