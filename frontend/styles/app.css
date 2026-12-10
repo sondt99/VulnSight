@@ -1103,8 +1103,9 @@
     border-top: 1px solid var(--vs-rule);
   }
 
+  /* The face comes from the base `code` rule; only the size is relative
+     to the prose around it. */
   .detail-prose code {
-    font-family: var(--font-mono);
     font-size: 0.875em;
   }
 
