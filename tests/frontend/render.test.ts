@@ -10,7 +10,8 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { Catalog } from '../../frontend/src/finder.ts';
 import {
-  classChipHtml, comboOptionHtml, cweChipHtml, detailEmptyHtml, detailHtml, historyItemHtml, registerHtml, rowHtml,
+  classChipHtml, comboCountText, comboEmptyHtml, comboGroupHtml, comboOptionHtml, cweChipHtml, detailEmptyHtml,
+  detailHtml, historyItemHtml, registerHtml, rowHtml,
 } from '../../frontend/src/render.ts';
 import type { Advisory, BugClass, CatalogEntry, HistoryEntry, Verdict } from '../../frontend/src/types.ts';
 import {
@@ -124,6 +125,18 @@ function everyOutput(): [string, string][] {
   }
   out.push(['comboOptionHtml(hostile)', comboOptionHtml(HOSTILE_ENTRY, 0, true, false, HOSTILE_CLASS)]);
   out.push(['comboOptionHtml(hostile, picked)', comboOptionHtml(HOSTILE_ENTRY, 1, false, true, undefined)]);
+  for (const query of ['injection', 'sql', '639', 'access control']) {
+    for (const entry of cat.entries) out.push([`comboOptionHtml(${entry.key}, "${query}")`, comboOptionHtml(entry, 0, false, false, undefined, query)]);
+  }
+  // A query can be anything typed, including pieces of markup and entities.
+  for (const query of ['<img', 'img src', '&', 'amp', '"', "'", 'onerror=alert(1)', 'alias', '<', '>']) {
+    out.push([`comboOptionHtml(hostile, ${JSON.stringify(query)})`, comboOptionHtml(HOSTILE_ENTRY, 0, true, false, HOSTILE_CLASS, query)]);
+  }
+  out.push(['comboGroupHtml(class)', comboGroupHtml('class')]);
+  out.push(['comboGroupHtml(cwe)', comboGroupHtml('cwe')]);
+  out.push(['comboEmptyHtml', comboEmptyHtml('nothing like this', false, 29)]);
+  out.push(['comboEmptyHtml(hostile)', comboEmptyHtml(H('query'), false, 29)]);
+  out.push(['comboEmptyHtml(hostile, catalog failed)', comboEmptyHtml(H('query'), true, 29)]);
   out.push(['registerHtml(CLASSES)', registerHtml(CLASSES, new Set(['bac']))]);
   out.push(['registerHtml(hostile)', registerHtml([HOSTILE_CLASS, ...CLASSES], new Set([HOSTILE_CLASS.key]))]);
   for (const c of CLASSES) out.push([`classChipHtml(${c.key})`, classChipHtml(c)]);
@@ -137,7 +150,7 @@ function everyOutput(): [string, string][] {
 }
 
 const TAGS = new Set([
-  'a', 'article', 'b', 'br', 'button', 'dd', 'div', 'dl', 'dt', 'h2', 'h3', 'h4', 'li', 'p', 'progress', 'section',
+  'a', 'article', 'b', 'br', 'button', 'dd', 'div', 'dl', 'dt', 'h2', 'h3', 'h4', 'li', 'mark', 'p', 'progress', 'section',
   'span', 'table', 'tbody', 'td', 'th', 'thead', 'time', 'tr', 'ul',
 ]);
 
@@ -337,6 +350,60 @@ describe('escaping, field by field', () => {
     assert.equal(textContent(alias), 'a1, a2, a3, a4');
     assert.equal(alias.attrs.get('title'), 'a1, a2, a3, a4, a5, a6', 'the title carries all of them');
     assert.equal(textContent(elements(option).find((e) => classList(e).includes('combo-note'))!), 'added');
+  });
+
+  test('comboOptionHtml marks what matched in the code, the name and the aliases, and reads the same', () => {
+    const entry: CatalogEntry = {
+      kind: 'cwe', key: 'cwe:89', id: '89', code: 'CWE-89', note: 'Base',
+      label: "Improper Neutralization of Special Elements used in an SQL Command ('SQL Injection')",
+      aliases: ['SQL Injection', 'SQLi'], hay: '',
+    };
+    const option = parsed(comboOptionHtml(entry, 0, true, false, undefined, 'sql'))[0]!;
+    const hits = elements(option).filter((e) => e.name === 'mark').map((e) => textContent(e));
+    assert.deepEqual(hits, ['SQL', 'SQL', 'SQL', 'SQL'], 'two in the name, one in each alias');
+    const part = (cls: string): Element => elements(option).find((e) => classList(e).includes(cls))!;
+    assert.equal(textContent(part('combo-label')), entry.label, 'marks change no text');
+    assert.equal(textContent(part('combo-alias')), 'SQL Injection, SQLi');
+    assert.equal(textContent(part('combo-code')), 'CWE-89');
+    assert.equal(elements(part('combo-code')).filter((e) => e.name === 'mark').length, 0);
+    const byNumber = parsed(comboOptionHtml(entry, 0, true, false, undefined, '89'))[0]!;
+    assert.deepEqual(elements(byNumber).filter((e) => e.name === 'mark').map((e) => textContent(e)), ['89']);
+  });
+
+  test('comboOptionHtml keeps hostile data escaped whatever the query marks', () => {
+    for (const query of ['<img', '&', 'amp', '"', "'", 'onerror', 'entry_label']) {
+      const html = comboOptionHtml(HOSTILE_ENTRY, 0, true, false, HOSTILE_CLASS, query);
+      assert.doesNotThrow(() => parseMarkup(html), query);
+      const option = parsed(html)[0]!;
+      const label = elements(option).find((e) => classList(e).includes('combo-label'))!;
+      assert.equal(textContent(label), HOSTILE_ENTRY.label, `query ${JSON.stringify(query)}`);
+      assert.ok(!/<img/i.test(html), `query ${JSON.stringify(query)} let markup through`);
+    }
+  });
+
+  test('comboGroupHtml is a presentational heading, not an option', () => {
+    for (const [kind, name] of [['class', 'Bug classes'], ['cwe', 'CWEs']] as const) {
+      const heading = parsed(comboGroupHtml(kind))[0]!;
+      assert.equal(heading.attrs.get('role'), 'presentation');
+      assert.equal(textContent(heading), name);
+    }
+  });
+
+  test('comboEmptyHtml escapes the query and says what to try', () => {
+    const html = comboEmptyHtml(H('query'), false, 29);
+    assertEscaped(html, ['query'], 'comboEmptyHtml');
+    const row = parsed(html)[0]!;
+    assert.equal(row.attrs.get('role'), 'presentation');
+    assert.match(textContent(row), /No bug class or CWE matches/);
+    assert.match(textContent(row), /Try a CWE number/);
+    const failed = textContent(parsed(comboEmptyHtml('x', true, 29))[0]!);
+    assert.match(failed, /did not load, so only the 29 bug classes were searched/);
+  });
+
+  test('comboCountText counts, and says a full list may hold more', () => {
+    assert.equal(comboCountText(1, 40), '1 match');
+    assert.equal(comboCountText(7, 40), '7 matches');
+    assert.equal(comboCountText(40, 40), 'First 40 matches. Type more to narrow them.');
   });
 
   test('registerHtml', () => {

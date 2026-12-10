@@ -105,7 +105,7 @@ and AI verdicts across —
 The 1162 offline tests need no network and no credentials, only a PostgreSQL
 the harness can reach: it starts a throwaway Docker container, or uses the
 server named by `VULNSIGHT_TEST_DATABASE_URL`, and never the database in
-`.env`. The 133 browser tests in `tests/test_ui_e2e.py` skip themselves unless
+`.env`. The 140 browser tests in `tests/test_ui_e2e.py` skip themselves unless
 Playwright and a browser are installed — see [Testing](docs/testing.md).
 
 ## Status and limits

@@ -196,7 +196,7 @@ no hierarchy for a shadow to imply.
 ```
  72rem and wider
  ┌────────────────────────────────────────────────────────────────────────────┐
- │ VulnSight  [⌕ Find a bug class or CWE — IDOR, 639…   /] ● GitHub ● AI ◐ Sign out │ top bar
+ │ VulnSight        [⌕ Find a bug class or CWE          /]    ● GitHub ● AI ◐ Sign out │ top bar
  ├────────────────────────────────────────────────────────────────────────────┤
  │ Searching for (17 CWEs)       Ecosystem  Severity  Package                  │ query bar
  │ [Broken Access Control ×]     [maven ▾]  [Any ▾]   [Any ▾]  [More filters]  │
@@ -211,17 +211,40 @@ no hierarchy for a shadow to imply.
  └───────────────────────────────┴────────────────────────────────────────────┘
 ```
 
-**The top bar** is sticky and carries the finder, the status line, the theme
-toggle and the account. The finder is the command field: `/` focuses it from
-anywhere that is not a text field, and it searches the 29 bug classes and
-every CWE in MITRE's catalog by number, name or community alias. Picking an
-entry adds a chip; it never runs a search. Below 640px the finder takes a row
-of its own — squeezed between the wordmark and Sign out it was 56px wide on a
-320px phone, one letter of the query. Between 768px and 1023px the status
-line draws only "● GitHub ● AI": the state words are still read out, the dot's
-shape carries the state, and the width goes to the finder, which was 128px at
-768. The finder's list is at least 30rem wide (or the screen less 2rem), so a
-CWE name can be read even where the field itself is narrow.
+**The top bar** is sticky and has three columns: the wordmark, the finder,
+and the status line with the theme toggle and the account. The wordmark stands
+alone; the subtitle beside it crowded the finder and said what the opening
+screen's heading says. The finder is centred in the space between the other
+two and no wider than 40rem: left-aligned at 36rem it hugged the wordmark and
+left a band of nothing before the status line. Below 640px it takes a row of
+its own — squeezed between the wordmark and Sign out it was 56px wide on a
+320px phone, one letter of the query. Between 768px and 1023px the status line
+draws only "● GitHub ● AI": the state words are still read out, the dot's shape
+carries the state, and the width goes to the finder, which was 128px at 768.
+The signed-in address waits until 1280px for the same reason.
+
+**The finder** is the command field: `/` focuses it from anywhere that is not
+a text field, and it searches the 29 bug classes and every CWE in MITRE's
+catalog by number, name or community alias. Picking an entry adds a chip; it
+never runs a search. Its panel is as wide as the field, so the two read as one
+control, and it has two states:
+
+- **Empty, with focus:** what the finder covers, and four examples — IDOR,
+  SQL injection, 639, deserialization — each of which searches itself when
+  clicked. An empty field that opened nothing taught nothing.
+- **With text:** the matches in two groups, bug classes and CWEs, the group
+  holding the best match first, so Enter still adds the best match and a CWE
+  number still leads with its CWE. What matched is set in bold — weight, not
+  colour, which belongs to severity. Code, name and note share three columns
+  on every row, so the matches read as one register, and a CWE name wraps
+  instead of being cut: "Improper Neutralization of Special Elements used in an
+  SQL C…" was the best match for "sql" and the one row nobody could read. On a
+  panel narrower than 30rem the code and note share the first line and the
+  name takes the full width. A foot names the keys and counts the matches.
+
+The field's focus is a 2px ink frame flush with its border. The page's ring,
+drawn 2px outside, read as a second box around the field. The `/` hint goes
+once the field has focus or text, and on touch screens, which have no `/`.
 
 **The query bar** is one line on a desktop: the selection as chips (with the
 number of CWEs it expands to and, for more than one target, the AI passes it
@@ -297,7 +320,8 @@ Toasts stack in one named live region at the bottom right; errors are
 | below 640px | the finder takes its own row in the top bar |
 | 640px | the finder joins the top bar's row; the `/` and Ctrl ↵ hints appear |
 | 768px | the GitHub and AI status appear, as dots; the register flows in two columns |
-| 1024px | the status words and the signed-in address appear |
+| 1024px | the status words appear |
+| 1280px | the signed-in address appears beside Sign out |
 | 1152px (`split`) | list and detail side by side; the result actions and the detail stick under the top bar |
 | 1280px | the wordmark's subtitle appears |
 | 1536px | the register flows in three columns |
@@ -337,8 +361,8 @@ browser suite, and by looking at the audit's screenshots — and each of these
 was a defect on screen, not a preference:
 
 - **The finder on a phone and a tablet:** 56px wide at 320px, 128px at 768px,
-  with a list too narrow to read a CWE name. Fixed by the row of its own, the
-  status dots and the list's minimum width above.
+  with a list too narrow to read a CWE name. Fixed by the row of its own and
+  the status dots above, and by CWE names that wrap rather than truncate.
 - **The detail sheet left the list focusable under it.** Tab walked into rows
   nobody could see. What a sheet covers is now inert.
 - **Rebuilding the detail dropped focus.** A Retry pressed in the detail, or
@@ -351,8 +375,8 @@ was a defect on screen, not a preference:
   (16–22px tall). The links take vertical padding with an equal negative
   margin, so the hit area reaches 24px and the layout does not move.
 - **The finder had no focus ring** — the input is borderless and drew none,
-  leaving a 1px border shift as the only sign. Its frame now draws the page's
-  ring.
+  leaving a 1px border shift as the only sign. Its frame now draws a 2px ink
+  border: the page's offset ring, tried first, read as a box around a box.
 - **Tabular figures** read as code and spaced punctuation apart: see Type.
 - **"CWE-639" broke after the hyphen** in the Weakness list on a phone. An id
   is one word; the browser suite now checks every id in the detail.
@@ -364,31 +388,31 @@ measures twenty states:
 
 | State | Viewport | Theme | Text nodes | Targets | Focus stops |
 |---|---|---|---:|---:|---:|
-| Register | 1440×900 | light | 70 | 42 | 40 |
-| Register | 1440×900 | dark | 70 | 42 | 40 |
-| Register on a phone | 390×844 | dark | 62 | 41 | 40 |
-| Register, narrowest | 320×844 | light | 62 | 41 | 40 |
+| Register | 1440×900 | light | 69 | 42 | 40 |
+| Register | 1440×900 | dark | 69 | 42 | 40 |
+| Register on a phone | 390×844 | dark | 63 | 41 | 40 |
+| Register, narrowest | 320×844 | light | 63 | 41 | 40 |
 | Register on a tablet | 768×1024 | light | 66 | 42 | 40 |
-| Results | 1440×900 | light | 107 | 21 | 22 |
-| Results | 1440×900 | dark | 107 | 21 | 22 |
-| Results on a phone | 390×844 | dark | 60 | 16 | 17 |
-| Results, narrowest | 320×844 | light | 60 | 16 | 17 |
-| Finder open | 1440×900 | light | 94 | 43 | 40 |
-| Finder open on a phone | 390×844 | dark | 86 | 42 | 39 |
-| Filters sheet | 390×844 | dark | 115 | 84 | 40 |
-| Detail sheet | 390×844 | dark | 99 | 21 | 6 |
-| Spend dialog | 1440×900 | dark | 112 | 23 | 2 |
-| Recent searches | 1440×900 | light | 84 | 47 | 38 |
-| A toast | 1440×900 | dark | 72 | 42 | 40 |
-| Export menu open | 1440×900 | light | 113 | 24 | 25 |
+| Results | 1440×900 | light | 107 | 22 | 23 |
+| Results | 1440×900 | dark | 107 | 22 | 23 |
+| Results on a phone | 390×844 | dark | 62 | 17 | 18 |
+| Results, narrowest | 320×844 | light | 62 | 17 | 18 |
+| Finder open | 1440×900 | light | 107 | 43 | 40 |
+| Finder open on a phone | 390×844 | dark | 101 | 42 | 39 |
+| Filters sheet | 390×844 | dark | 116 | 84 | 40 |
+| Detail sheet | 390×844 | dark | 101 | 22 | 6 |
+| Spend dialog | 1440×900 | dark | 112 | 24 | 2 |
+| Recent searches | 1440×900 | light | 83 | 47 | 38 |
+| A toast | 1440×900 | dark | 71 | 42 | 40 |
+| Export menu open | 1440×900 | light | 113 | 25 | 26 |
 | Sign-in page | 390×844 | light | 8 | 3 | 3 |
 | `/api/docs` | 1440×900 | dark | 55 | 10 | 10 |
 | `/api/docs` | 390×844 | light | 55 | 10 | 12 |
 
 The figure "twenty" is checked against `design_audit.STATES`. On the run
-behind this page every check passed: 1,557 text nodes, the lowest at 4.60:1
+behind this page every check passed: 1,590 text nodes, the lowest at 4.60:1
 (faint text on a selected row, and the finder's notes on its highlighted
-option); 631 targets, the smallest 24×24 (a chip's remove button); 533 focus
+option); 638 targets, the smallest 24×24 (a chip's remove button); 538 focus
 stops, each with a visible ring; no horizontal overflow at any width; no
 console errors. The longest line of prose is 81 characters (the description
 and the AI's reason, at 1440px) against a defect threshold of 85. Two focus

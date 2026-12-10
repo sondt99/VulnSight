@@ -5,7 +5,7 @@
 
 import type { Advisory, BugClass, CatalogEntry, HistoryEntry, Verdict } from './types.ts';
 import { classCwes } from './finder.ts';
-import { esc, finiteOrNull, relativeTime, safeSeverity, safeUrl, shortClassLabel } from './text.ts';
+import { esc, finiteOrNull, highlightHtml, relativeTime, safeSeverity, safeUrl, shortClassLabel } from './text.ts';
 
 const AI_QUOTA = /429|quota|rate.?limit|too many/i;
 
@@ -162,21 +162,50 @@ export function detailHtml(a: Advisory, v: Verdict | undefined, origin: string):
 
 // --- Finder options -----------------------------------------------------------
 
+export const COMBO_GROUP_NAMES: Record<CatalogEntry['kind'], string> = {
+  class: 'Bug classes',
+  cwe: 'CWEs',
+};
+
+/** One finder option. The code, name and note share columns across rows,
+ * so the list reads as one register; what matched the query is marked. */
 export function comboOptionHtml(entry: CatalogEntry, index: number, active: boolean,
-  picked: boolean, coveredBy: BugClass | undefined): string {
+  picked: boolean, coveredBy: BugClass | undefined, query = ''): string {
   const aliases = entry.aliases.length
-    ? `<span class="combo-alias" title="${esc(entry.aliases.join(', '))}">${esc(entry.aliases.slice(0, 4).join(', '))}</span>` : '';
+    ? `<span class="combo-alias" title="${esc(entry.aliases.join(', '))}">${highlightHtml(entry.aliases.slice(0, 4).join(', '), query)}</span>` : '';
   const covered = coveredBy
     ? `<span class="combo-in" title="Already covered by ${esc(coveredBy.label)}">in ${esc(coveredBy.code || coveredBy.key.toUpperCase())}</span>` : '';
   const sub = aliases || covered ? `<span class="combo-sub">${aliases}${covered}</span>` : '';
   return `<li class="combo-option ${entry.kind}" role="option" id="cwe-option-${index}"
       data-key="${esc(entry.key)}" aria-selected="${active}"${picked ? ' aria-disabled="true"' : ''}>
-    <span class="combo-head">
-      <span class="combo-code">${esc(entry.code)}</span>
-      <span class="combo-label">${esc(entry.label)}</span>
-      <span class="combo-note">${picked ? 'added' : esc(entry.note)}</span>
-    </span>${sub}
+    <span class="combo-code">${highlightHtml(entry.code, query)}</span>
+    <span class="combo-label">${highlightHtml(entry.label, query)}</span>
+    <span class="combo-note">${picked ? 'added' : esc(entry.note)}</span>${sub}
   </li>`;
+}
+
+/** A group heading inside the listbox: presentational, so a screen reader
+ * counts only the options ("3 of 7"), never the headings. */
+export function comboGroupHtml(kind: CatalogEntry['kind']): string {
+  return `<li class="combo-group" role="presentation">${COMBO_GROUP_NAMES[kind]}</li>`;
+}
+
+/** The row shown when nothing matches: what was searched, and what to try. */
+export function comboEmptyHtml(query: string, catalogFailed: boolean, classCount: number): string {
+  const head = catalogFailed
+    ? `The CWE catalog did not load, so only the ${classCount} bug classes were searched, and none matches “${esc(query)}”.`
+    : `No bug class or CWE matches “${esc(query)}”.`;
+  return `<li class="combo-empty" role="presentation">
+    <span>${head}</span>
+    <span class="combo-empty-hint">${catalogFailed ? 'Reload the page to search every CWE.' : 'Try a CWE number, an alias such as IDOR, or fewer words.'}</span>
+  </li>`;
+}
+
+/** The count under the matches. The finder shows at most `limit`, so a full
+ * list says there may be more rather than claiming a total. */
+export function comboCountText(count: number, limit: number): string {
+  if (count >= limit) return `First ${limit} matches. Type more to narrow them.`;
+  return `${count} match${count === 1 ? '' : 'es'}`;
 }
 
 // --- Bug-class register -------------------------------------------------------

@@ -71,7 +71,7 @@ QA pass in a browser:
   finder's clear button hides itself after a pick; the More filters sheet that
   replaced the phone filter drawer is painted opaque; the shortcut hint reads
   `Ctrl ↵` except on a Mac, iPhone or iPad; the signed-in email is shown beside
-  Sign out from 1024 px wide (narrower, only the button's accessible name
+  Sign out from 1280 px wide (narrower, only the button's accessible name
   carries it); removing a chip from the keyboard moves focus to the next chip
   or the finder; and a query on screen when the session ends is restored after
   signing in again.

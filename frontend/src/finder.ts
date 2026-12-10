@@ -16,6 +16,24 @@ export function classCwes(c: BugClass): string[] {
   return (c.core || []).concat(c.extended || []);
 }
 
+export interface MatchGroup {
+  kind: CatalogEntry['kind'];
+  entries: CatalogEntry[];
+}
+
+/** Matches split into bug classes and CWEs, each group in score order and
+ * the groups in the order of their best match: the first row is still the
+ * best match, so Enter still adds it, and an exact CWE number still leads. */
+export function groupByKind(matches: CatalogEntry[]): MatchGroup[] {
+  const groups: MatchGroup[] = [];
+  for (const entry of matches) {
+    let group = groups.find((g) => g.kind === entry.kind);
+    if (!group) groups.push(group = { kind: entry.kind, entries: [] });
+    group.entries.push(entry);
+  }
+  return groups;
+}
+
 export class Catalog {
   readonly classes: BugClass[];
   readonly classHay: Record<string, string> = {};

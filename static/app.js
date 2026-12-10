@@ -9,6 +9,15 @@
   function classCwes(c) {
     return (c.core || []).concat(c.extended || []);
   }
+  function groupByKind(matches) {
+    const groups = [];
+    for (const entry of matches) {
+      let group = groups.find((g) => g.kind === entry.kind);
+      if (!group) groups.push(group = { kind: entry.kind, entries: [] });
+      group.entries.push(entry);
+    }
+    return groups;
+  }
   var Catalog = class {
     classes;
     classHay = {};
@@ -109,6 +118,28 @@
   };
   function esc(value) {
     return String(value ?? "").replace(/[&<>"']/g, (c) => ENTITIES[c] ?? c);
+  }
+  function highlightHtml(text, query) {
+    const raw = String(text ?? "");
+    const lower = raw.toLowerCase();
+    const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+    if (!raw || !words.length || lower.length !== raw.length) return esc(raw);
+    const marked = new Array(raw.length).fill(false);
+    for (const word of words) {
+      for (let at = lower.indexOf(word); at >= 0; at = lower.indexOf(word, at + word.length)) {
+        marked.fill(true, at, at + word.length);
+      }
+    }
+    let html = "";
+    for (let start = 0; start < raw.length; ) {
+      const on = marked[start];
+      let end = start + 1;
+      while (end < raw.length && marked[end] === on) end++;
+      const piece = esc(raw.slice(start, end));
+      html += on ? `<mark class="combo-hit">${piece}</mark>` : piece;
+      start = end;
+    }
+    return html;
   }
   function safeUrl(value, base) {
     try {
@@ -488,18 +519,34 @@
     ${refs ? `<section class="detail-section"><h3>References</h3><ul class="refs">${refs}</ul></section>` : ""}
   </article>`;
   }
-  function comboOptionHtml(entry, index, active, picked, coveredBy) {
-    const aliases = entry.aliases.length ? `<span class="combo-alias" title="${esc(entry.aliases.join(", "))}">${esc(entry.aliases.slice(0, 4).join(", "))}</span>` : "";
+  var COMBO_GROUP_NAMES = {
+    class: "Bug classes",
+    cwe: "CWEs"
+  };
+  function comboOptionHtml(entry, index, active, picked, coveredBy, query = "") {
+    const aliases = entry.aliases.length ? `<span class="combo-alias" title="${esc(entry.aliases.join(", "))}">${highlightHtml(entry.aliases.slice(0, 4).join(", "), query)}</span>` : "";
     const covered = coveredBy ? `<span class="combo-in" title="Already covered by ${esc(coveredBy.label)}">in ${esc(coveredBy.code || coveredBy.key.toUpperCase())}</span>` : "";
     const sub = aliases || covered ? `<span class="combo-sub">${aliases}${covered}</span>` : "";
     return `<li class="combo-option ${entry.kind}" role="option" id="cwe-option-${index}"
       data-key="${esc(entry.key)}" aria-selected="${active}"${picked ? ' aria-disabled="true"' : ""}>
-    <span class="combo-head">
-      <span class="combo-code">${esc(entry.code)}</span>
-      <span class="combo-label">${esc(entry.label)}</span>
-      <span class="combo-note">${picked ? "added" : esc(entry.note)}</span>
-    </span>${sub}
+    <span class="combo-code">${highlightHtml(entry.code, query)}</span>
+    <span class="combo-label">${highlightHtml(entry.label, query)}</span>
+    <span class="combo-note">${picked ? "added" : esc(entry.note)}</span>${sub}
   </li>`;
+  }
+  function comboGroupHtml(kind) {
+    return `<li class="combo-group" role="presentation">${COMBO_GROUP_NAMES[kind]}</li>`;
+  }
+  function comboEmptyHtml(query, catalogFailed, classCount) {
+    const head = catalogFailed ? `The CWE catalog did not load, so only the ${classCount} bug classes were searched, and none matches “${esc(query)}”.` : `No bug class or CWE matches “${esc(query)}”.`;
+    return `<li class="combo-empty" role="presentation">
+    <span>${head}</span>
+    <span class="combo-empty-hint">${catalogFailed ? "Reload the page to search every CWE." : "Try a CWE number, an alias such as IDOR, or fewer words."}</span>
+  </li>`;
+  }
+  function comboCountText(count, limit) {
+    if (count >= limit) return `First ${limit} matches. Type more to narrow them.`;
+    return `${count} match${count === 1 ? "" : "es"}`;
   }
   function registerHtml(classes, picked) {
     const groups = [];
@@ -831,43 +878,55 @@
   function isPicked(entry, classKeys) {
     return entry.kind === "class" ? classKeys.has(entry.key) : pickedCwes.has(entry.id ?? "");
   }
+  function setFinderPanel(mode) {
+    $("#finder-panel").hidden = mode === "closed";
+    $("#finder-intro").hidden = mode !== "intro";
+    $("#cwe-options").hidden = mode !== "list";
+    $("#finder-foot").hidden = mode !== "list" || !comboMatches.length;
+    input("cwe-search").setAttribute("aria-expanded", String(mode === "list"));
+  }
   function renderCombo() {
     const list = $("#cwe-options");
     const field = input("cwe-search");
     const query = field.value.trim();
     $("#cwe-clear").hidden = !query;
     if (!query) {
+      const focused = document.activeElement === field;
       closeCombo();
+      if (focused) setFinderPanel("intro");
       return;
     }
-    comboMatches = catalog.search(query);
+    const groups = groupByKind(catalog.search(query));
+    comboMatches = groups.flatMap((group) => group.entries);
     if (comboMatches.length && comboActive < 0) comboActive = 0;
     if (!comboMatches.length) {
-      const why = catalog.error ? "The CWE catalog did not load" : "No bug class or CWE matches";
-      list.innerHTML = `<li class="combo-empty" role="presentation">${esc(why)} “${esc(query)}”.</li>`;
+      list.innerHTML = comboEmptyHtml(query, Boolean(catalog.error), catalog.classes.length);
     } else {
       comboActive = Math.min(comboActive, comboMatches.length - 1);
       const classKeys = new Set(selectedClassKeys());
-      list.innerHTML = comboMatches.map((entry, i) => comboOptionHtml(
-        entry,
-        i,
-        i === comboActive,
-        isPicked(entry, classKeys),
-        entry.kind === "cwe" ? catalog.classByCwe[entry.id ?? ""]?.[0] : void 0
-      )).join("");
+      let index = 0;
+      list.innerHTML = groups.map((group) => comboGroupHtml(group.kind) + group.entries.map((entry) => {
+        const i = index++;
+        return comboOptionHtml(
+          entry,
+          i,
+          i === comboActive,
+          isPicked(entry, classKeys),
+          entry.kind === "cwe" ? catalog.classByCwe[entry.id ?? ""]?.[0] : void 0,
+          query
+        );
+      }).join("")).join("");
+      $("#finder-count").textContent = comboCountText(comboMatches.length, COMBO_LIMIT);
     }
-    list.hidden = false;
-    field.setAttribute("aria-expanded", "true");
+    setFinderPanel("list");
     if (comboMatches.length) field.setAttribute("aria-activedescendant", `cwe-option-${comboActive}`);
     else field.removeAttribute("aria-activedescendant");
   }
   function closeCombo() {
     comboActive = -1;
     comboMatches = [];
-    const list = $("#cwe-options");
-    list.hidden = true;
-    list.innerHTML = "";
-    input("cwe-search").setAttribute("aria-expanded", "false");
+    $("#cwe-options").innerHTML = "";
+    setFinderPanel("closed");
     input("cwe-search").removeAttribute("aria-activedescendant");
   }
   function moveComboActive(delta) {
@@ -1458,6 +1517,9 @@
       renderCombo();
     });
     field.addEventListener("focus", renderCombo);
+    field.addEventListener("click", () => {
+      if ($("#finder-panel").hidden) renderCombo();
+    });
     field.addEventListener("keydown", (e) => {
       if (e.key === "ArrowDown") {
         e.preventDefault();
@@ -1473,9 +1535,20 @@
         pickEntry(comboMatches[comboActive >= 0 ? comboActive : 0]);
       } else if (e.key === "Escape") {
         e.stopPropagation();
-        if (!$("#cwe-options").hidden) closeCombo();
+        if (!$("#finder-panel").hidden) closeCombo();
         else field.blur();
       }
+    });
+    $("#finder-intro").addEventListener("mousedown", (e) => {
+      if (e.target.closest("[data-example]")) e.preventDefault();
+    });
+    $("#finder-intro").addEventListener("click", (e) => {
+      const example = e.target.closest("[data-example]");
+      if (!example) return;
+      field.value = example.dataset["example"] ?? "";
+      comboActive = -1;
+      field.focus();
+      renderCombo();
     });
     $("#cwe-clear").addEventListener("click", () => {
       field.value = "";

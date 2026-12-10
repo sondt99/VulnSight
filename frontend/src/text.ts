@@ -10,6 +10,35 @@ export function esc(value: unknown): string {
   return String(value ?? '').replace(/[&<>"']/g, (c) => ENTITIES[c] ?? c);
 }
 
+/** `text` escaped, with every case-insensitive occurrence of the query's
+ * words wrapped in <mark>. Matches are found in the raw text and each piece
+ * is escaped on its own, so neither the data nor the query can produce
+ * markup or cut an entity in half. Where lower-casing changes the length
+ * (a handful of non-Latin letters) offsets would drift, so nothing is
+ * marked rather than the wrong letters. */
+export function highlightHtml(text: unknown, query: string): string {
+  const raw = String(text ?? '');
+  const lower = raw.toLowerCase();
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!raw || !words.length || lower.length !== raw.length) return esc(raw);
+  const marked = new Array<boolean>(raw.length).fill(false);
+  for (const word of words) {
+    for (let at = lower.indexOf(word); at >= 0; at = lower.indexOf(word, at + word.length)) {
+      marked.fill(true, at, at + word.length);
+    }
+  }
+  let html = '';
+  for (let start = 0; start < raw.length;) {
+    const on = marked[start];
+    let end = start + 1;
+    while (end < raw.length && marked[end] === on) end++;
+    const piece = esc(raw.slice(start, end));
+    html += on ? `<mark class="combo-hit">${piece}</mark>` : piece;
+    start = end;
+  }
+  return html;
+}
+
 /** An http(s) URL escaped for an href, or "#". Advisory data is upstream
  * content: a `javascript:` reference must never become a link. */
 export function safeUrl(value: unknown, base: string): string {
