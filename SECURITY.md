@@ -22,7 +22,7 @@ shared token.
 **Do not open a public GitHub issue** for an exploitable finding (auth bypass,
 CSRF that spends keys, secret leakage, RCE, SSRF, and similar).
 
-1. Use [GitHub private vulnerability reporting](https://github.com/sondt99/VulnSight/security/advisories/new)
+1. Use [GitHub private vulnerability reporting](https://github.com/vinsoc-cyber/VulnSight/security/advisories/new)
    on this repository.
 2. If that form is unavailable, email the maintainer at the address on
    [sondt99's GitHub profile](https://github.com/sondt99). Put `VulnSight`
