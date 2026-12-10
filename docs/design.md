@@ -60,8 +60,8 @@ severity and a working connection must not look like the same fact.
 
 Neither status is hue alone. A reachable source is a filled dot, an
 unreachable one is a ring, because red and green are the commonest pair to
-confuse and between 461 and 480px the word beside the dot is clipped out of
-view. The same rule is why the pill's state is clipped rather than
+confuse and below 700px the word beside the dot is clipped out of view.
+The same rule is why the pill's state is clipped rather than
 `display: none`: clipping keeps it in the accessibility tree, and the
 narrower breakpoint had been removing it outright.
 
@@ -287,17 +287,37 @@ cannot drift.
 
 ```
  ┌───────────────────────────┐
- │ VS   ●GH ●AI [Test] ◐  ☰  │   below 460px the wordmark and the two
- ├───────────────────────────┤   status indicators are clipped out of
- │ [Refine with AI        ]  │   view (not removed — still announced),
+ │ VS [Test] ◐ [Sign out] ☰  │   below 520px the wordmark is clipped and
+ ├───────────────────────────┤   below 460px the GH, AI and cache pills
+ │ [Refine with AI        ]  │   too (not removed — still announced),
  │ [Retry failed          ]  │   because at 320px they were competing
- │ [Export               ↓]  │   with the controls you came for
- ├───────────────────────────┤
+ │ [Export               ↓]  │   with the controls you came for. Sign
+ ├───────────────────────────┤   out stays visible at every width
  │ ▌Improper access control… │   actions stack full-width; a disabled
  │   Exploited (KEV)         │   one is grey, never accent-coloured
  │   lodash → 4.17.21        │
  └───────────────────────────┘
 ```
+
+**Two breakpoints moved when Sign out joined the topbar.** Signing in is
+mandatory now, so the topbar carries a Sign out pill, and that width came
+out of a row that had none to spare. Each clip starts where measuring the
+topbar showed the wordmark losing. The wordmark (`.brand-copy`) is clipped
+below 520px rather than 460px: in between it was ellipsized to "VulnSig…"
+at 470–480px, and the logo slid under a pill at 490–570px. The pill values
+("Connected", "Not configured") are clipped below 700px rather than 480px:
+with Sign out beside them they squeezed the wordmark to "VulnS…" at
+610–670px. Both are clipped rather than `display: none`, so the home link is
+still announced as "VulnSight home" and each state word is still read out;
+`TestTopbarLayoutHolds` asserts the geometry, since every property was
+correct while the text ran under a pill.
+
+Sign out itself is never clipped. The status-pill rule below 460px matches
+`.system-status > .pill`, and the Sign out button sits inside its form —
+`.signout { display: contents }`, so it lays out as a member of the row
+without being a direct child of it. `Test AI` escapes the same rule by
+name (`:not(.pill-action)`); between them, the two pills that are actions
+rather than statuses are the two still on screen at 320px.
 
 **Alignment.** Everything is left-aligned and ragged-right. No centred
 text anywhere: this is a scanning surface, and a centred left edge destroys
@@ -534,7 +554,7 @@ not a better answer than "this part was already right".
 | Class map entry | **Redesigned twice.** Twenty-nine equal boxes said these are twenty-nine equal things, so the box went and the CWE count became a length. Reversed: nobody picks a bug class by the size of its CWE set, so the comparison the track enabled is one no operator makes — and 29 tracks ending at 29 different x positions, under labels that wrap to one line or two, is most of why four tidy columns read as a jumble. The mono code went with it: `BAC` beside "Broken Access Control" is the API's spelling of the name already there. An entry is a name and a count, pushed to the two edges so a row's labels start on one line and its counts end on another. |
 | Rail class list | **Folded.** It was the second printing of the taxonomy the workspace map already shows — 29 names and 7 family headings rendered twice over, with a five-line description under every label. It is the control that edits the map now, shut by default, and the one fold with no value on its heading: what is ticked is named directly above it as Query-target chips. |
 | Status pills | **Reworked.** Mono was set on the whole pill, putting a monospace face on "Connected" and "cached"; the state words were shouted caps, and `AUTHED` was `gh auth status` vocabulary. |
-| Status dots | **Reworked.** Filled vs ring, not red vs green alone — below 480px the word beside the dot is clipped, so hue was carrying the state by itself. |
+| Status dots | **Reworked.** Filled vs ring, not red vs green alone — below 700px the word beside the dot is clipped, so hue was carrying the state by itself. |
 | Result summary | **Reworked.** An empty CWE list rendered a stray `<code>` box; the active order is stated here now. |
 | Search warnings | **Reworked.** Were error toasts, so a persistent statement about the results floated over the list and covered a card title. |
 | Sort / direction | **Reworked.** "Newest first" was offered for every sort field, including ones with no age; and `risk` is the UI default now, because a queue ordered by publication date is not a triage queue. |
@@ -552,11 +572,12 @@ not a better answer than "this part was already right".
 | Package range | **Kept.** `lodash → 4.17.21`: the arrow carries meaning, which is the brief's own exception to the appended-arrow tell. |
 | EPSS meter | **Kept.** A quantity as a length beside the figure, and now the only one on the page: a percentile is a position in a distribution, which is what a length is for, where a CWE-set size was only ever a number that happened to be drawable. |
 | Export popover | **Kept.** A `<details>` popover genuinely needs an edge: it floats over content. |
-| Auth gate | **Kept.** A modal that traps focus and inerts the page, with one input and one action. |
+| Sign-in page | **New.** Replaces the auth gate, the modal that asked for an API token over a page the browser had already been served. Signing in is mandatory now, so nothing of the app is sent until it succeeds, and the first screen is a page of its own: one centred card on the app's own tokens — the wordmark, two labelled fields, one filled button. A failed attempt says so in a `role="alert"` box above the fields with one message for an unknown email and a wrong password, keeps the email, and puts focus on the password, the field to retype. |
+| Sign out pill | **New.** Sits with the status pills, in pill form, carrying the signed-in address as its title and accessible name. A `<form>` that POSTs, not a link: ending a session is a state change, and the CSRF gate only inspects mutating methods. |
 | Toasts | **Kept.** Transient messages stay transient; only the persistent warnings moved into the flow. |
 | Mobile slide-over | **Reworked.** Below 900px the rail becomes a panel from one button, at a breakpoint declared once and read from CSS by `app.js` — but the rule that made it a panel set position, z-index and a shadow and never a background, so it inherited the base rail's deliberate `background: none` and the drawer was transparent on every phone. `--rail-bg` had been declared in all four theme blocks and referenced nowhere; nothing looks at a colour token with no users, which is how it survived two design passes. |
 
-Of 36 regions: 11 redesigned, 1 new, 7 reworked earlier in the review, and 17 kept.
+Of 40 regions: 9 redesigned, 1 folded, 3 removed, 4 new, 8 reworked, and 15 kept.
 The kept ones are mostly controls and overlays — the places where a border is doing real
 work, and where the brief's advice to remove one accessory means leaving
 the remaining ones alone.
@@ -600,19 +621,40 @@ states and fails on any of:
 | `/` empty | 1440×900, 390×844, 320×844, 820×1180, 1920×1080 | light and dark |
 | `/` with results | 1440×900, 390×844, 320×844 | light and dark |
 | `/api/docs` | 1440×900, 390×844 | light and dark |
-| Surfaces that float above the page | filter drawer 390×844, CWE finder 1440×900, toast 1440×900, recent searches 1440×900, auth gate 1440×900 | one each |
+| Surfaces that float above the page | filter drawer 390×844, CWE finder 1440×900, toast 1440×900, recent searches 1440×900 | one each |
+| `/login`, the sign-in page | 390×844 | light |
 
 The figure here is checked against `design_audit.STATES`, so it cannot
 drift the way "seven" did when the API page was added.
 
-**The last row is the one that had never been looked at.** Fourteen states
-all measured the page at rest. Five surfaces float above it, two of them on
+**Signing in is mandatory, so every state but the last is measured through
+a real session.** The server the audit starts runs against a throwaway
+database from `tests/pgtest.py` — the test suite's own disposable server,
+never the one `.env` names — with one account whose random password exists
+nowhere else, and it signs in before measuring. A state that lands on the
+sign-in page anyway (a redirect still answers 200) is reported, not
+measured: a contrast pass on the wrong page is the false green this tool
+exists to prevent. Against `--url` there is no database to create an account
+in, so it signs in as `VULNSIGHT_AUDIT_EMAIL` with the password in
+`VULNSIGHT_AUDIT_PASSWORD` — from the environment, never an argument — and
+without them measures the sign-in page alone and says what it skipped.
+
+The sign-in page is measured at phone width, where a form is likeliest to
+break, and in light, which the token dialog it replaced was never measured
+in. That dialog was the nineteenth state until it was removed with the token
+gate. Figures quoted earlier on this page come from runs before the Sign out
+pill joined the topbar.
+
+**The floating surfaces are the row that had never been looked at.**
+Fourteen states all measured the page at rest. Five surfaces floated above
+it then — the four above and the token dialog — two of them on
 translucent grounds, so what they composite onto is a property of the stack
 rather than of any rule in the sheet — and none of it had been measured.
 The filter drawer is the worst case: below 1180px it is the only way to
 reach the controls, and its rules live solely inside a media query, so no
-desktop state could have touched them either. The auth gate is what a
-token-protected deployment shows an operator first.
+desktop state could have touched them either. The auth gate was what a
+token-protected deployment showed an operator first, until sign-in
+replaced it.
 
 Opening them needed care, and the first attempt was wrong in a way worth
 recording. The recent-searches state waited for `.history-drop`, a button
@@ -621,11 +663,13 @@ ordinary results page a second time, reported a clean pass, and the state
 count went up without the coverage going up. Each opener now waits for a
 selector the surface itself adds, and a failure to open is a reported
 problem rather than a silent fallback to the page underneath. The auth gate
-runs against its own server started with a token, because the UI raises it
+ran against its own server started with a token, because the UI raised it
 on what the *server* said; flipping a flag in the page would have measured
 a lookalike and skipped the focus trap, which is most of what there is to
-measure about a modal. It reports two focus stops, which is the trap
-holding.
+measure about a modal. It reported two focus stops, which was the trap
+holding. The same principle applies to its replacement: the sign-in page
+is only honest to measure as the server serves it to a browser with no
+session.
 
 **The populated states are the point of the second row.** For as long as
 this tool has existed it opened the page and measured whatever was visible,

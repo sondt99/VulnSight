@@ -10,6 +10,15 @@ AI, Retry failed, Confirmed only, Export) in a bar that sticks to the top.
 Those controls do not exist before a search, because none of them can do
 anything until there is a result to act on.
 
+The page sits behind a sign-in form (accounts are created by the operator with
+`python -m modules.admin user add`; there is no sign-up). **Sign out** is the
+last of the topbar's status controls, after the theme toggle; it works even
+after the session has expired, and once signed out the browser's Back button
+does not bring the page back: a page the browser restores from memory checks
+the session first and goes to the sign-in form if it has ended. While you are
+still signed in, Back restores the page exactly as you left it. If the session ends while the page is open, the next action sends you
+back through the sign-in form and then to the page you were on.
+
 ## 1 · Find a bug
 
 The search box at the top of the rail matches **both** the 29 curated bug
@@ -85,9 +94,10 @@ checkbox computes the real cost of your current selection
 (`N CWEs × ~7 s` without an API key), because NVD is the one source whose cost
 scales with how many CWEs you picked.
 
-**Force-refresh OSV cache** re-downloads the bulk export: ~10 MB for maven/go,
-**~220 MB for npm**. Selecting both `OSV` and `OSV native` downloads it once, not
-twice.
+**Force-refresh OSV cache** re-downloads the bulk export — ~10 MB for maven/go,
+**~220 MB for npm** — and re-ingests it into the database before the search
+runs. Without it the index is refreshed on its own once it is a day old.
+Selecting both `OSV` and `OSV native` ingests it once, not twice.
 
 What each source actually adds: [Data sources](data-sources.md).
 
@@ -123,7 +133,8 @@ mean very different things during triage.
 
 Sends each advisory to the model, which returns
 `is_match / confidence / vuln_type / reason` per selected target. Verdicts are
-cached in SQLite, so re-running the same query is free.
+stored in the database, so re-running the same query is free — for every
+signed-in user and every server process, not only the one that paid.
 
 **Do not skip this for BAC.** Umbrella CWEs like `CWE-284` also tag SSRF, ReDoS,
 crypto bugs and header issues. A live pass over the 272 newest BAC-tagged
@@ -153,6 +164,11 @@ count, and — once you run the AI pass — the confirmed count. Click a row to
 restore every filter and re-run it; `×` forgets it; **Clear** empties the list.
 
 - Kept in `localStorage` (last 12, de-duplicated). It never leaves the browser.
+- One list per account: it is stored under a key derived from the signed-in
+  account (`vulnsight_history:<16 hex>`, a hash that does not name the
+  account), so a colleague signing in on the same browser does not see your
+  searches. The single shared list earlier builds kept is deleted on load
+  rather than handed to whichever account opens the page first.
 - Rows are keyed by a signature of the query, so two tabs cannot delete or
   restore each other's wrong row.
 - A restored query is re-validated before it is sent, and `Force-refresh OSV

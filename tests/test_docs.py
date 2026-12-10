@@ -11,15 +11,14 @@ import io
 import os
 import re
 import sys
-import tempfile
 import unittest
-from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import app as app_module
-from modules import cache, cwe_catalog
+import pgtest
+from modules import cwe_catalog
 from tools import (revert_checks, sync_bug_classes_doc, sync_check_counts,
                    sync_cwe_catalog_doc, sync_module_map, sync_testing_doc)
 from modules.cwe_categories import CATEGORIES, picker_catalog, resolve_cwes
@@ -432,40 +431,33 @@ class TestDocsMatchTheCode(unittest.TestCase):
                          f"docs/testing.md does not mention {missing}")
 
     def test_every_route_is_documented(self):
-        # Only the URL map is wanted here, but create_app() has two side
-        # effects. Without a declared bind it sees an unknown (therefore
-        # exposed) listener and mints an API token into the working tree on
-        # any machine with credentials loaded. And it calls cache.init_db()
-        # against the default DB_PATH -- the repo's own advisories.db --
-        # creating the schema as a side effect of reading a route table.
-        # That masked a real bug: four search tests wrote their fixtures
-        # into that same database, and only passed on a clean checkout
-        # because this test had created the tables first.
-        with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as handle:
-            db_path = handle.name
-        original_db = cache.DB_PATH
+        # Only the URL map is wanted here, but create_app() migrates the
+        # database and reconciles orphaned jobs before it returns, so it
+        # needs one. The test harness's throwaway database, never the one in
+        # .env: modules/db.py ignores DATABASE_URL under a test runner, and
+        # reading a route table must not be what creates a production
+        # schema -- the SQLite version of this test did exactly that to the
+        # repo's own advisories.db, and masked four tests that only passed
+        # because it had run first.
+        pgtest.use_test_database()
         try:
-            cache.DB_PATH = db_path
-            with mock.patch.dict(os.environ, {"VULNSIGHT_BIND": "127.0.0.1"},
-                                 clear=False):
-                routes = {
-                    str(rule) for rule in app_module.create_app().url_map.iter_rules()
-                    if not str(rule).startswith("/static")
-                }
+            routes = {
+                str(rule) for rule in app_module.create_app().url_map.iter_rules()
+                if not str(rule).startswith("/static")
+            }
         finally:
-            cache.DB_PATH = original_db
-            for suffix in ("", "-wal", "-shm"):
-                try:
-                    os.unlink(db_path + suffix)
-                except OSError:
-                    pass
+            pgtest.release_test_database()
         api_doc = self.text["docs/api.md"]
         for route in routes:
             self.assertIn(route, api_doc, f"{route} is not in docs/api.md")
 
     def test_documented_env_vars_exist_in_the_code(self):
         source = ""
-        for name in ("app.py",):
+        # The launchers read variables too. GITHUB_TOKEN is read by `gh` and
+        # checked by docker-entrypoint.sh, and nothing in app.py or modules/
+        # names it any more now that the bind guard that listed it is gone.
+        # A knob an operator really sets is not a stale doc.
+        for name in ("app.py", "docker-entrypoint.sh", "run.sh"):
             source += _read(os.path.join(ROOT, name))
         modules_dir = os.path.join(ROOT, "modules")
         for name in sorted(os.listdir(modules_dir)):
@@ -474,7 +466,7 @@ class TestDocsMatchTheCode(unittest.TestCase):
 
         documented = set(re.findall(r"`(VULNSIGHT_[A-Z_]+|AI_[A-Z_]+|NVD_API_KEY"
                                    r"|GH_TOKEN|GITHUB_TOKEN|CVE_AI_PROVIDER"
-                                   r"|MAX_REQUEST_BYTES)`",
+                                   r"|MAX_REQUEST_BYTES|DATABASE_URL)`",
                                    self.text["docs/configuration.md"]))
         self.assertGreater(len(documented), 10, "env var table looks empty")
         for name in sorted(documented):

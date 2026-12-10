@@ -14,7 +14,11 @@ anything from this one.
 
 `fixed` means the behaviour changed and a test covers it. `kept` means the
 finding was real and the behaviour is unchanged on purpose. `doc` means the
-code was right and the documentation was wrong.
+code was right and the documentation was wrong. **superseded**, after any of
+those, means the code the row describes was later removed or rewritten —
+almost always by the move of every piece of state into PostgreSQL and the
+switch to mandatory sign-in — and says what replaced it; the original
+disposition stays, because it is still the record of what happened.
 
 ## Checking this table instead of believing it
 
@@ -24,12 +28,12 @@ checkout; the numbers are from the last run.
 
 | What | Command | Result |
 |---|---|---|
-| Tests | `python -m unittest discover -s tests -p "test_*.py"` | 927 pass |
+| Tests | `python -m unittest discover -s tests -p "test_*.py"` | 1191 pass |
 | Frontend | `node tests/test_frontend_security.js && node tests/test_frontend_finder.js` | pass |
 | Lint | `ruff check .` | clean |
 | Types | `pyright` | 0 errors |
 | Coverage | `python -m coverage run -m unittest discover -s tests && python -m coverage report` | 91% (branch) |
-| **Fixes are really locked** | `python tools/revert_checks.py` | **223/223 caught** |
+| **Fixes are really locked** | `python tools/revert_checks.py` | **257/257 caught** |
 
 The `caught` figure is read from `docs/revert-results.json`, which
 `tools/revert_checks.py` writes when it runs the whole battery.
@@ -46,7 +50,7 @@ module unpatched first now and reports `BASELINE RED` instead.
 The last row is the one that matters. A green suite says nothing about
 *which* fixes it defends: the suite was green before these fixes too, because
 it did not test the broken behaviour. `tools/revert_checks.py` re-introduces
-each of 223 named bugs in the working tree, runs the test module that is
+each of 257 named bugs in the working tree, runs the test module that is
 supposed to notice, and requires it to go **red**. A fix whose revert leaves
 the suite green is not covered, whatever this table says — that check found
 three such gaps on its first run, and they were closed rather than argued
@@ -115,37 +119,37 @@ must report all of them caught.
 
 | Finding | Disposition |
 |---|---|
-| Bind guard read `HOST`, which gunicorn never reads — unauthenticated 200 on a 0.0.0.0 bind | fixed |
-| Failed migrations recorded as applied, never retried | fixed |
+| Bind guard read `HOST`, which gunicorn never reads — unauthenticated 200 on a 0.0.0.0 bind | fixed — **superseded**: the bind guards are gone. Signing in is mandatory, so every route except the sign-in page, static assets and `/api/v1/meta` needs a session or a bearer token, whatever interface the server listens on |
+| Failed migrations recorded as applied, never retried | fixed — **superseded**: the SQLite migration chain is gone. PostgreSQL DDL is transactional, so each migration and the row that records it commit together or not at all, and a recorded checksum refuses a shipped migration whose text was edited (`modules/db.py`) |
 | Job terminal transitions unguarded; a job could stay `running` forever | fixed |
-| `fail_orphaned_jobs` ran only at startup; a second worker killed a live job | fixed |
+| `fail_orphaned_jobs` ran only at startup; a second worker killed a live job | fixed — **superseded**: liveness is a heartbeat now, not a PID, so it holds across hosts: a job is failed only when its owner has stopped refreshing `heartbeat_at`, at startup or when someone polls it, and a job reconciled while still queued is never run |
 | Retention pruning had one caller, so nothing ever pruned | fixed |
 | Classify with no category billed a pass against `bac` | fixed |
 | `error_status` persisted and never served | fixed |
 | `api_ai_classify` was 115 lines of service logic in a view | fixed |
-| Auth gated on a path prefix, rate limiter on the endpoint | fixed |
-| 100 SQLite connections per classify request | fixed |
+| Auth gated on a path prefix, rate limiter on the endpoint | fixed — **superseded**: auth now covers every endpoint except an allowlist of three (`static`, `login`, `api_meta`), so a route added later, or an unknown path, is guarded until someone lists it |
+| 100 SQLite connections per classify request | fixed — **superseded**: one statement on a pooled PostgreSQL connection reads every requested id as a single array parameter |
 | Job poll parsed the stored request and discarded it | fixed |
-| Token file written without `O_EXCL`; workers minted different tokens | fixed |
+| Token file written without `O_EXCL`; workers minted different tokens | fixed — **superseded**: there is no token file. Script tokens are minted with `python -m modules.admin token create` and stored only as SHA-256 in `api_tokens` |
 | `build_spec()` rebuilt per unauthenticated request | fixed |
 | Documented guard order (CSRF → rate limit → auth) was the reverse of the code | doc |
 | Module map line counts stale across the board | fixed, now test-enforced |
-| Generated token printed to stderr, into `docker logs` | fixed |
+| Generated token printed to stderr, into `docker logs` | fixed — **superseded**: nothing generates a token at startup any more; `token create` prints one once, to the operator's own terminal |
 | CSP nonce hook registered after the guards | fixed |
 | `g` loop variable shadowing the Flask global | fixed |
 | Two different advisory-id length limits | fixed (the unreachable one removed) |
 | `RateLimiter` eviction was O(n) under the lock | fixed |
-| Limiters are per worker; docs did not say so | doc |
-| `COOLDOWN_PATH` used `BASE_DIR`, so Docker lost it | fixed |
+| Limiters are per worker; docs did not say so | doc — **superseded**: the limiters are shared through the database now — one `rate_limit_hit()` statement per request — and the in-process window is only the fallback while the database is unreachable |
+| `COOLDOWN_PATH` used `BASE_DIR`, so Docker lost it | fixed — **superseded**: cooldowns live in the `ai_key_cooldowns` table; there is no file to misplace |
 | `export FOO=bar` in `.env` set a variable named `export FOO` | fixed |
 | `docs/api.md` quoted an error string the server cannot emit | doc |
 | Comment claimed "the one inline bootstrap script"; there are three | doc |
-| `docker-compose` bind-mount ownership caveat | **kept** — a comment about a commented-out line; the container already fails loudly |
-| `requirements.txt` uses ranges, not pins, with no lockfile | **kept** — changing the dependency policy is the maintainer's call, not a cleanup |
+| `docker-compose` bind-mount ownership caveat | **kept** — a comment about a commented-out line; the container already fails loudly — **superseded**: compose was rewritten around its own `db` service and mounts nothing from the host |
+| `requirements.txt` uses ranges, not pins, with no lockfile | **kept** — changing the dependency policy is the maintainer's call, not a cleanup — **superseded**: exact pins landed later, and `tests/test_deployment.py` fails on a range |
 | `assert` used for type narrowing | **kept** — the branch has already returned; `ruff.toml` records the exemption |
 | Unreachable batch-size check | fixed |
 | `"category"` echoed in the classify response | **kept** — older clients read it; it is documented now |
-| Index on `advisories(cve_id)` that no query uses | fixed |
+| Index on `advisories(cve_id)` that no query uses | fixed, and not recreated in the PostgreSQL schema |
 
 ## Search pipeline
 
@@ -183,12 +187,12 @@ must report all of them caught.
 | Partial NVD failure returned a short result set silently | fixed |
 | One malformed record killed the batch | fixed |
 | `actions` ecosystem could never be fetched | fixed |
-| No per-ecosystem load lock; concurrent searches each parsed the export | fixed |
-| Bulk zip buffered twice in memory, no size cap | fixed |
+| No per-ecosystem load lock; concurrent searches each parsed the export | fixed — **superseded**: the export is ingested into `osv_records` instead of parsed per process; a per-process lock plus a transaction-scoped advisory lock serialise the ingest, and the loser re-checks freshness under the lock and does nothing |
+| Bulk zip buffered twice in memory, no size cap | fixed — **superseded**: the export is streamed to a temporary file under the same 512 MB cap and read once, by the ingest |
 | Adjacent NVD date windows overlapped by a day | fixed |
 | First page fetched at max size and discarded | **kept** — the tail fetch is what makes "newest first" correct; the cost is one page |
 | Tail-page trick rests on an ordering NVD does not guarantee | **kept** — documented in the code; changing it needs a real API guarantee |
-| A failed refresh discarded a usable stale cache | fixed |
+| A failed refresh discarded a usable stale cache | fixed — **superseded**: the same rule on the new storage: a failed refresh keeps answering from the existing `osv_records` index, unless its keyword tags came from a different keyword list, which would return wrong rows rather than old ones |
 | Filter loop outside the per-record guard | fixed |
 | Pagination stopped on the wrong `Link` header | fixed |
 | GHSA had no retry and discarded partial results | fixed |
@@ -198,8 +202,8 @@ must report all of them caught.
 | An empty abstraction level emitted invalid Python | fixed |
 | Three clients, three retry policies | fixed |
 | `_strip_to_path` trusted the `Link` header | fixed |
-| `cache_status` had no `try` around `getsize`/`getmtime` | fixed |
-| `_zip_path` did not validate `..` | fixed |
+| `cache_status` had no `try` around `getsize`/`getmtime` | fixed — **superseded**: `cache_status()` reads `osv_ingests`; there are no files to stat |
+| `_zip_path` did not validate `..` | fixed — **superseded**: no path is built from input any more; the export goes to an anonymous temporary file |
 | `gh` invoked by bare name | fixed |
 | NVD 403 reported only as rate limiting | fixed |
 | `ElementTree` on downloaded XML | **kept** — `ruff.toml` records why: operator-run tool, output validated and compiled |
@@ -217,11 +221,11 @@ must report all of them caught.
 | Failing test was a time bomb | fixed |
 | Advisory text injected into the prompt with no delimiter | fixed |
 | One 429 failed the whole batch on a single key | fixed |
-| `_persist_cooldown` overwrote instead of taking the max | fixed |
+| `_persist_cooldown` overwrote instead of taking the max | fixed — **superseded**: the database takes the max now (`GREATEST` in the upsert), so two processes marking keys at once cannot lose each other's writes either |
 | Cost cap meters logical calls, not HTTP requests | **kept** — the cap is enforced before spending, as documented; retries are bounded and now shared |
 | Raw provider error body logged | fixed (403 body to DEBUG; no token reaches a response) |
 | `AIConfig.__repr__` printed every key | fixed |
-| Cooldown read once; temp file had a fixed name | **kept** — shipped config is one worker; the file is now in `DATA_DIR` and takes the max |
+| Cooldown read once; temp file had a fixed name | **kept** — shipped config is one worker; the file is now in `DATA_DIR` and takes the max — **superseded**: there is no file. `ai_key_cooldowns` is read for the configured keys whenever a provider config is built, and written with `GREATEST`, so concurrent workers neither collide nor shorten a cooldown |
 | Fingerprinting cost on the search hot path | fixed (batched reads) |
 | OpenAPI did not cover the AI endpoints | fixed |
 | `__main__` block mid-file hid 30 tests | fixed |
@@ -229,7 +233,7 @@ must report all of them caught.
 | Malformed AI env var crashes at import | **kept** — a malformed cost knob should fail loudly, not silently default |
 | Fingerprint omitted `base_url` / max tokens / thinking | fixed |
 | `aggregate_category_verdicts` returned three shapes | fixed |
-| 401/403 parks a key for 24h with no escape | **kept** — deleting the file clears it; documented in operations |
+| 401/403 parks a key for 24h with no escape | **kept** — deleting the file clears it; documented in operations — **superseded**: the parking stands and the escape changed. There is no file: delete the key's row from `ai_key_cooldowns` (`python -m modules.admin ai key list <provider>` shows each key's fingerprint), then restart, because each running process also holds the cooldown in memory. No admin command does this yet |
 | Unbounded prompt fields | fixed |
 | `ping()` could spend a call on an exhausted key | fixed |
 | Two key-rotation implementations | fixed |
@@ -266,7 +270,7 @@ must report all of them caught.
 | `[hidden]` worked only via nine bespoke rules | fixed |
 | `refreshPackages` interpolated without escaping | fixed |
 | `renderSummary` wrote server numbers uncoerced | fixed |
-| Auth gate claimed `aria-modal` and trapped nothing | fixed |
+| Auth gate claimed `aria-modal` and trapped nothing | fixed — **superseded**: the auth gate is gone. Signing in happens on its own page, `/login`, before any of the app is served, so there is no modal left to trap focus in |
 | Picker re-scored the catalog on every arrow key | fixed |
 | `isPicked()` queried the document per option | fixed |
 | Verdict state held in two places | fixed (documented single source) |
@@ -295,24 +299,23 @@ must report all of them caught.
 
 <!-- begin generated check index -->
 
-## The 223 checks, by area
+## The 257 checks, by area
 
 Generated from `tools/checks/` by `tools/sync_check_counts.py`; a
 test fails if it drifts. Each line is a bug that was really in this
 codebase and the test module that now refuses to let it back in.
 
-### First pass: security, merge, sources, taxonomy, docs (29)
+### First pass: security, merge, sources, taxonomy, docs (27)
 
 | Reverting this | is caught by |
 |---|---|
 | the retry backoff clock is bound at import again | `tests/test_http_retry.py` |
-| bind guard trusts HOST again | `tests/test_security.py` |
 | merge promotes the last severity, not the worst | `tests/test_search_service.py` |
 | one bad record sinks the GHSA batch again | `tests/test_search_service.py` |
 | prompt fence removed | `tests/test_ai_classifier.py` |
 | catalog generator stops validating Version | `tests/test_generate_cwe_catalog.py` |
 | cooldown overwrites instead of taking the max | `tests/test_ai_classifier.py` |
-| migrations stamped even when they fail | `tests/test_cache.py` |
+| migrations stamped even when they fail | `tests/test_db.py` |
 | job reconciliation ignores the owner again | `tests/test_jobs.py` |
 | cve_id sorts as text | `tests/test_search_service.py` |
 | severity synonyms stop folding | `tests/test_search_service.py` |
@@ -321,7 +324,6 @@ codebase and the test module that now refuses to let it back in.
 | GHSA cursor trusted again | `tests/test_ghsa_client.py` |
 | GHSA cursor checked by prefix again | `tests/test_ghsa_client.py` |
 | OSV load lock removed | `tests/test_osv_client.py` |
-| OSV cache path stops being validated | `tests/test_osv_client.py` |
 | auth falls back to a path prefix | `tests/test_app.py` |
 | classify defaults a missing category to bac | `tests/test_app.py` |
 | taxonomy regressions (CWE-913 back in bac) | `tests/test_cwe_categories.py` |
@@ -335,7 +337,7 @@ codebase and the test module that now refuses to let it back in.
 | app.js loses its scope wrapper | `tests/test_frontend_js.py` |
 | module-map drift test stops deriving | `tests/test_docs.py` |
 
-### HTTP layer, jobs, cache, config, AI classifier (43)
+### HTTP layer, jobs, cache, config, AI classifier (42)
 
 | Reverting this | is caught by |
 |---|---|
@@ -354,13 +356,10 @@ codebase and the test module that now refuses to let it back in.
 | finished jobs are pruned only at process start | `tests/test_jobs.py` |
 | error_status is persisted but never served to the poller | `tests/test_jobs.py` |
 | every job poll parses the stored request body it then discards | `tests/test_jobs.py` |
-| one SQLite connection per advisory id in a classify request | `tests/test_cache.py` |
+| one database round trip per advisory id in a classify request | `tests/test_cache.py` |
 | an index on advisories(cve_id) that no query uses | `tests/test_cache.py` |
-| two workers mint different API tokens into the same file | `tests/test_security.py` |
-| the generated API token is printed into docker logs | `tests/test_security.py` |
 | rate-limit eviction scans every key and drops the one being limited | `tests/test_security.py` |
 | 'export FOO=bar' in .env sets a variable named 'export FOO' | `tests/test_config.py` |
-| the AI key cooldown file is written outside VULNSIGHT_DATA_DIR | `tests/test_config.py` |
 | AIConfig's repr prints every API key | `tests/test_ai_classifier.py` |
 | only the description is capped, so a prompt field can be unbounded | `tests/test_ai_classifier.py` |
 | the health check spends a paid call on a key known to be cooling | `tests/test_ai_classifier.py` |
@@ -379,11 +378,13 @@ codebase and the test module that now refuses to let it back in.
 | the rce prefilter trap comes back | `tests/test_cwe_categories.py` |
 | the revert harness stops checking a green baseline | `tests/test_cleanup_stays_clean.py` |
 | the sandbox copies the operator's .env into /tmp again | `tests/test_cleanup_stays_clean.py` |
+| the sandboxed suite inherits an exported production DATABASE_URL | `tests/test_cleanup_stays_clean.py` |
+| one revert that hangs ends the whole battery | `tests/test_cleanup_stays_clean.py` |
 | the caught figure goes back to being asserted, not measured | `tests/test_cleanup_stays_clean.py` |
 | the status pill state is unannounced at 480px again | `tests/test_frontend_js.py` |
 | the unreachable-source dot differs only by colour again | `tests/test_frontend_js.py` |
 
-### Search pipeline and source clients (30)
+### Search pipeline and source clients (28)
 
 | Reverting this | is caught by |
 |---|---|
@@ -391,7 +392,6 @@ codebase and the test module that now refuses to let it back in.
 | a typo in a transient-error marker stops GHSA retrying | `tests/test_ghsa_client.py` |
 | GHSA stops retrying a transient page at all | `tests/test_ghsa_client.py` |
 | EPSS keys are not normalised on the way back | `tests/test_epss_client.py` |
-| the advisory batch is sent in one oversized statement | `tests/test_cache.py` |
 | an empty base record erases another source's description | `tests/test_search_service.py` |
 | cvss_vector is dropped when the base record has none | `tests/test_search_service.py` |
 | ghsa_id is filled with a CVE id | `tests/test_search_service.py` |
@@ -408,21 +408,19 @@ codebase and the test module that now refuses to let it back in.
 | count: 0 cannot be told apart from an outage | `tests/test_search_service.py` |
 | VALID_SORTS drifts from the sort-field map | `tests/test_search_service.py` |
 | one malformed OSV record kills the whole export | `tests/test_osv_client.py` |
-| the OSV bulk download is buffered whole with no size cap | `tests/test_osv_client.py` |
-| a failed OSV refresh throws away a usable cached export | `tests/test_osv_client.py` |
+| the OSV bulk download has no size cap | `tests/test_osv_client.py` |
+| a failed OSV refresh throws away a usable index | `tests/test_osv_client.py` |
 | an OSV ecosystem whose name has a space can never be fetched | `tests/test_osv_client.py` |
-| a cache file that vanishes mid-read crashes the healthcheck | `tests/test_osv_client.py` |
 | normalised OSV packages carry purl/ranges/versions and a null range | `tests/test_osv_client.py` |
 | one malformed NVD record sinks the whole batch | `tests/test_nvd_client.py` |
 | NVD's CVSS vector is read and thrown away | `tests/test_nvd_client.py` |
 | a failing later page discards the advisories already fetched | `tests/test_ghsa_client.py` |
 | EPSS is queried with the publisher's casing | `tests/test_epss_client.py` |
 
-### CWE taxonomy and the browser code (20)
+### CWE taxonomy and the browser code (19)
 
 | Reverting this | is caught by |
 |---|---|
-| the auth gate stops trapping focus and inerting the page | `tests/test_ui_e2e.py` |
 | the global [hidden] rule is removed | `tests/test_frontend_js.py` |
 | the opening screen stops offering the classes | `tests/test_ui_e2e.py` |
 | the map stops following the rail | `tests/test_ui_e2e.py` |
@@ -443,7 +441,7 @@ codebase and the test module that now refuses to let it back in.
 | an empty listbox row stops being presentational | `tests/test_ui_e2e.py` |
 | toasts stop sharing one live region | `tests/test_ui_e2e.py` |
 
-### Removals, extractions and caches (property-asserted) (19)
+### Removals, extractions and caches (property-asserted) (17)
 
 | Reverting this | is caught by |
 |---|---|
@@ -453,10 +451,8 @@ codebase and the test module that now refuses to let it back in.
 | the atomic write stops being atomic | `tests/test_cleanup_stays_clean.py` |
 | a test's only assertion hides behind an if | `tests/test_cleanup_stays_clean.py` |
 | a test compares a value with itself | `tests/test_cleanup_stays_clean.py` |
-| the image stops declaring the bind it chose | `tests/test_deployment.py` |
 | compose publishes the port on every interface | `tests/test_deployment.py` |
 | the container goes back to running as root | `tests/test_deployment.py` |
-| gunicorn is given more workers than the limiter allows | `tests/test_deployment.py` |
 | curl is left in the shipped image | `tests/test_deployment.py` |
 | the entrypoint forks instead of exec'ing | `tests/test_deployment.py` |
 | an env var the code reads is documented nowhere | `tests/test_deployment.py` |
@@ -467,7 +463,7 @@ codebase and the test module that now refuses to let it back in.
 | the picker goes back to asking the DOM per option | `tests/test_cleanup_stays_clean.py` |
 | a generator binds the name g again | `tests/test_cleanup_stays_clean.py` |
 
-### Availability, cost and correctness from the whole-tree review (25)
+### Availability, cost and correctness from the whole-tree review (23)
 
 | Reverting this | is caught by |
 |---|---|
@@ -488,16 +484,14 @@ codebase and the test module that now refuses to let it back in.
 | OSV renders only the last vulnerable branch again | `tests/test_osv_client.py` |
 | a throttle is misread as a spent key again | `tests/test_ai_classifier.py` |
 | the verdict parser spans two JSON objects again | `tests/test_ai_classifier.py` |
-| two workers share one cooldown temp path again | `tests/test_ai_classifier.py` |
 | an impossible AI request is retried on every key again | `tests/test_ai_classifier.py` |
 | source availability churns the verdict cache again | `tests/test_ai_classifier.py` |
 | a GHSA rate limit is retried blindly again | `tests/test_ghsa_client.py` |
 | short GHSA markers match inside identifiers again | `tests/test_ghsa_client.py` |
 | a conditional request with a tag list re-serves the whole body | `tests/test_app.py` |
 | a 304 drops the validators that make the next request conditional | `tests/test_app.py` |
-| an empty token file crashes startup with the wrong reason | `tests/test_security.py` |
 
-### Deployment, the published contract, and tools that could not fail (22)
+### Deployment, the published contract, and tools that could not fail (23)
 
 | Reverting this | is caught by |
 |---|---|
@@ -511,6 +505,7 @@ codebase and the test module that now refuses to let it back in.
 | a 415 from the shared body helper goes back undocumented | `tests/test_openapi.py` |
 | the test auditor stops detecting a self-fulfilling test | `tests/test_cleanup_stays_clean.py` |
 | the test auditor stops detecting a recomputed expectation | `tests/test_cleanup_stays_clean.py` |
+| the test auditor takes a custom assertion helper for unittest's | `tests/test_cleanup_stays_clean.py` |
 | the test auditor reports a clean sweep of nothing | `tests/test_cleanup_stays_clean.py` |
 | write_atomic narrows every file it touches to 0600 | `tests/test_cleanup_stays_clean.py` |
 | the module map reports accurate on a block it cannot parse | `tests/test_doc_sync_tools.py` |
@@ -573,5 +568,58 @@ codebase and the test module that now refuses to let it back in.
 | the comparison bar comes back under every map entry | `tests/test_frontend_js.py` |
 | a .map-* rule outlives the markup it styled | `tests/test_frontend_js.py` |
 | the map entry hangs its label and its count from one edge | `tests/test_ui_e2e.py` |
+
+### PostgreSQL, mandatory sign-in and encrypted AI keys (27)
+
+| Reverting this | is caught by |
+|---|---|
+| the test suite reads DATABASE_URL and can truncate production | `tests/test_db.py` |
+| a connection handed back in autocommit mode splits the next transaction | `tests/test_db.py` |
+| an edited migration is skipped as if it had already run | `tests/test_db.py` |
+| two instances booting together run the same migration twice | `tests/test_db.py` |
+| sign-in sends the user wherever the next parameter says | `tests/test_app.py` |
+| Referrer-Policy goes back to no-referrer and the CSRF gate refuses sign-in | `tests/test_app.py` |
+| reference data is public again without a session | `tests/test_app.py` |
+| sign-in attempts are not rate limited | `tests/test_app.py` |
+| a database outage renders a 500 page instead of a 503 | `tests/test_app.py` |
+| the session cookie value is stored as-is | `tests/test_accounts.py` |
+| an API token is stored as-is | `tests/test_accounts.py` |
+| an unknown account is refused before a password check is paid | `tests/test_accounts.py` |
+| changing a password leaves the old sessions signed in | `tests/test_accounts.py` |
+| a LIKE wildcard in a fingerprint prefix deletes every key | `tests/test_ai_store.py` |
+| a provider name typed in another case is a different provider | `tests/test_ai_store.py` |
+| an AI key's ciphertext opens under any provider's row | `tests/test_ai_store.py` |
+| the cooldown store keeps the last write, not the longest | `tests/test_ai_store.py` |
+| a job reconciled while queued still runs when its worker reaches it | `tests/test_jobs.py` |
+| a reconciled job is moved back to running by its worker | `tests/test_jobs.py` |
+| a late finish overturns a reconciled failure | `tests/test_jobs.py` |
+| a shutdown then submit leaves the new pool's jobs without a heartbeat | `tests/test_jobs.py` |
+| an ingest that waited on another one rewrites the index from its own download | `tests/test_osv_client.py` |
+| GHSA-sourced OSV records are sent to the AI as source-native | `tests/test_osv_client.py` |
+| a lowercase GHSA id is counted as source-native again | `tests/test_osv_client.py` |
+| the keyword tagger drops every keyword that prefixes a longer match | `tests/test_osv_client.py` |
+| a page is decoded with a dictionary rebuilt after it was read | `tests/test_osv_client.py` |
+| the image declares a local data volume again | `tests/test_deployment.py` |
+
+### What QA found: outages, races, refused input, keys (16)
+
+| Reverting this | is caught by |
+|---|---|
+| a job whose worker is gone keeps beating because its process does | `tests/test_jobs.py` |
+| a job whose terminal state was lost is exempt from its own process's reconcile | `tests/test_jobs.py` |
+| a terminal state lost to a database blip is never retried | `tests/test_jobs.py` |
+| every request during an outage waits out the full pool timeout | `tests/test_db.py` |
+| every search rewrites every advisory row it returns, changed or not | `tests/test_cache.py` |
+| a value the database refuses is a server error instead of a 400 | `tests/test_app.py` |
+| successful sign-ins spend the failed-attempt budget | `tests/test_app.py` |
+| signed-in pages are cacheable and replay after sign-out | `tests/test_app.py` |
+| every concurrent sign-in allocates its own 128 MiB of scrypt | `tests/test_crypto.py` |
+| a second account on the same browser sees the first one's recent searches | `tests/test_ui_e2e.py` |
+| an empty-balance error is retried as if it were a throttle | `tests/test_ai_classifier.py` |
+| a model that always thinks fails every verdict | `tests/test_ai_classifier.py` |
+| one key that does not decrypt takes every key of its provider down | `tests/test_ai_store.py` |
+| a withdrawn GHSA advisory is shown as live | `tests/test_ghsa_client.py` |
+| one OSV record with a NUL in a column fails the whole ingest | `tests/test_osv_client.py` |
+| a record a refresh moved between pages is returned twice | `tests/test_osv_client.py` |
 
 <!-- end generated check index -->

@@ -142,3 +142,9 @@ loudly if it references a CWE that does not exist.
 
 After regenerating, the test suite will tell you if a curated bug class now
 points at an id MITRE removed or deprecated.
+
+A new catalog usually changes the OSV keyword index too: every `cwe:<id>` class
+contributes keywords from its name and aliases, and the OSV index records a
+fingerprint of that whole list. After deploying a regenerated catalog, each
+ingested ecosystem is re-ingested on its next OSV search — run
+`python -m modules.admin osv refresh` to do it ahead of time.

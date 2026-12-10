@@ -1,42 +1,80 @@
 # Testing
 
 ```bash
-.venv/bin/python -m unittest discover -s tests        # 927 tests: 865 offline + 62 browser
+.venv/bin/python -m unittest discover -s tests        # 1191 tests: 1126 offline + 65 browser
 .venv/bin/python -m unittest discover -s tests -v     # with names
 .venv/bin/python tests/test_app.py                    # a single file
 ```
 
-The offline suite needs **no network, no credentials and no browser**. GHSA, NVD,
-OSV and the AI provider are all mocked.
+The offline suite needs **no network, no credentials and no browser** — but it
+does need a PostgreSQL server the harness can reach, because every piece of
+state the app keeps lives in one; see
+[the database the suite runs against](#the-database-the-suite-runs-against).
+GHSA, NVD, OSV and the AI provider are all mocked.
 
 ## What is covered
 
 | File | Tests | Covers |
 |---|---|---|
-| `test_search_service.py` | 99 | query parsing, merge/dedupe, sort, filters, per-source degradation |
-| `test_ai_classifier.py` | 108 | prompt fence, verdict aggregation, key rotation, cooldowns, cost cap |
-| `test_app.py` | 80 | routes, guards, `/api/v1` aliases, job endpoints, JSON errors, DOM contract |
+| `test_search_service.py` | 104 | query parsing, merge/dedupe, sort, filters, per-source degradation |
+| `test_ai_classifier.py` | 134 | prompt fence, verdict aggregation, key rotation, cooldowns kept in the database, the stored provider winning over the environment, cost cap |
+| `test_app.py` | 111 | routes, guards, `/api/v1` aliases, job endpoints, JSON errors, DOM contract; sign-in, the session cookie, bearer tokens, the auth check on every route, `503` when the database drops mid-request |
 | `test_cwe_categories.py` | 47 | taxonomy invariants, `cwe:<id>`, picker catalog, keyword precision |
-| `test_security.py` | 49 | bind/exposure rules, CSRF origin check, rate limiter, proxy trust |
+| `test_security.py` | 40 | CSRF origin check, token parsing and comparison, the shared rate limiter and its in-process fallback, proxy trust, the debug guard |
 | `test_nvd_client.py` | 48 | date windowing, normalisation, rate-limit and 403 handling |
 | `test_http_retry.py` | 32 | the one retry policy: backoff, `Retry-After`, deadlines, what retries |
-| `test_osv_client.py` | 41 | zip parsing, CWE and keyword filters, load lock, cache-path validation |
-| `test_ui_e2e.py` | 62 | the real UI in a browser — *optional*, see below |
-| `test_cache.py` | 22 | SQLite lifecycle, migrations, the v4 id backfill |
-| `test_doc_sync_tools.py` | 34 | the two doc generators: rewrite, `--check`, alignment, failure paths |
-| `test_jobs.py` | 31 | job lifecycle, orphan recovery, owner liveness, error redaction, pruning |
-| `test_ghsa_client.py` | 31 | `gh` invocation, cursor pagination, `Link` parsing |
+| `test_osv_client.py` | 54 | normalisation, download cap, ingest as a diff, the compression dictionary, keyword tags, paged newest-first queries, the stale-index fallback, a read across an ingest |
+| `test_ui_e2e.py` | 65 | the real UI in a browser — *optional*, see below |
+| `test_cache.py` | 21 | advisories and AI verdicts in PostgreSQL: upserts, batched reads, fingerprinted verdicts across categories |
+| `test_doc_sync_tools.py` | 34 | the module-map, bug-class and testing-doc generators: rewrite, `--check`, alignment, failure paths |
+| `test_jobs.py` | 51 | job lifecycle, orphan reconciliation by heartbeat across processes, error redaction, pruning, queue depth |
+| `test_ghsa_client.py` | 32 | `gh` invocation, cursor pagination, `Link` parsing |
 | `test_generate_cwe_catalog.py` | 24 | generated Python compiles, and XML attributes cannot inject code |
 | `test_docs.py` | 21 | doc/code agreement: quoted numbers, routes, env vars, links, counts |
-| `test_deployment.py` | 30 | Dockerfile, compose, entrypoint and run.sh: the bind the image declares, the user it drops to, head parity |
-| `test_cleanup_stays_clean.py` | 46 | the fixes no revert can reach: dead code gone, extractions callable, caches consulted |
+| `test_deployment.py` | 48 | Dockerfile, compose, entrypoint and run.sh: compose's own `db` service, refusing to start without `DATABASE_URL`, `*_FILE` secrets, the user it drops to, exact pins, head parity |
+| `test_cleanup_stays_clean.py` | 50 | the fixes no revert can reach: dead code gone, extractions callable, caches consulted |
 | `test_records.py` | 16 | the shared per-record guard: one bad advisory costs one advisory |
 | `test_cvss.py` | 12 | v3.0/3.1 base scores against spec vectors |
 | `test_epss_client.py` | 23 | batching, malformed responses |
-| `test_openapi.py` | 21 | spec/route agreement, and real responses against the schemas |
-| `test_config.py` | 8 | `.env` parsing, `DATA_DIR`, numeric knobs |
+| `test_openapi.py` | 22 | spec/route agreement, and real responses against the schemas |
+| `test_config.py` | 9 | `.env` parsing and its quirks, loaded before any module derives a constant from it |
 | `test_query_filters.py` | 9 | shared published/affects/severity predicates |
 | `test_frontend_js.py` | 33 | runs every `tests/*.js` under node |
+| `test_db.py` | 32 | the test runner never reaches the `.env` database, transactions, migrations: idempotent, checksummed, refused when edited, applied once by two instances booting together |
+| `test_crypto.py` | 23 | AES-256-GCM bound to its row, `VULNSIGHT_SECRET_KEY` validation, scrypt hashing and rehash, token hashing |
+| `test_accounts.py` | 26 | users, sign-in that costs the same for an unknown account, sessions, API tokens |
+| `test_ai_store.py` | 27 | providers, encrypted keys in rotation order, the read cache, cooldowns that are never shortened |
+| `test_admin.py` | 43 | every `modules.admin` command, and `import-legacy` from each shipped SQLite schema and the cooldown file |
+
+## The database the suite runs against
+
+Every piece of state the app keeps lives in PostgreSQL, so most of the suite
+needs a real server. `tests/pgtest.py` provides one:
+
+- **`VULNSIGHT_TEST_DATABASE_URL`**, when set, names a server — any database
+  on it — whose role may `CREATE DATABASE`. Use it in CI, or to point at a
+  server you already run.
+- **Otherwise a Docker container**, `vulnsight-test-postgres`
+  (`postgres:18-alpine`, published on `127.0.0.1:55432`), is started on first
+  use and left running, so the next run does not pay for it again.
+
+Each test process creates its own database, `vulnsight_test_<pid>_<random>`,
+migrates it once and drops it at exit, so concurrent runs — the nested suites
+`tools/revert_checks.py` and `test_cleanup_stays_clean.py` start — never share
+state. Between tests every table is truncated and every in-process cache that
+mirrors one is cleared.
+
+**The suite cannot reach the database in `.env`.** `config.load_dotenv()` runs
+at import, so a developer's `.env` — which usually holds the production
+connection string — is in `os.environ` before any test can intervene.
+`modules/db.py` therefore ignores `DATABASE_URL` whenever `unittest` or
+`pytest` is loaded, and uses only what the harness names. Without that guard
+a test run would truncate production tables; `test_db.py` asserts it.
+
+**There is no silent skip.** A database test that cannot reach a server fails,
+with the two options above in the message. A test that skips itself when its
+dependency is missing is a test that can no longer fail, and a suite that
+reports green because nothing ran is worse than one that reports red.
 
 ## Frontend helper tests (node)
 
@@ -60,11 +98,20 @@ a third-party dependency and it **skips itself** unless both pieces are present:
 ```bash
 pip install -r requirements-dev.txt
 playwright install chromium          # or rely on a system Chrome
-.venv/bin/python -m unittest discover -s tests    # the 62 e2e tests join in
+.venv/bin/python -m unittest discover -s tests    # the 65 e2e tests join in
 ```
 
-Verified by hiding the import: `unittest discover` reports
-`Ran 927 tests` / `OK (skipped=48)`, and every other test still runs.
+Hiding the import makes every class in that module report itself skipped,
+and every other test still runs.
+
+The browser tests need the same PostgreSQL as the rest of the suite, and for
+the same reason: the page is only served to a signed-in browser. Each class
+serves the real app in-process against pgtest's throwaway database, creates
+an account there, and signs in through the real `/login` form before its
+first test — so the sign-in path is exercised on every run, not only by the
+group written for it. The developer's `.env` is pinned out (no API token, no
+`Secure` cookie, no rate limit), and scrypt runs at a test cost rather than
+the production 128 MiB per hash.
 
 It exists because `static/app.js` decides what the user *believes* — which
 advisories are hidden, which verdict belongs to which advisory, and when real
@@ -81,7 +128,9 @@ test corresponds to a defect that actually shipped:
 | `TestRecentSearches` | no duplicate entries, signature-keyed rows, restore reapplies filters |
 | `TestAccessibility` | exactly one `<h1>`, labelled containers expose their label, the mobile panel takes and traps focus |
 | `TestFocusSurvivesARerender` | a per-card retry keeps focus and scroll position instead of dropping to `<body>` |
-| `TestAuthGateTrapsFocus` | the gate opens through the real path, inerts the background, and traps Tab and Shift+Tab |
+| `TestSignIn` | signing in returns to the page that asked, signing out closes the page again, and a session that ends under an open page sends it back through sign-in rather than failing in place |
+| `TestTopbarLayoutHolds` | the wordmark never paints under the status pills, is never cut off where it is shown, and is still announced in full where it is clipped; a disabled action loses its warning colour — asserted on geometry, because every property was right while the text ran underneath a badge |
+| `TestNothingLeaksToTheWindow` | `app.js` defines nothing on `window`; it is one strict-mode IIFE, and its top-level names are the first things that would appear if the wrapper went |
 | `TestTheComboboxSaysWhatEnterWillDo` | a match is highlighted before any key is pressed, and the "no matches" row is not announced as an option |
 | `TestToastsShareOneLiveRegion` | every toast lands in one named live region, so two at once do not compete |
 | `TestTheOpeningScreenIsTheTaxonomy` | every class is offered, the map and the rail cannot disagree, and picking one keeps focus on the tile |
@@ -98,11 +147,11 @@ style preference. A `.cat { display: grid }` rule beat the UA stylesheet's
 **changed nothing on screen** — while a property-based assertion stayed green.
 One declaration does that work -- `[hidden] { display: none !important; }` --
 because the UA stylesheet's own version loses to any rule with a class
-selector, and several components set display (`.combo-list` is flex,
-`.auth-gate` is flex, `.cat` is grid). Delete it and the CWE popup stays
-painted with `hidden=true` on it, and the auth scrim covers the whole app
-permanently. `tests/test_frontend_js.py` guards the rule in milliseconds and
-a revert check proves the guard bites.
+selector, and several components set display (`.combo-list` is flex, `.cat`
+is grid). Delete it and the CWE popup stays painted with `hidden=true` on it,
+over the controls beneath it, and the class filter goes back to hiding rows
+nobody can see disappear. `tests/test_frontend_js.py` guards the rule in
+milliseconds and a revert check proves the guard bites.
 
 Also useful: each test declares expected console noise via
 `self.tolerated_errors`; anything else fails the test, so a stray JS exception
@@ -184,10 +233,14 @@ blocks 700 lines apart.
 python tools/design_audit.py --out /tmp/shots
 ```
 
-Starts the app, drives a real browser across seven viewport/theme states,
+Starts the app, drives a real browser across nineteen viewport/theme states,
 and measures text contrast against the painted background, tap-target sizes,
 keyboard focus visibility, horizontal overflow and console errors. It exits
 non-zero when something fails, and writes screenshots and `report.json`.
+The app it starts runs on the same throwaway PostgreSQL as the suite, never
+the database in `.env`, and the audit signs in with an account it creates
+there, so the signed-in states are measured as a user sees them
+([details](design.md#what-is-measured-and-where)).
 
 A screenshot proves a page rendered; it does not prove the page is any good,
 and a reviewer eyeballing one gets contrast wrong almost every time. Three
@@ -221,7 +274,7 @@ not test the broken behaviour.
 .venv/bin/python tools/revert_checks.py cooldown   # one, by label
 ```
 
-For each of 223 named bugs it re-introduces the bug in the working tree, runs the
+For each of 257 named bugs it re-introduces the bug in the working tree, runs the
 test module that should notice, and requires the suite to go **red**, then
 restores the file. A revert that leaves the suite green means that fix is not
 covered, whatever any summary claims. It runs in a disposable copy of the tree, so your checkout is never
