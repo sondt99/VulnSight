@@ -87,7 +87,7 @@ class TestAdvisories(PgTestCase, unittest.TestCase):
         normalises whitespace; the AI verdict fingerprint and several exports
         are built from records read back out of this table, so a reordered
         record is a different record to them."""
-        record = {"advisory_id": "GHSA-order", "zeta": 1, "summary": "Trần — ü",
+        record = {"advisory_id": "GHSA-order", "zeta": 1, "summary": "Trần … ü",
                   "alpha": {"b": 2, "a": 1}, "mid": [3, 1, 2]}
         cache.upsert_advisories([record])
         got = cache.get_advisories(["GHSA-order"])["GHSA-order"]

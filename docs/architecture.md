@@ -9,10 +9,10 @@ reason the standard library cannot cover:
 |---|---|
 | Flask (+ click) | the web layer |
 | `psycopg[binary]` | the PostgreSQL driver. Every piece of state lives in the database, so this is not optional |
-| `psycopg-pool` | keeps connections open between requests. Against a hosted database a fresh TLS connection costs several hundred milliseconds — more than the query |
+| `psycopg-pool` | keeps connections open between requests. Against a hosted database a fresh TLS connection costs several hundred milliseconds, more than the query |
 | `cryptography` | AES-256-GCM for the AI provider keys stored in the database. The standard library has no authenticated cipher |
 
-Everything else — HTTP clients, JSON, zip, zlib, scrypt, threading — is
+Everything else (HTTP clients, JSON, zip, zlib, scrypt, threading) is
 stdlib. That is a deliberate constraint: this is a tool an operator should be
 able to read end to end before pointing it at their credentials.
 
@@ -72,36 +72,36 @@ tools/
 ```
 
 Every Python module is importable without Flask. `search_service.run_search()` is the
-whole product, callable from a script — see [API](api.md#using-the-modules-directly).
+whole product, callable from a script; see [API](api.md#using-the-modules-directly).
 A script that touches state needs `DATABASE_URL`, exactly as the server does.
 
 ## Request lifecycle
 
 `create_app()` loads `.env`, applies any pending migration, and fails the
-jobs whose owning process has stopped heartbeating — all before the first
+jobs whose owning process has stopped heartbeating, all before the first
 request. A missing `DATABASE_URL` stops it there, with the reason.
 
 Then four guards run before every request, in registration order, which
 Flask makes load-bearing:
 
-1. **CSP nonce** — a fresh nonce per response for the inline scripts. First,
+1. **CSP nonce**: a fresh nonce per response for the inline scripts. First,
    so a response that a later guard short-circuits still carries a valid
    `script-src` rather than `'nonce-'`.
-2. **CSRF** — `POST` / `PUT` / `PATCH` / `DELETE` must look same-origin
+2. **CSRF**: `POST` / `PUT` / `PATCH` / `DELETE` must look same-origin
    (`Origin`, else `Referer`, plus `Sec-Fetch-Site`; `VULNSIGHT_PUBLIC_HOST`
    for proxies). The sign-in and sign-out forms go through it like every
    API call.
-3. **Auth** — signing in is mandatory. A request passes with a session cookie
+3. **Auth**: signing in is mandatory. A request passes with a session cookie
    that maps to an unexpired session of an active user, or with a bearer
    token (`X-VulnSight-Token` or `Authorization: Bearer`) that matches
    `VULNSIGHT_API_TOKEN` in constant time or a live row of `api_tokens`.
    Only three endpoints are public: static files, `/login`, and
-   `/api/v1/meta`, which container healthchecks poll. Everything else —
-   including an endpoint added later and an unknown path — is guarded until
+   `/api/v1/meta`, which container healthchecks poll. Everything else,
+   including an endpoint added later and an unknown path, is guarded until
    someone lists it as public. A refused `/api/` call gets `401` JSON; a
    refused page is redirected to `/login?next=<the page>`. If the database
    cannot answer the question, the answer is `503`, never a pass.
-4. **Rate limit** — after auth on purpose: the other order let an
+4. **Rate limit**: after auth on purpose: the other order let an
    unauthenticated caller spend the operator's bucket and lock them out with
    `429` while every one of its own requests was a `401`. `POST` only;
    `/search` and `/jobs` share one bucket, `/ai/classify` and `/ai/test`
@@ -136,27 +136,27 @@ The CSP shapes the frontend more than any other header; see
 1. **Parse and validate** (`parse_search_query`). Bounded string lists, canonical
    `cwe:<id>` folding, ecosystem/severity/type/date validation. A category is
    either a curated class or a CWE that MITRE actually defines.
-2. **Resolve CWEs** — union of each target's `core` (+ `extended`), de-duplicated,
+2. **Resolve CWEs**: union of each target's `core` (+ `extended`), de-duplicated,
    order preserved.
-3. **Fetch, sequentially per source** — GHSA → OSV → NVD → OSV-native. Sources
+3. **Fetch, sequentially per source**: GHSA → OSV → NVD → OSV-native. Sources
    run one after another; wall-clock is the sum. Each truncates to `max_results`
    internally, so up to `4 × max_results` records reach the merge.
-4. **Merge** (`merge_advisories`) — union-find over the full identifier set
+4. **Merge** (`merge_advisories`): union-find over the full identifier set
    (`advisory_id`, `cve_id`, `ghsa_id`, `osv_id`, `aliases`). GHSA wins as the
    base record; every source's snapshot is kept under `source_records`, severity
    and CVSS are kept per source, and the highest of each is promoted.
-   `published_at` is the *base advisory's* own date — promoting the earliest
+   `published_at` is the *base advisory's* own date: promoting the earliest
    across sources backdated a 2026 advisory to its 2021 CVE.
-5. **Re-filter** — `published` / `affects` / `severity` are enforced again, so a
+5. **Re-filter**: `published` / `affects` / `severity` are enforced again, so a
    fuzzier server-side filter cannot leak rows through. The test runs against
    *each source's* record, not the merged one: the merge promotes the highest
    severity, so filtering the merged value would drop a `high` GHSA advisory the
    moment NVD called the same CVE `critical`. Adding a source never subtracts
    results.
-6. **Sort, truncate, enrich** — in that order for non-EPSS sorts, which keeps
+6. **Sort, truncate, enrich**: in that order for non-EPSS sorts, which keeps
    EPSS to one batched request instead of one per 100 pre-truncation records.
    Sorting *by* EPSS necessarily enriches before sorting.
-7. **Persist and label** — upsert into `advisories`, attach CWE labels, and
+7. **Persist and label**: upsert into `advisories`, attach CWE labels, and
    attach a cached AI verdict **only if every requested category has a fresh
    one**. A partial cache hit is never presented as a finished decision. The
    write and the verdict read are best-effort: a database that refuses either
@@ -169,8 +169,8 @@ The browser code is written in one place and served from another:
 
 | Written in | Served as | By |
 |---|---|---|
-| `frontend/src/*.ts` — strict TypeScript | `static/app.js`, one IIFE, not minified | esbuild |
-| `frontend/styles/app.css` — Tailwind v4 | `static/style.css`, minified | the Tailwind CLI |
+| `frontend/src/*.ts` (strict TypeScript) | `static/app.js`, one IIFE, not minified | esbuild |
+| `frontend/styles/app.css` (Tailwind v4) | `static/style.css`, minified | the Tailwind CLI |
 | `@fontsource-variable/*` (npm) | `static/fonts/*.woff2`, five variable fonts | copied |
 
 `npm run build` (`frontend/build.mjs`) writes all three. Tailwind finds the
@@ -185,10 +185,10 @@ it. What committing costs is drift between the sources and what is served,
 and `npm run build:check` exists for that: it builds into a temporary
 directory and fails, naming the files, if any committed one differs. Editing
 the UI therefore means editing `frontend/`, running `npm run build`, and
-committing both — never editing `static/app.js` or `static/style.css` by hand
+committing both, never editing `static/app.js` or `static/style.css` by hand
 (the bundle says so in its first line).
 
-`npm run typecheck` is the only place the types are enforced — esbuild strips
+`npm run typecheck` is the only place the types are enforced: esbuild strips
 them without checking. `tsconfig.json` is `strict` with
 `noUncheckedIndexedAccess`, so an array index or a record lookup is
 `T | undefined` until the code proves otherwise. `npm run check` runs the
@@ -197,7 +197,7 @@ type-check, eslint, stylelint, the node unit tests and `build:check` in one go.
 ### At runtime
 
 `templates/index.html` renders everything that does not change during a
-visit — the query controls, the class checkboxes under their groups — and
+visit (the query controls, the class checkboxes under their groups) and
 hands the rest over once, in `window.BOOT` (classes, popular packages per
 ecosystem, OSV support, whether AI is configured, the per-request AI call
 budget, and the history namespace). The CWE catalog is not inlined: the
@@ -208,15 +208,15 @@ The page is only ever served to a signed-in browser, so an API call that comes
 back `401` means the session ended under the page. The bundle parks the query
 on screen in `sessionStorage`, sends the browser through `/login` with the
 current page as `next`, and puts the query back when it returns. Signing out
-is a form that `POST`s to `/logout` — a state change the CSRF guard can see,
+is a form that `POST`s to `/logout`, a state change the CSRF guard can see,
 not a link. A page restored from the back/forward cache is not requested
 again, so it stays hidden until a fetch confirms the session is still live.
 
 `main.ts` is the controller and the only module that holds state or wires
-events. The rest are pure — `finder.ts` (catalog and ranking), `history.ts`,
+events. The rest are pure: `finder.ts` (catalog and ranking), `history.ts`,
 `queue.ts` (ordering, staleness, the AI call estimate, CSV rows), `text.ts`
 (escaping, safe URLs, CSV cells) and `render.ts` (HTML strings, every value
-through `esc()` or `safeUrl()`) — so the node tests import them directly
+through `esc()` or `safeUrl()`), so the node tests import them directly
 rather than lifting functions out of a shipped file. `dom.ts` holds the
 element-lookup, toast and fetch helpers; `$()` throws on a missing element, so
 an id the template drops fails loudly, and `tests/test_app.py` checks every id
@@ -248,16 +248,16 @@ this response's nonce, and a style may not be inline at all
   as files in `static/fonts/`, and the templates preload the ones their first
   paint needs.
 - **No inline style, anywhere.** A `<style>` block or a `style="…"` attribute
-  — in a template or in an HTML string a renderer builds — is dropped by the
+  (in a template or in an HTML string a renderer builds) is dropped by the
   browser without a word. Styling goes through classes compiled from
   `app.css`; Tailwind's arbitrary values (`max-w-[48ch]`) are fine, because
   they compile into `style.css` too. Setting a property from script
   (`el.style.visibility`) is not markup and is allowed; the back/forward-cache
   guard is the one place that does it.
 - **No inline handlers.** An `onclick="…"` would be refused; events are
-  delegated from `main.ts`. The inline scripts the templates do need — the
+  delegated from `main.ts`. The inline scripts the templates do need (the
   theme applied before first paint on both pages, and `window.BOOT` on the
-  index — carry the nonce minted for that response.
+  index) carry the nonce minted for that response.
 
 The colours are custom properties (`--vs-*`) on `:root`, redefined for dark
 mode; `app.css` clears Tailwind's default palette, type scale, radii and
@@ -268,8 +268,8 @@ what it is: [Design](design.md).
 
 Everything lives in the PostgreSQL database named by `DATABASE_URL` (14 or
 newer). Nothing is written to local disk, so any number of processes on any
-number of hosts — gunicorn workers, containers, a laptop running the admin CLI
-— share one consistent view. One table per kind of record, never a generic
+number of hosts (gunicorn workers, containers, a laptop running the admin CLI)
+share one consistent view. One table per kind of record, never a generic
 key/value table, so the schema alone says what the application keeps:
 
 | Table | Holds |
@@ -304,7 +304,7 @@ Two type choices that look arbitrary and are not:
 `modules/schema.py` is an append-only list. `db.migrate()` runs each pending
 migration in its own transaction under a transaction-scoped advisory lock, so
 two instances booting together cannot both apply version *N*. Postgres DDL is
-transactional, so a migration lands completely or not at all — there is no
+transactional, so a migration lands completely or not at all: there is no
 half-applied schema to repair by hand. The SHA-256 of each migration's SQL is
 recorded when it runs, and a database that ran a different body for a shipped
 version refuses to start: editing a shipped migration silently forks the schema
@@ -318,7 +318,7 @@ The SQLite version this replaced had four migrations and a lesson worth
 keeping: its v3 renamed the id column but not the copy of the id inside the
 stored JSON, so records read back had no id and the AI batch keyed every result
 by `""`. `python -m modules.admin import-legacy` reads every one of those old
-schema versions and restores the id into the JSON as it copies — see
+schema versions and restores the id into the JSON as it copies; see
 [Operations](operations.md#upgrading-from-the-sqlite-version).
 
 ## Designed for a remote database
@@ -334,17 +334,17 @@ data layer is shaped around counting round trips:
   use only if it has sat unused for 30 s (`IDLE_PROBE_SECONDS`), long enough
   for a server or middlebox to have dropped it, or if a zero-timeout poll of
   its socket shows the server has hung up on it (a restart, an idle timeout,
-  `pg_terminate_backend`) — a syscall, not a round trip. Probing on every
+  `pg_terminate_backend`), a syscall, not a round trip. Probing on every
   checkout would double the cost of every query.
 - **Autocommit for single statements.** A transaction costs a `BEGIN` and a
-  `COMMIT` round trip around the statement — measured at 126 ms against 45 ms
+  `COMMIT` round trip around the statement, measured at 126 ms against 45 ms
   for the same `SELECT 1` on a hosted database. Every lookup on the request
   path goes through `db.autocommit()`; `db.connection()` is for statements
   that must land together.
 - **One statement per rate-limit decision.** Lock, prune, count and insert
   run inside the `rate_limit_hit()` function (migration 2, rewritten in
   migration 3 so that a call deletes only its own key's expired rows and
-  prunes other keys' with `SKIP LOCKED` — pruning the whole scope under a
+  prunes other keys' with `SKIP LOCKED`; pruning the whole scope under a
   per-key lock deadlocked under load). Done client-side it was five round
   trips, ~190 ms, on every search and classify request.
 - **Unchanged advisories are not rewritten.** The upsert skips a row whose
@@ -352,7 +352,7 @@ data layer is shaped around counting round trips:
   leaves no dead tuples behind; `fetched_at` is when the content last changed.
 - **Batched reads and writes.** Advisories are read by id as one array
   parameter (`= ANY(%s)`), cached verdicts for every category in one query,
-  and upserts are pipelined with `executemany` — one round trip per batch,
+  and upserts are pipelined with `executemany`: one round trip per batch,
   not per record.
 - **Short in-process caches** for the reads made on every request: the
   session or token lookup and the active AI provider are cached for 30 s
@@ -371,7 +371,7 @@ to the next. See [Operations](operations.md#hosted-postgresql).
 ## When the database fails
 
 A database that is down, frozen or stuck on a lock must cost a request a few
-seconds, not a server thread for as long as the outage lasts — eight threads
+seconds, not a server thread for as long as the outage lasts: eight threads
 waiting on nothing also stall the routes that never touch the database.
 `modules/db.py` bounds every wait:
 
@@ -389,8 +389,8 @@ IN DATABASE` for a role that does not own its database) rather than a `SET`
 per session, because through PgBouncer's transaction pooling a session `SET`
 lands on whichever backend ran it. The OSV ingest and migrations lift them for
 their own transaction (`db.long_transaction()`, `SET LOCAL`). The reply
-deadline covers what the server cannot: a frozen server — a paused container,
-a backend stuck on a hung disk — never enforces its own timeout, and its
+deadline covers what the server cannot: a frozen server (a paused container,
+a backend stuck on a hung disk) never enforces its own timeout, and its
 kernel keeps acknowledging packets, so no TCP timeout fires either.
 
 - **Circuit breaker.** After a checkout fails to get a connection at all
@@ -408,7 +408,7 @@ kernel keeps acknowledging packets, so no TCP timeout fires either.
   first request succeeded 3 s after the database was back, against 27 s with
   the library default.
 - **Dead siblings are cleared.** A connection that dies under its statement
-  opens nothing — after a quick restart the server is already back — but
+  opens nothing (after a quick restart the server is already back) but
   every idle connection is checked in the background before it is handed
   out. With the hung-up check above, a database restart no longer costs
   each process one failed request per pooled connection.
@@ -416,7 +416,7 @@ kernel keeps acknowledging packets, so no TCP timeout fires either.
   `heartbeat_at` on its in-flight jobs alone, and retries recording a job's
   end for ~30 s. A job whose end could not be recorded leaves the in-flight
   set, stops being heartbeated, and is failed by the next poll once its
-  heartbeat is 90 s old — by its own process too.
+  heartbeat is 90 s old, by its own process too.
 
 ## Known limits
 
@@ -425,20 +425,20 @@ Written down rather than discovered later:
 - **Sources are fetched sequentially.** Wall-clock is the sum, and NVD without an
   API key dominates it (~6.5 s per CWE).
 - **Truncation is per source, before the merge.** So sorting by something no
-  source can order upstream (risk, EPSS) ranks the page you fetched — from
-  GHSA, the newest `max_results` by publication — not the corpus. The response
+  source can order upstream (risk, EPSS) ranks the page you fetched (from
+  GHSA, the newest `max_results` by publication), not the corpus. The response
   says so when it matters, i.e. when GHSA returned a full `max_results` page;
   below that GHSA returned everything there was. "Oldest first" is honoured by
   GHSA but ignored by OSV/NVD.
 - **A job runs in the process that accepted it.** Job rows are shared, so any
   process can answer a poll, and a job nothing heartbeats any more is
-  reported failed by whichever process notices — but the work itself is not
+  reported failed by whichever process notices, but the work itself is not
   handed over. See [API → jobs](api.md#limits-worth-knowing-before-you-build-on-this).
 - **Sign-out, revocation and account changes take up to 30 s to reach other
   processes.** The session/token lookup is cached per process; the process
   that served the change forgets at once, the others when their entry expires.
   The same holds for an AI provider or key changed with the admin CLI.
-- **The first search of an OSV ecosystem ingests it on the request path** —
+- **The first search of an OSV ecosystem ingests it on the request path**:
   for npm, a ~220 MB download and a quarter of a million rows. Run
   `python -m modules.admin osv refresh` ahead of time to keep that off a
   user's request.

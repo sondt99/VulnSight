@@ -9,7 +9,7 @@ CVE ↔ GHSA ↔ OSV alias graph. A record found in more than one source is tagg
 | **GHSA** | server-side | 1 request per 100 results, CWE-count independent | the primary browse engine; any ecosystem |
 | **NVD** | server-side | **1 request per CWE**, ~6.5 s apart without an API key | CVSS v3/v4 vectors, CPE, KEV flags |
 | **OSV** | in the database | one bulk zip per ecosystem per day, ingested into PostgreSQL; then indexed queries | breadth; needs a specific ecosystem |
-| **OSV native** | none — there is no CWE | same ingest, keyword tags computed at ingest | **records with no CWE at all**, only reachable via the AI pass |
+| **OSV native** | none (there is no CWE) | same ingest, keyword tags computed at ingest | **records with no CWE at all**, only reachable via the AI pass |
 
 ## GHSA
 
@@ -43,8 +43,8 @@ trimming.
 
 ## OSV
 
-OSV's REST API is package-centric — it has no CWE filter and no "everything in
-an ecosystem" listing — so the tool takes OSV's per-ecosystem bulk export,
+OSV's REST API is package-centric: it has no CWE filter and no "everything in
+an ecosystem" listing, so the tool takes OSV's per-ecosystem bulk export,
 `{ecosystem}/all.zip`, and indexes it in PostgreSQL itself. Sizes are **not**
 uniform:
 
@@ -56,16 +56,16 @@ uniform:
 
 ### Ingest
 
-1. **Download** — streamed in 1 MB chunks into a temporary file, never into
+1. **Download**: streamed in 1 MB chunks into a temporary file, never into
    memory, and refused past 512 MB so a broken or hostile upstream cannot fill
    the disk. Each zip member is inflated with a 64 MB cap, which bounds a
    decompression bomb. A response that is not a valid zip is rejected before
    anything is written, so a bad download never replaces an index that works.
-2. **Normalize** — each record into the same shape as a GHSA advisory, with
+2. **Normalize**: each record into the same shape as a GHSA advisory, with
    the columns a search filters on pulled out beside it: the record's CWE ids,
-   whether it is *native* (no GHSA id and no CWE — reachable only through the
+   whether it is *native* (no GHSA id and no CWE, reachable only through the
    AI path), and which bug-class keywords its text contains.
-3. **Write** — into `osv_records`, in **one transaction** under a
+3. **Write**: into `osv_records`, in **one transaction** under a
    per-ecosystem advisory lock. Nothing is visible to a search until the
    refresh commits, and two processes refreshing at once do the work once:
    the loser re-checks freshness under the lock and finds it done.
@@ -75,7 +75,7 @@ Three decisions shape that write:
 - **A diff, not a replace.** Each row carries a hash of its content; a refresh
   writes only the rows whose hash changed and deletes the ones OSV dropped.
   OSV changes a few hundred records a day, and deleting and re-inserting all of
-  npm's rows on each refresh left as many dead tuples behind — the table grew
+  npm's rows on each refresh left as many dead tuples behind: the table grew
   by its own size per refresh until vacuum caught up, which on a hosted
   database is storage you pay for.
 - **One compression dictionary per ecosystem.** Each record's JSON is
@@ -89,7 +89,7 @@ Three decisions shape that write:
   and rewrites every row.
 - **Keyword tags are computed at ingest.** The native path used to test every
   CWE-less record's text against the selected classes' keywords on every
-  search — npm alone has ~194k of them, measured at up to 2.7 s per query
+  search: npm alone has ~194k of them, measured at up to 2.7 s per query
   against a hosted database. Each record is now tagged once with every keyword
   any valid class could ask for, and a search is an indexed array overlap.
 
@@ -98,7 +98,7 @@ Three decisions shape that write:
 Matching rows are read newest-first in pages of 500, by keyset pagination on
 `(published, osv_id)`, decompressed, and passed through the shared
 `published` / `affects` / `severity` filters; decoding stops as soon as
-`max_results` rows have passed. Each page is one statement — one round trip —
+`max_results` rows have passed. Each page is one statement (one round trip)
 that also returns the digest of the dictionary its rows were compressed with,
 read in the same snapshot, so a dictionary rebuild that commits mid-query is
 detected and the page re-read rather than decoded with the wrong dictionary.
@@ -113,13 +113,13 @@ implementation it replaced on 330 query cases: 0 mismatches.
 An ecosystem is re-ingested when its index is older than 24 h, when the code's
 keyword list has changed since it was built (each ingest records a fingerprint
 of that list, so tags from an old list are never mistaken for current ones),
-or when a refresh is forced — **Re-download the OSV export for the next
+or when a refresh is forced: **Re-download the OSV export for the next
 search** under the UI's More filters, or
 `python -m modules.admin osv refresh` from cron (see
 [Operations](operations.md#keeping-the-osv-index-fresh)).
 
-If a refresh fails, the existing index is used and the age is logged — a stale
-index beats no index — unless its keyword tags came from a different keyword
+If a refresh fails, the existing index is used and the age is logged (a stale
+index beats no index) unless its keyword tags came from a different keyword
 list, which would answer the native path with wrong rows rather than old ones,
 or the refresh was forced, in which case the failure is reported.
 
@@ -133,7 +133,7 @@ a forced re-download.
 
 ## OSV native
 
-Source-native records — `GO-…`, `RUSTSEC-…`, `PYSEC-…` — that carry **no CWE
+Source-native records (`GO-…`, `RUSTSEC-…`, `PYSEC-…`) that carry **no CWE
 tag** and are therefore invisible to every CWE filter, including this tool's
 primary mechanism.
 
@@ -153,7 +153,7 @@ is ~100 % GHSA. So `GHSA` alone and `GHSA+OSV` usually return nearly the same
 set, at very different cost.
 
 **The genuine win is OSV native.** Roughly 230 Go, 11.7k PyPI and 347 Rust
-records carry no CWE and surface only through the AI path — a live test found 5
+records carry no CWE and surface only through the AI path; a live test found 5
 real XSS issues in Go native records that CWE filtering shows zero of.
 
 **OSV's other populations are out of scope.** Debian, Ubuntu, Alpine, kernel and
@@ -168,7 +168,7 @@ sneak rows past them. Two consequences worth knowing:
 
 - **`affects` is an exact match**, e.g. `org.apache.tomcat:tomcat`. NVD's
   server-side equivalent is a fuzzy keyword search, so the exact post-filter can
-  prune a lot of what NVD returned — a `max_results=100` query may legitimately
+  prune a lot of what NVD returned: a `max_results=100` query may legitimately
   end with a handful of rows.
 - Truncation happens per source **before** the merge, so the boundary of what you
   see is decided per source, not globally.
@@ -180,7 +180,7 @@ result set, batched 100 at a time. When sorting by a non-EPSS field the result
 set is truncated first, which cuts the number of EPSS requests by up to 4× on a
 four-source query. Sorting *by* EPSS necessarily enriches everything first.
 
-An advisory with no EPSS data renders nothing — never a `0.00%`, which would be a
+An advisory with no EPSS data renders nothing, never a `0.00%`, which would be a
 fabricated measurement.
 
 **CVSS.** OSV vectors are parsed locally (`modules/cvss.py`, spec-exact v3.0/v3.1
@@ -206,7 +206,7 @@ against:
 
 The overstatements were not marginal: 351 records went `high` → `critical` and
 122 went `medium` → `critical`. In a tool that decides which vulnerabilities a
-person looks at, that is the expensive direction to be wrong in — `critical`
+person looks at, that is the expensive direction to be wrong in: `critical`
 gets triaged, `unknown` gets checked. So it was removed rather than tuned.
 
 Nothing is lost by that. Measured over the same Go and Maven exports (15,686
@@ -215,7 +215,7 @@ records):
 | Record shape | Count | What it gets |
 |---|---|---|
 | v3 only | 8,875 | the exact v3 score |
-| v4 **and** v3 | 922 | the exact v3 score — v4 used to win here, wrongly |
+| v4 **and** v3 | 922 | the exact v3 score; v4 used to win here, wrongly |
 | v4 only | 1,104 | no score; severity from `database_specific.severity`, which **all 1,104** carry |
 | no CVSS | 4,969 | no score |
 

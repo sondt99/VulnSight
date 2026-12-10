@@ -3,11 +3,11 @@
 A search that includes NVD sleeps ~6.5 s per CWE to stay inside the unauthenticated
 rate limit. With extended CWEs enabled a single query resolves to well over a
 hundred of them, which is minutes of wall clock before any HTTP client's default
-timeout — the request is not slow, it is un-completable. Submitting it as a job
+timeout: the request is not slow, it is un-completable. Submitting it as a job
 lets a script poll a cheap endpoint instead of holding a socket open and hoping.
 
 State lives in PostgreSQL (the ``jobs`` table) rather than in memory. That is
-not for durability of the *work* — the work dies with the process — but for
+not for durability of the *work* (the work dies with the process) but for
 durability of the *fact*: a job orphaned by a restart is still visible, and is
 reported failed rather than leaving a poller waiting on something that will never
 finish.

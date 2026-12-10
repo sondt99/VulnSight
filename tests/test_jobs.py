@@ -1,6 +1,6 @@
 """Tests for the background job store and runner.
 
-The pool is real here — these submit work and wait for it — because the thing
+The pool is real here (these submit work and wait for it) because the thing
 worth testing is that a job actually leaves the request thread, lands in the
 database, and comes back with the right terminal state.
 """

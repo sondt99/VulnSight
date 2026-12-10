@@ -17,8 +17,8 @@ the files live.
 
 VulnSight is a **triage console**, not a dashboard and not a search engine.
 
-An application-security or red-team engineer arrives with one question —
-*"which of these thousands of advisories are actually this bug class?"* — and
+An application-security or red-team engineer arrives with one question:
+*"which of these thousands of advisories are actually this bug class?"*, and
 narrows a corpus of tens of thousands of records down to the handful worth
 reading. Then they spend **real, metered money** (AI classification calls)
 confirming the shortlist.
@@ -26,7 +26,7 @@ confirming the shortlist.
 - **Audience.** AppSec and offensive-security engineers. Technically expert,
   impatient, usually with a terminal open beside the browser. They know what
   CWE-639 means; they do not need it explained.
-- **Primary job.** Decide what to look at next — and never be surprised by
+- **Primary job.** Decide what to look at next, and never be surprised by
   what a click cost.
 - **What failure looks like.** A confident-looking list that quietly omitted
   a source, or an AI pass that spent the budget without saying so.
@@ -41,8 +41,8 @@ The page is built as a register: a ledger of entries, each one a thing to be
 read and judged. Three rules make it one.
 
 1. **Entries are set in a serif.** Advisory titles, bug-class names and the
-   headings over them are Source Serif 4. The tool around them — labels,
-   controls, counts, metadata — is Schibsted Grotesk. A reader tells content
+   headings over them are Source Serif 4. The tool around them (labels,
+   controls, counts, metadata) is Schibsted Grotesk. A reader tells content
    from chrome by face alone, without colour or weight doing the work.
 2. **Ids are mono, and nothing else is.** GHSA, CVE and CWE ids, CVSS vectors
    and version ranges are JetBrains Mono, because they are copied and compared
@@ -84,15 +84,15 @@ to its automatic detection, Tailwind read this page too, and the word
 
 **Severity owns the hue.** Four hues are spoken for by the thing the reader is
 triaging on, so nothing structural is coloured: no accent, no tinted panels.
-A severity value is a *fill* — the 3px bar down a result row, the square
-before the word — and always sits beside the word itself, so colour is never
+A severity value is a *fill*: the 3px bar down a result row, the square
+before the word, and always sits beside the word itself, so colour is never
 the only carrier of the fact. The dark values are lifted, not inverted: a
 fill has to read against a near-black ground.
 
 **`--vs-match` and `--vs-bad` carry two things each:** the AI verdict, and
 whether GitHub and the AI provider are reachable. A reachable source is a
 filled dot and an unreachable one a ring, so the state is a shape as well as a
-hue — red and green are the commonest pair to confuse.
+hue: red and green are the commonest pair to confuse.
 
 **Every text colour clears 4.5:1 on every surface it can sit on**, the
 selected row included. The worst case for each:
@@ -114,9 +114,9 @@ below muted; a faint grey that cannot be read there is not a third step, it
 is a defect with a name.
 
 **Two themes, three blocks.** `:root` holds light. The same values for dark
-are written twice — under `@media (prefers-color-scheme: dark)` for a page
+are written twice: under `@media (prefers-color-scheme: dark)` for a page
 following the system, and under `:root[data-theme="dark"]` for an explicit
-choice — and `tests/test_docs.py` fails if the two drift apart. The theme
+choice, and `tests/test_docs.py` fails if the two drift apart. The theme
 toggle cycles light → dark → following the system, and says which in its
 label. A stored choice is applied by an inline script in `<head>` before the
 first paint, and `<meta name="theme-color">` follows `--vs-ground`.
@@ -134,7 +134,7 @@ prose, inconsistent, often two lines long. A text serif with an optical-size
 axis reads them as sentences at 17px, and setting them in a different face
 from the interface makes each row's subject the first thing the eye lands on
 without bold, colour or size doing it. Bug classes are the same kind of thing
-— names in a classification — so the register shares the face.
+(names in a classification), so the register shares the face.
 
 **Why mono only for ids.** Monospace as texture on small labels is the
 commonest tell of a generated page, and "security tool, terminal heritage" is
@@ -148,7 +148,7 @@ NVD critical". The stylesheet uses proportional figures throughout; nothing
 on the page is a column of digits that needs aligning.
 
 **Self-hosted.** The CSP is `default-src 'self'`, so a font CDN is blocked
-outright — correct for a tool that holds an operator's GitHub and AI
+outright, correct for a tool that holds an operator's GitHub and AI
 credentials. The faces are variable fonts, Latin and Latin Extended subsets,
 copied into `static/fonts/` by `npm run build`. The grotesk and the serif are
 preloaded (about 170 KB, both on the first screen); mono loads when an id
@@ -161,16 +161,16 @@ size outside this table cannot be written.
 
 | Token | Size | Line height | Job |
 |---|---|---|---|
-| `--text-meta` | 12px | 17.6px | metadata, counts, field labels — the floor; nothing a reader must read is smaller |
+| `--text-meta` | 12px | 17.6px | metadata, counts, field labels (the floor; nothing a reader must read is smaller) |
 | `--text-body` | 14px | 21.6px | body, controls, the detail's prose |
-| `--text-title` | 17px | 23.2px | an entry: a row title, a register name — serif |
-| `--text-heading` | 20px | 25.6px | the wordmark, sheet and dialog headings — serif |
-| `--text-detail` | 26px | 32.8px | the selected advisory's title — serif |
-| `--text-display` | 36px | 41.6px | the opening line on the register, once — serif |
+| `--text-title` | 17px | 23.2px | an entry: a row title, a register name, serif |
+| `--text-heading` | 20px | 25.6px | the wordmark, sheet and dialog headings, serif |
+| `--text-detail` | 26px | 32.8px | the selected advisory's title, serif |
+| `--text-display` | 36px | 41.6px | the opening line on the register, once, serif |
 
 The ratios are 1.17, 1.21, 1.18, 1.30 and 1.38: they widen as they climb, so a
 step up reads as a change of rank rather than of size. The two largest steps
-each have one user, and neither is on screen with the other — the display line
+each have one user, and neither is on screen with the other: the display line
 leaves with the register when a search runs. Counting only what is painted,
 the opening screen sets 89 elements at 14px, 53 at 12px, 29 at 17px, one at
 20px and one at 36px; the results view at 1440px sets 123 at 14px, 90 at 12px,
@@ -217,7 +217,7 @@ alone; the subtitle beside it crowded the finder and said what the opening
 screen's heading says. The finder is centred in the space between the other
 two and no wider than 40rem: left-aligned at 36rem it hugged the wordmark and
 left a band of nothing before the status line. Below 640px it takes a row of
-its own — squeezed between the wordmark and Sign out it was 56px wide on a
+its own: squeezed between the wordmark and Sign out it was 56px wide on a
 320px phone, one letter of the query. Between 768px and 1023px the status line
 draws only "● GitHub ● AI": the state words are still read out, the dot's shape
 carries the state, and the width goes to the finder, which was 128px at 768.
@@ -229,12 +229,12 @@ catalog by number, name or community alias. Picking an entry adds a chip; it
 never runs a search. Its panel is as wide as the field, so the two read as one
 control, and it has two states:
 
-- **Empty, with focus:** what the finder covers, and four examples — IDOR,
-  SQL injection, 639, deserialization — each of which searches itself when
+- **Empty, with focus:** what the finder covers, and four examples (IDOR,
+  SQL injection, 639, deserialization), each of which searches itself when
   clicked. An empty field that opened nothing taught nothing.
 - **With text:** the matches in two groups, bug classes and CWEs, the group
   holding the best match first, so Enter still adds the best match and a CWE
-  number still leads with its CWE. What matched is set in bold — weight, not
+  number still leads with its CWE. What matched is set in bold: weight, not
   colour, which belongs to severity. Code, name and note share three columns
   on every row, so the matches read as one register, and a CWE name wraps
   instead of being cut: "Improper Neutralization of Special Elements used in an
@@ -249,10 +249,10 @@ once the field has focus or text, and on touch screens, which have no `/`.
 **The query bar** is one line on a desktop: the selection as chips (with the
 number of CWEs it expands to and, for more than one target, the AI passes it
 will cost per advisory), ecosystem, severity, package, and More filters.
-Then Search — the one filled control, with its shortcut printed on it — and
-Search and classify with AI. The settings a search rarely needs — sources,
+Then Search (the one filled control, with its shortcut printed on it) and
+Search and classify with AI. The settings a search rarely needs (sources,
 the OSV re-download, date window, result count, sort and order, advisory
-type, the bug-class checkboxes and extended CWEs — are in the More filters
+type, the bug-class checkboxes and extended CWEs) are in the More filters
 sheet, and the button names every one that is not at its default, so folding
 them away never hides a setting that changes the result.
 
@@ -264,10 +264,10 @@ is a toggle (`aria-pressed`), and focus stays on the entry clicked. The
 register, the chips and the sheet's checkboxes are three views of one
 selection, and the browser suite fails if they ever disagree.
 
-**Results** replace the register when a search starts — after validation,
+**Results** replace the register when a search starts: after validation,
 so a refused query leaves the page browsing. On the left, the summary
 (count, order, per-source rows, CWEs, warnings), the actions that need a
-result — Classify, Retry, Confirmed only, Export — and the list. A row is
+result (Classify, Retry, Confirmed only, Export) and the list. A row is
 the severity bar, the serif title clamped to two lines, CVSS at the right,
 and one meta line: severity word, id, the first package with its fixed
 version, date, the AI's mark, and a flag only when something exceptional
@@ -281,7 +281,7 @@ verdict (state, confidence as a bar and a number, the model's reason), the
 weakness with CWE names, affected packages with vulnerable ranges and fixed
 versions, CVSS with its vector, EPSS in words ("97.00% chance of exploitation
 in 30 days, higher than 99% of CVEs"), severity per source, the description
-and up to 25 references — of which only http(s) ones lead anywhere. From
+and up to 25 references, of which only http(s) ones lead anywhere. From
 72rem it sits beside the list, sticky under the top bar; below that it is a
 full-screen sheet opened by a row, closed by Back to results or Escape, and
 what it covers is inert.
@@ -356,8 +356,8 @@ the detail appear without sliding or fading. Under
 
 ## Corrections from measuring the rebuild
 
-The rebuild was measured before this page was written — by the audit, by the
-browser suite, and by looking at the audit's screenshots — and each of these
+The rebuild was measured before this page was written (by the audit, by the
+browser suite, and by looking at the audit's screenshots), and each of these
 was a defect on screen, not a preference:
 
 - **The finder on a phone and a tablet:** 56px wide at 320px, 128px at 768px,
@@ -374,7 +374,7 @@ was a defect on screen, not a preference:
   only" label (22px tall), and the id, CVE and reference links in the detail
   (16–22px tall). The links take vertical padding with an equal negative
   margin, so the hit area reaches 24px and the layout does not move.
-- **The finder had no focus ring** — the input is borderless and drew none,
+- **The finder had no focus ring**: the input is borderless and drew none,
   leaving a 1px border shift as the only sign. Its frame now draws a 2px ink
   border: the page's offset ring, tried first, read as a box around a box.
 - **Tabular figures** read as code and spaced punctuation apart: see Type.
@@ -422,8 +422,8 @@ the detail sheet six, because focus is held inside them.
 What each state is checked for:
 
 - **Contrast** below the WCAG AA threshold for the element's own size and
-  weight, against the background actually painted — the stack of ancestors
-  composited, translucent layers included — and with the text's own opacity
+  weight, against the background actually painted (the stack of ancestors
+  composited, translucent layers included) and with the text's own opacity
   applied. Disabled controls are exempt, as WCAG allows.
 - **Targets** under 24px, measured on the real hit area: the wrapping
   `<label>` where there is one, not the 16px checkbox inside it.
@@ -445,13 +445,13 @@ Five cautions are encoded in that script, each learned from a false finding:
 1. `el.focus()` does not put Chrome into `:focus-visible` for a button, so
    probing focus that way reports a correctly styled page as having no rings.
    Tab is the only honest way to ask.
-2. A focus ring often lives on a wrapper — the finder's frame is one — so
+2. A focus ring often lives on a wrapper (the finder's frame is one), so
    checking only `document.activeElement` reports composed controls as bare.
 3. `getComputedStyle` answers in the notation a colour was written in:
    `rgb()` in 0–255, `color(srgb …)` in 0–1, and `oklab()` for Tailwind's
    opacity modifiers. Read by a regex, the second once turned 16:1 text into
    1.17:1, and the third reported the ink text on this rebuild's light top bar
-   (`bg-ground/95`) as 1.22:1 — dozens of failures that were not there. The
+   (`bg-ground/95`) as 1.22:1, dozens of failures that were not there. The
    audit now paints each colour on a canvas and reads the pixel back.
 4. A focus stop is identified by tag, id and text, and the filters sheet's
    class checkboxes have none of those; they counted as one stop until the
@@ -468,7 +468,7 @@ Five cautions are encoded in that script, each learned from a false finding:
 - **Retry asks too.** It re-runs only rows whose pass failed and says how
   many ("Retry 1 failed"), but after the selected classes change it scores
   those rows against the new question, so it goes through the same spend
-  dialog as every other AI call — the toolbar's Retry and the detail's.
+  dialog as every other AI call: the toolbar's Retry and the detail's.
 - **The register is one click from the results and back.** "Bug classes" in
   the result bar opens it without reloading, and "Back to the N results"
   returns to the list as it was, selection included.
@@ -478,7 +478,7 @@ Five cautions are encoded in that script, each learned from a false finding:
 1. **Colour is data.** Severity and the AI verdict own the hues; structure
    stays monochrome.
 2. **Face carries rank.** Serif for entries, grotesk for the tool, mono for
-   ids — and nothing else in mono.
+   ids, and nothing else in mono.
 3. **Cost before click.** Nothing that spends money runs before the reader
    has seen the number.
 4. **Fold controls, never state.** A setting moved out of the way stays named

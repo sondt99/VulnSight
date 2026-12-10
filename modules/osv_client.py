@@ -1,6 +1,6 @@
 """OSV.dev source: bulk export ingested into PostgreSQL, filtered there by CWE.
 
-Why bulk and not the API: the OSV REST API is *package-centric* — you can only
+Why bulk and not the API: the OSV REST API is *package-centric*: you can only
 query by package/commit/purl/id. It has NO CWE filter and no "list everything in
 an ecosystem" browse (POST /v1/query with {"cwe":...} returns "Invalid query").
 So to browse by bug class / CWE the way this tool does, we take OSV's

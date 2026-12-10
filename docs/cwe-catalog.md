@@ -17,14 +17,14 @@ weakness list:
 
 Four tables:
 
-- `NAMES` — every CWE id → official name, **including deprecated ones**, so a
+- `NAMES`: every CWE id → official name, **including deprecated ones**, so a
   historical advisory tag still renders a label instead of a bare number.
-- `ALIASES` — community terms, taken from MITRE's own `Alternate_Terms` plus a
+- `ALIASES`: community terms, taken from MITRE's own `Alternate_Terms` plus a
   small curated table for terms MITRE never spells out. This is why `IDOR` and
   `BOLA` find `CWE-639`: MITRE lists both as alternate terms for it.
-- `ABSTRACTION` — Pillar / Class / Base / Variant / Compound, shown in the picker
+- `ABSTRACTION`: Pillar / Class / Base / Variant / Compound, shown in the picker
   so an umbrella CWE is obvious at a glance.
-- `NON_WEAKNESS` — the Grouping and View ids, which have a name and nothing
+- `NON_WEAKNESS`: the Grouping and View ids, which have a name and nothing
   else. CWE 5.0 renamed `<Categories>` to `<Groupings>`; both spellings are
   read, because a 4.x XML on disk still has to regenerate.
 
@@ -52,9 +52,9 @@ searchable text is **not** duplicated into the HTML.
 
 The consequence that matters: search runs entirely in the browser. Measured at
 a median of **0.2 ms per keystroke**, 0.3 ms at the 95th percentile,
-across 956 rows plus 29 classes — `Catalog.search()` from
+across 956 rows plus 29 classes (`Catalog.search()` from
 `frontend/src/finder.ts`, timed under Node 22 over every prefix of ten typical
-queries — so there is no debounce and no request per keystroke.
+queries), so there is no debounce and no request per keystroke.
 
 ## Ranking
 
@@ -91,18 +91,18 @@ POST /api/search
 This is not just a filter shortcut. A `cwe:<id>` target is a first-class class
 everywhere downstream:
 
-- **Search** — resolves to exactly that CWE.
-- **AI pass** — gets a real prompt built from the CWE's official MITRE name and
+- **Search**: resolves to exactly that CWE.
+- **AI pass**: gets a real prompt built from the CWE's official MITRE name and
   aliases, so the verdict means something. (An earlier design added extra CWEs to
   the query but gave the AI nothing to score them against.)
-- **Verdict cache** — stored under the `cwe:<id>` key like any other class.
-- **OSV-native prefilter** — keywords derived from the CWE's aliases and the
+- **Verdict cache**: stored under the `cwe:<id>` key like any other class.
+- **OSV-native prefilter**: keywords derived from the CWE's aliases and the
   parenthesised short form MITRE puts in many names.
 
 Rules enforced server-side:
 
 - Canonical form only: `cwe:639`. No leading zeros, at most 7 digits, positive.
-- Case-insensitive on input but **folded to one key** — `CWE:639` and `cwe:639`
+- Case-insensitive on input but **folded to one key**: `CWE:639` and `cwe:639`
   become the same category, so a verdict is never computed or cached twice.
 - The id must exist in the MITRE catalog. `cwe:9999999` is rejected with a clear
   400 rather than reaching the model as a class with no definition. Deprecated
@@ -118,20 +118,20 @@ python tools/generate_cwe_catalog.py path/to.xml     # or use a local copy
 python -m unittest discover -s tests -p test_cwe_categories.py   # the invariants
 ```
 
-The generator is deterministic — the same input produces a byte-identical module.
+The generator is deterministic: the same input produces a byte-identical module.
 It splits `Alternate_Terms` like `"Insecure Direct Object Reference / IDOR"` into
 separate searchable terms, and drops an alias already contained in the name
 because it adds nothing to search.
 
 Views and Groupings are read too, into `NON_WEAKNESS`. They are named so an
 advisory tagged with one renders a label instead of a bare `CWE-1340`, and they
-have no abstraction level, which is what keeps them out of the picker —
+have no abstraction level, which is what keeps them out of the picker:
 `picker_catalog()` builds its rows from `ABSTRACTION`. A bucket is not a
 weakness you can search for.
 
 CWE 5.0 renamed `<Categories><Category>` to `<Groupings><Grouping>`, and the
 generator asked for the old path. `findall` on a path that no longer exists
-returns `[]`, which is indistinguishable from "this release has none" — so the
+returns `[]`, which is indistinguishable from "this release has none", so the
 5.0 regeneration dropped all 431 Groupings, kept the 62 Views, wrote the module
 and reported success. An advisory tagged `CWE-1035` rendered as a bare id in the
 UI and in every CSV export. Both spellings are read now, and a catalog with 100
@@ -148,5 +148,5 @@ points at an id MITRE removed or deprecated.
 A new catalog usually changes the OSV keyword index too: every `cwe:<id>` class
 contributes keywords from its name and aliases, and the OSV index records a
 fingerprint of that whole list. After deploying a regenerated catalog, each
-ingested ecosystem is re-ingested on its next OSV search — run
+ingested ecosystem is re-ingested on its next OSV search: run
 `python -m modules.admin osv refresh` to do it ahead of time.

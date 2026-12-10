@@ -36,12 +36,12 @@ def load_dotenv(path: str | None = None) -> None:
 # Loaded here, at import, rather than left to the application entry point.
 #
 # Several modules derive a constant from the environment while *they* are being
-# imported — ai_classifier's timeout, max-tokens and thinking flags. app.py imported those modules and only then
+# imported: ai_classifier's timeout, max-tokens and thinking flags. app.py imported those modules and only then
 # called load_dotenv(), so every one of those constants was computed against an
 # environment the .env had not reached yet. Verified before this change, with
 # `AI_THINKING=on` and `AI_CLASSIFY_TIMEOUT=999` in .env: the variables were set
 # afterwards, but THINKING_ENABLED stayed False and CLASSIFY_TIMEOUT stayed 45.
-# AI_CLASSIFY_WORKERS worked, because it happens to be read at call time — so
+# AI_CLASSIFY_WORKERS worked, because it happens to be read at call time, so
 # the behaviour differed knob by knob, which is worse than a knob that plainly
 # does not exist.
 #

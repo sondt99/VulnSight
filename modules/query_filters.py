@@ -25,8 +25,8 @@ def parse_timestamp(value: str | None) -> datetime | None:
     documented as UTC, while GHSA and OSV send an explicit ``Z``.  Letting
     ``astimezone()`` apply the machine's offset to the naive form would shift
     NVD records by hours and silently drop the ones near a day boundary from
-    every date filter — on a UTC+07 host, the same instant matched from GHSA
-    and missed from NVD.
+    every date filter (on a UTC+07 host, the same instant matched from GHSA
+    and missed from NVD).
     """
     if not value:
         return None

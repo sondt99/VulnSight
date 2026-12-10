@@ -37,7 +37,7 @@ def _groups() -> list[tuple[str, list[tuple[str, dict]]]]:
 
 def _row(key: str, spec: dict) -> str:
     core = ", ".join(spec["core"])
-    extended = ", ".join(spec["extended"]) or "—"
+    extended = ", ".join(spec["extended"]) or "none"
     return f"| `{key}` | `{spec['code']}` | {spec['label']} | {core} | {extended} |\n"
 
 
@@ -51,7 +51,7 @@ def render_tables() -> str:
     reachable = len(resolve_cwes(list(CATEGORIES)))
     out.append(
         f"{reachable} distinct CWEs are reachable through these classes; "
-        "the other ~800 are\nreachable individually — see "
+        "the other ~800 are\nreachable individually; see "
         "[CWE catalog](cwe-catalog.md).\n"
     )
     return "".join(out)

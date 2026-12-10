@@ -6,12 +6,12 @@ from `curl` or a script.
 ## Versioning
 
 Every endpoint answers on two paths: a versioned one under `/api/v1/`, and the
-original unversioned one. **Scripts should use `/api/v1/`** — that is the path
+original unversioned one. **Scripts should use `/api/v1/`**: that is the path
 whose response shape is held stable.
 
-The unversioned aliases — `/api/meta`, `/api/cwes`, `/api/osv/status`,
+The unversioned aliases (`/api/meta`, `/api/cwes`, `/api/osv/status`,
 `/api/search`, `/api/jobs`, `/api/jobs/<job_id>`, `/api/ai/classify`,
-`/api/ai/test`, `/api/openapi.json` — are kept indefinitely, with no
+`/api/ai/test`, `/api/openapi.json`) are kept indefinitely, with no
 deprecation planned. The UI
 still uses them. Both spellings hit the same handler, share the same rate-limit
 bucket, and return byte-identical payloads.
@@ -19,7 +19,7 @@ bucket, and return byte-identical payloads.
 ## Conventions
 
 - `POST` bodies must be a **JSON object** with `Content-Type: application/json`.
-  Anything else is `415` / `400` — this is deliberate, since it blocks
+  Anything else is `415` / `400`; this is deliberate, since it blocks
   cross-origin `text/plain` form posts. A body nested too deeply to decode is
   `400 {"error": "Request body is nested too deeply."}`, and the non-standard
   `Infinity` / `NaN` that Python's parser accepts are refused as numbers
@@ -28,11 +28,11 @@ bucket, and return byte-identical payloads.
   and tracebacks are never returned.
 - `POST` is subject to a same-origin check and to
   [rate limiting](configuration.md#rate-limiting).
-- Every endpoint except `/api/v1/meta` needs credentials — see
+- Every endpoint except `/api/v1/meta` needs credentials; see
   [Authentication](#authentication).
 - Every `/api/` failure is JSON, including ones no handler produced: a wrong
   path is `404 {"error": "No such endpoint."}`, not a Werkzeug HTML page. Pages
-  — everything outside `/api/`, plus `/api/docs` — answer the errors below as
+  (everything outside `/api/`, plus `/api/docs`) answer the errors below as
   one line of `text/plain` instead, since a browser is not a script.
 - Database errors are told apart, because only one kind means "try again":
 
@@ -40,7 +40,7 @@ bucket, and return byte-identical payloads.
   |---|---|---|
   | `503` | `Database unavailable. Try again shortly.` | the database cannot answer now: unreachable, connection pool exhausted, statement or lock timeout, deadlock |
   | `400` | `Invalid input.` | the database refused a value the caller sent, e.g. a NUL byte in a text field |
-  | `500` | `Internal error. See server logs.` | anything else — a bug, logged with its traceback |
+  | `500` | `Internal error. See server logs.` | anything else: a bug, logged with its traceback |
 
   Every database error used to be a `503`, so one NUL byte from an anonymous
   client produced an "outage" and an `ERROR` log line, and a real bug looked
@@ -57,7 +57,7 @@ bucket, and return byte-identical payloads.
 ## Authentication
 
 Signing in is mandatory. Every route needs either a signed-in browser session
-or a bearer token, `GET` routes included — `/api/v1/cwes`, `/api/v1/osv/status`,
+or a bearer token, `GET` routes included: `/api/v1/cwes`, `/api/v1/osv/status`,
 `/api/v1/openapi.json`, `/api/docs` and job polls all answer only to
 credentials. Four things are public, and only four:
 
@@ -68,8 +68,8 @@ credentials. Four things are public, and only four:
 | `POST /logout` | the way out, which must work for a session that has already expired; it is still same-origin-checked, and without a valid session it only clears the cookie |
 | `/static/…` | the stylesheet and icon the sign-in page itself needs; none of the static files is secret |
 
-Anything else — including an endpoint added later, and a path that does not
-exist — is guarded until someone lists it as public in `app.py`.
+Anything else (including an endpoint added later, and a path that does not
+exist) is guarded until someone lists it as public in `app.py`.
 
 **A browser** signs in at [`/login`](#post-login) and sends the
 `vulnsight_session` cookie from then on.
@@ -77,7 +77,7 @@ exist — is guarded until someone lists it as public in `app.py`.
 **A script** sends a token as `X-VulnSight-Token: <token>` or
 `Authorization: Bearer <token>`. Two kinds are accepted:
 
-- **A per-script token** — `python -m modules.admin token create "nightly cron"`
+- **A per-script token**: `python -m modules.admin token create "nightly cron"`
   prints it once. Only its SHA-256 is stored (`api_tokens`), so it cannot be
   read back; `token list` shows each token's label and when it was last used,
   and `token revoke ID` ends it.
@@ -86,7 +86,7 @@ exist — is guarded until someone lists it as public in `app.py`.
   and only revoked by changing it and restarting.
 
 A refused request to `/api/` gets `401 {"error": "Authentication required."}`;
-a refused page — `/api/docs` included, since a person opens it in a browser —
+a refused page (`/api/docs` included, since a person opens it in a browser)
 is redirected to `/login?next=<the page>`. Credential lookups
 are cached for 30 s per process, so a revoked token or a signed-out session can
 keep working on *other* processes for up to that long.
@@ -111,7 +111,7 @@ It is served with an ETag, so `If-None-Match` gets a `304`.
 
 The document is written by hand and verified by machine, which is the only way
 it stays true: `tests/test_openapi.py` fails the build if a route exists with no
-description, if a description exists for no route, if the methods disagree — and,
+description, if a description exists for no route, if the methods disagree, and,
 most usefully, if a **real response from the app** does not validate against the
 schema the document claims for it. A description a generator believes but the
 server does not honour is worse than no description at all.
@@ -120,18 +120,18 @@ Deliberately **not** Swagger UI. Vendoring it means ~1.4 MB of minified
 third-party JavaScript inside a tool whose stated constraint is that an operator
 can read it end to end before pointing it at their credentials, plus relaxing
 `style-src` to `'unsafe-inline'` for the styles it injects at runtime. For eight
-endpoints, neither trade is worth it — and the spec itself is the interoperable
+endpoints, neither trade is worth it, and the spec itself is the interoperable
 artefact, so nothing is lost.
 
 ---
 
 ## `GET /`
 
-The application shell, served only to a signed-in browser — anything else is
+The application shell, served only to a signed-in browser; anything else is
 redirected to `/login?next=/`. Server data is injected into `window.BOOT`:
 popular packages, the curated classes (key, code, group, label, description,
 core, extended, terms), OSV-supported ecosystems, whether AI is configured, the
-AI call budget, and `HISTORY_SCOPE` — the per-account namespace the recent-search
+AI call budget, and `HISTORY_SCOPE`, the per-account namespace the recent-search
 list is stored under (16 hex characters of SHA-256 over the account's id and
 email, so it does not name the account). The signed-in email is rendered into
 the topbar's **Sign out** control, not into `BOOT`.
@@ -150,7 +150,7 @@ browser submits it:
 |---|---|
 | `email` | the account's email, case-insensitive |
 | `password` | |
-| `next` | where to go afterwards. Only a local path is honoured — `//evil.example`, an absolute URL, a backslash or a control character becomes `/` — so the parameter cannot be used as an open redirect. `/logout`, however it is spelled, also becomes `/`: it answers `POST` only, so landing there was a `405` |
+| `next` | where to go afterwards. Only a local path is honoured (`//evil.example`, an absolute URL, a backslash or a control character becomes `/`), so the parameter cannot be used as an open redirect. `/logout`, however it is spelled, also becomes `/`: it answers `POST` only, so landing there was a `405` |
 
 On success: `302` to `next`, with the session cookie (Flask also sends the
 matching `Expires`):
@@ -166,21 +166,21 @@ Only the SHA-256 of the cookie value is stored (`user_sessions`), so reading
 the table does not let anyone impersonate a session.
 
 On failure the form is re-rendered with one message for an unknown email, a
-disabled account and a wrong password alike — `401`, "Incorrect email or
-password." — and all three cost the same scrypt evaluation, so neither the
+disabled account and a wrong password alike: `401`, "Incorrect email or
+password.", and all three cost the same scrypt evaluation, so neither the
 message nor the response time says which emails have accounts. An email with
 whitespace, an invisible character or a second `@` in it is one of those
 failures, before any database lookup.
 
 Only **failed** attempts are rate limited. After `VULNSIGHT_LOGIN_RATE`
 failures (default 10) from one client address within five minutes, every
-attempt from it — the right password included — is `429` with
+attempt from it (the right password included) is `429` with
 `Retry-After: 300`, answered before any password is checked, until the window
 moves on. Successful sign-ins are not counted, so a team behind one proxy
 address is not locked out by signing in. The limit is per address, not per
 account, on purpose: a per-account limit would let anyone lock a colleague out
 by failing ten times with their email. The trade-off is that people sharing an
-address share one failure budget — see
+address share one failure budget; see
 [rate limiting](configuration.md#rate-limiting).
 
 Accounts are created with `python -m modules.admin user add EMAIL`; there is no
@@ -191,7 +191,7 @@ other `POST`.
 
 Deletes the session row and the cookie, then redirects to `/login`. A `POST`
 from a form, not a link, so it is a state change the same-origin check can
-see — a cross-site page cannot sign you out.
+see: a cross-site page cannot sign you out.
 
 `/logout` is public, so a `POST` whose session has already expired, or that
 carries no session at all, still clears the cookie and lands on `/login`
@@ -304,18 +304,18 @@ Each result carries `advisory_id`, `ghsa_id`, `cve_id`, `aliases`, `sources`,
 `html_url`, `summary`, `description`, and `ai` when a fresh cached verdict exists
 for **every** requested category.
 
-`source_records` — each contributing source's untouched snapshot — is returned
+`source_records` (each contributing source's untouched snapshot) is returned
 only when the request sets `include_source_records`. It is about 35% of the
 response by size (measured over 500 cached rows: 2.91 MB against 1.89 MB) and
 is useful for auditing how a row was merged, not for displaying it.
 
-`cvss_score` is `null` when the advisory's only vector is CVSS v4.0 — v4 is not
+`cvss_score` is `null` when the advisory's only vector is CVSS v4.0; v4 is not
 scored here, and the reason is in
 [Data sources](data-sources.md). `severity` is still populated for those, from
 the publisher's own qualitative rating.
 
 `per_source` counts are pre-merge, so they will not sum to `count`. That gap
-used to be unexplainable from the response — a smaller `count` could mean rows
+used to be unexplainable from the response: a smaller `count` could mean rows
 were de-duplicated, filtered, or cut by `max_results`, and a script had no way
 to tell which. `stats` names each stage, so a client can distinguish "these were
 the same advisory reported by two sources" (`after_merge < fetched_total`) from
@@ -323,7 +323,7 @@ the same advisory reported by two sources" (`after_merge < fetched_total`) from
 
 **`truncated` means the *local* pipeline dropped rows to honour `max_results`.
 It does not mean the upstream source has no more.** Each source truncates to
-`max_results` on its own before the merge — GHSA does it server-side — so a
+`max_results` on its own before the merge (GHSA does it server-side), so a
 single-source search almost always reports `truncated: false` even when the
 source holds thousands more. It becomes informative when several sources
 contribute together. There is no cursor: to widen a search, raise `max_results`
@@ -342,7 +342,7 @@ nothing else.
 
 Use it when the query includes NVD. NVD without an API key costs ~6.5 s per CWE
 in rate-limit sleeps, and a class with extended CWEs enabled resolves to well
-over a hundred — minutes of wall clock, past the default timeout of most HTTP
+over a hundred: minutes of wall clock, past the default timeout of most HTTP
 clients. The query is not slow so much as un-completable over one connection.
 
 ```
@@ -356,7 +356,7 @@ Location: /api/v1/jobs/9f3c1ab2e4d5c6b7a8f90123
 
 The query is validated before the job is created, so a malformed request is a
 `400` you get now rather than a job that fails a minute later. Submitting spends
-the **same** rate-limit bucket as `/api/v1/search` — queueing a search costs the
+the **same** rate-limit bucket as `/api/v1/search`: queueing a search costs the
 same upstream budget as running one.
 
 ## `GET /api/v1/jobs/<job_id>`
@@ -375,7 +375,7 @@ same upstream budget as running one.
 }
 ```
 
-`result` appears only on `done`, `error` and `error_status` only on `failed` —
+`result` appears only on `done`, `error` and `error_status` only on `failed`;
 there are no partial results to poll for. `error_status` is what the
 synchronous endpoint would have returned, so a polling client can tell "your
 query is wrong, do not retry" (4xx) from "upstream is unwell, back off"
@@ -397,14 +397,14 @@ Unknown or malformed ids return `404 {"error": "No such job."}`.
   is in-process. Job rows are shared, so polling works from any worker or
   host, but the work only runs where it was submitted and is never handed to
   another process. On a platform that freezes a process once its response is
-  sent (serverless functions), the job stops with it — and is reported failed,
+  sent (serverless functions), the job stops with it, and is reported failed,
   not left hanging, by the heartbeat rule below.
 - **A job whose process is gone is failed, not left `running`.** Liveness is a
   heartbeat, not a PID, because a PID says nothing about a job another
   container accepted: the owning process refreshes `heartbeat_at` on its
   unfinished jobs every 20 s, and a job with no beat for 90 s is marked
   `failed` with `The server running this job stopped while it was in flight;
-  resubmit it.` (`error_status` 503) by whichever process notices first — at
+  resubmit it.` (`error_status` 503) by whichever process notices first, at
   startup, or when someone polls it. A job still queued when that happens is
   never run afterwards, even if its process comes back: the caller has already
   been told to resubmit. A job unfinished three hours after it was created is
@@ -439,7 +439,7 @@ Unknown or malformed ids return `404 {"error": "No such job."}`.
 }
 ```
 
-Advisories must already be in the `advisories` table — run a search first.
+Advisories must already be in the `advisories` table, so run a search first.
 Unknown ids come back in `missing` rather than failing the request.
 
 **Cost:** `len(categories) × len(advisory_ids)` model calls, capped at **500**
@@ -453,7 +453,7 @@ Errors: ``AI not configured: no provider with keys (see `python -m modules.admin
 `Request would issue N AI calls …`
 
 For the first, store a provider and a key with
-`python -m modules.admin ai provider set …` and `ai key add` — see
+`python -m modules.admin ai provider set …` and `ai key add`; see
 [AI classification](ai-classification.md#where-the-keys-live).
 
 ## `POST /api/v1/ai/test`
@@ -478,8 +478,8 @@ reads its index from it, and results and verdicts are written to it. Importing
 `modules.config` loads `.env`, so a `DATABASE_URL` there is picked up; the
 schema must exist, which any server start or `python -m modules.admin migrate`
 takes care of. One trap: `modules/db.py` ignores `DATABASE_URL` whenever
-`unittest` or `pytest` has been imported — that is what keeps the test suite
-off a production database — so a script run under a test runner has no
+`unittest` or `pytest` has been imported; that is what keeps the test suite
+off a production database, so a script run under a test runner has no
 database unless it calls `db.use_database(dsn)` itself.
 
 ```python
@@ -508,8 +508,8 @@ resolve_cwes(["cwe:1321"])      # -> ['1321']
 ```
 
 The AI pass likewise. `classify_batch` is the whole of what
-`POST /api/v1/ai/classify` does — cache lookup, scoring, persistence and
-aggregation — so a script can score a queue without a Flask test client:
+`POST /api/v1/ai/classify` does (cache lookup, scoring, persistence and
+aggregation), so a script can score a queue without a Flask test client:
 
 ```python
 from modules import ai_classifier, config
@@ -526,6 +526,6 @@ for advisory_id, verdict in result["verdicts"].items():
         print(advisory_id, verdict["vuln_type"], verdict["reason"])
 ```
 
-The advisories must already be in the `advisories` table — run a search first;
+The advisories must already be in the `advisories` table, so run a search first;
 unknown ids come back under `missing` rather than failing. It spends real money on the
 same terms as the endpoint.

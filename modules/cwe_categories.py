@@ -264,7 +264,7 @@ CATEGORIES: dict[str, dict] = {
         "label": "Open Redirect",
         "description": (
             "A redirect target is taken from user input without validation, so "
-            "the application forwards victims to an attacker-chosen site — often "
+            "the application forwards victims to an attacker-chosen site, often "
             "the pivot for phishing or for stealing tokens in the URL."
         ),
         "core": ["601"],
@@ -316,7 +316,7 @@ CATEGORIES: dict[str, dict] = {
         "label": "Insufficient Randomness",
         "description": (
             "A value that must be unguessable is generated from a non-crypto PRNG, "
-            "a predictable seed or observable state — tokens, session ids, "
+            "a predictable seed or observable state: tokens, session ids, "
             "password-reset links, nonces."
         ),
         "core": ["330", "338"],
@@ -697,7 +697,7 @@ def cwe_label(cwe_id: str) -> str:
 
 
 def cwe_aliases(cwe_id: str) -> tuple[str, ...]:
-    """Community terms for a CWE ('IDOR', 'BOLA') — what people actually type."""
+    """Community terms for a CWE ('IDOR', 'BOLA'), i.e. what people actually type."""
     return ALIASES.get(normalize_cwe_id(cwe_id), ())
 
 
@@ -705,7 +705,7 @@ def picker_catalog() -> dict:
     """The full CWE catalog in the compact shape the UI's search box consumes.
 
     Deprecated CWEs keep their label (so historical advisory tags still render
-    via :func:`cwe_label`) but are excluded here — they are never a useful
+    via :func:`cwe_label`) but are excluded here: they are never a useful
     search target. Rows are column-oriented to keep the payload small; the
     whole table ships to the browser so the search itself needs no round trip.
     """
@@ -727,7 +727,7 @@ def picker_catalog() -> dict:
     }
 
 
-# Curated, well-known packages per ecosystem — surfaced as pick-from
+# Curated, well-known packages per ecosystem, surfaced as pick-from
 # suggestions in the UI so the package field needs no typing.
 POPULAR_PACKAGES: dict[str, list[str]] = {
     "maven": [

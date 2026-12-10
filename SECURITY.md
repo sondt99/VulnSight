@@ -13,7 +13,7 @@ it further is supported behind TLS, with the settings in
 ## Supported versions
 
 There are no numbered releases. Security fixes land on `main` and apply to the
-latest commit only. Older snapshots are unsupported — including the SQLite
+latest commit only. Older snapshots are unsupported, including the SQLite
 versions before accounts existed, whose only protection off loopback was a
 shared token.
 
@@ -52,14 +52,14 @@ bugs.
    sign-in page, sign-out (a same-origin-checked `POST` that, without a valid
    session, only clears the cookie), static files, and `/api/v1/meta`
    (taxonomy plus two booleans, for healthchecks). Everything else, including
-   routes added later and unknown paths, is refused — the allowlist is four
+   routes added later and unknown paths, is refused; the allowlist is four
    names, not a path prefix. Mutating requests also pass a same-origin check, and searches, AI
    calls and sign-in attempts are rate limited.
 2. **The database is the trust boundary for state.** Whoever can *write* to it
    controls the deployment: they can insert an account with a password hash
    they chose, mint an API token, or change the active AI provider's base URL
    so the app sends the decrypted keys to a server of theirs. That is by
-   design — the admin commands are exactly such writes — and it is why the
+   design (the admin commands are exactly such writes), and it is why the
    role in `DATABASE_URL` must be treated as an administrator credential.
    Whoever can only *read* it (a leaked dump or backup) gets advisory data, AI
    verdicts, account emails, scrypt password hashes, SHA-256 hashes of session
@@ -75,7 +75,7 @@ bugs.
 
 ### Accounts and sessions
 
-- Passwords are hashed with scrypt (N=2^17, r=8, p=1 — 128 MiB per guess),
+- Passwords are hashed with scrypt (N=2^17, r=8, p=1, 128 MiB per guess),
   NFKC-normalized, with the parameters stored in the hash so the cost can be
   raised later; a sign-in rehashes an old one.
 - An unknown or disabled email costs the same scrypt evaluation as a wrong
@@ -91,8 +91,8 @@ bugs.
   counted, so a team behind one proxy is not locked out by signing in. A spent
   budget is answered `429` (`Retry-After`) before any password is checked, so
   the right password cannot be confirmed past the limit. The key is the
-  address rather than the account on purpose — a per-account limit would let
-  anyone lock a colleague out — at the cost that users sharing an address share
+  address rather than the account on purpose: a per-account limit would let
+  anyone lock a colleague out, at the cost that users sharing an address share
   one failure budget.
 - A session is a 256-bit random cookie, `vulnsight_session`: `HttpOnly`,
   `SameSite=Lax`, `Secure` on TLS. Only its SHA-256 is stored. It expires after
@@ -107,7 +107,7 @@ bugs.
   so no HTTP cache keeps a signed-in page. Because Chrome restores even
   `no-store` pages from its back/forward cache without asking the server, a
   restored page is hidden until it has re-checked the session, and goes to
-  sign-in if the session has ended — so Back after signing out does not show
+  sign-in if the session has ended, so Back after signing out does not show
   the signed-in page again.
 
 What accounts do **not** have: roles (every account can search and spend AI
@@ -134,7 +134,7 @@ addresses is bounded only by scrypt's cost and the password's strength.
 
 | In scope | Out of scope |
 | --- | --- |
-| Reaching any non-public endpoint without a valid session or token; forging, fixing or replaying a session | Anything that first requires write access to the database or read access to the process environment — those are the trust boundary, documented as such |
+| Reaching any non-public endpoint without a valid session or token; forging, fixing or replaying a session | Anything that first requires write access to the database or read access to the process environment: those are the trust boundary, documented as such |
 | CSRF that uses a signed-in browser to search, classify, or sign in or out | A signed-in user spending the operator's AI or GitHub budget: that is what an account is for, and the cost caps bound the rate |
 | Account enumeration through the sign-in form (messages or timing); an open redirect through `next` | Online guessing of a weak password within the documented rate limit |
 | Recovering AI keys from a database dump without `VULNSIGHT_SECRET_KEY` | Prompt injection that only skews AI *verdicts* (advisory text is untrusted evidence by design) |
@@ -204,7 +204,7 @@ Relevant knobs ([Configuration](docs/configuration.md) has them all):
   `style-src 'self'` with no inline styles, `form-action 'self'`),
   `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, a restrictive
   `Permissions-Policy`. The page's script, stylesheet and fonts are all served
-  from `static/` — the fonts are self-hosted for exactly this reason — so it
+  from `static/` (the fonts are self-hosted for exactly this reason), so it
   loads nothing from another origin.
 - CSV export prefixes formula-like cells with `'`.
 - The test suite ignores `DATABASE_URL` and runs against a throwaway database,

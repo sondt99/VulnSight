@@ -44,7 +44,7 @@ class TestCweCategories(unittest.TestCase):
 
         The UI searches name + aliases together, so a term already present in
         the official name (SSRF, XXE) is deliberately not duplicated as an
-        alias — assert on the combined searchable text instead.
+        alias; assert on the combined searchable text instead.
         """
         searches = {
             "639": ("IDOR", "BOLA"),

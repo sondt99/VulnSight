@@ -165,7 +165,7 @@ section h3 { margin: 24px 0 8px; font-size: var(--text-sm); font-weight: 650;
 .fields code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }
 
 /* Type column wraps. It used to be nowrap, which reads better for `string` but
-   makes one long enum — ecosystem lists twelve — widen the table past its
+   makes one long enum, where ecosystem lists twelve, widen the table past its
    container and push the Notes column out of sight entirely. The rows still
    grew to fit the wrapped notes, so the symptom was tall blank gaps rather than
    anything that looked like overflow. */
@@ -173,7 +173,7 @@ section h3 { margin: 24px 0 8px; font-size: var(--text-sm); font-weight: 650;
 .fields td:first-child { white-space: nowrap; }
 
 /* Nesting depth. Classes rather than inline styles because the CSP is
-   style-src 'self' — a style="" attribute is dropped without a word, and the
+   style-src 'self': a style="" attribute is dropped without a word, and the
    schema tree renders flat while looking like it worked.
 
    Qualified with .fields td so they out-specify the `.fields td` padding above:
