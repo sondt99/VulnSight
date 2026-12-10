@@ -1744,36 +1744,51 @@ button.warn-btn:disabled {
 .toast.err { border-left-color: var(--bad); }
 .toast.ok { border-left-color: var(--ok); }
 
-.auth-gate {
-  position: fixed;
-  inset: 0;
-  z-index: var(--z-modal);
+/* Sign-out sits with the status pills; a form, because ending a session is
+   a state change and must be a POST the CSRF gate can see. */
+.signout { display: contents; }
+button.pill-signout { cursor: pointer; color: var(--ink); }
+button.pill-signout:hover { border-color: var(--line-bright); }
+
+/* The sign-in page: one card, centred, on the same tokens as the app. */
+.login-shell {
+  min-height: 100vh;
+  min-height: 100dvh;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 24px;
-  background: var(--scrim-bg);
+  padding: 24px 16px;
 }
-.auth-gate-card {
-  width: min(420px, 100%);
-  padding: 22px 22px 20px;
+.login-card {
+  width: min(400px, 100%);
+  padding: 24px 22px 22px;
   background: var(--panel);
   border: 1px solid var(--line-strong);
   border-radius: var(--radius);
   box-shadow: var(--shadow);
 }
-.auth-gate-card h2 { margin: 6px 0 8px; font-size: var(--text-xl); }
-.auth-gate-card p { margin: 0 0 16px; color: var(--muted); font-size: var(--text-base); line-height: 1.5; }
-.auth-gate-card label {
+.login-brand { display: flex; align-items: center; gap: 10px; margin-bottom: 18px; }
+.login-title { margin: 0 0 14px; font-size: var(--text-xl); }
+.login-error {
+  margin: 0 0 14px;
+  padding: 8px 10px;
+  color: var(--ink);
+  background: color-mix(in srgb, var(--bad) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--bad) 45%, transparent);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-base);
+}
+.login-card label {
   display: block;
   margin-bottom: 6px;
   color: var(--muted);
   font: 650 var(--text-xs)/1.25 var(--sans);
 }
-.auth-gate-card input[type="password"] {
+.login-card input[type="email"],
+.login-card input[type="password"] {
   width: 100%;
-  min-height: 38px;
-  margin-bottom: 12px;
+  min-height: 40px;
+  margin-bottom: 14px;
   padding: 8px 10px;
   color: var(--ink);
   background-color: var(--panel);
@@ -1781,8 +1796,9 @@ button.warn-btn:disabled {
   border-radius: var(--radius-sm);
   font-size: var(--text-base);
 }
-.auth-gate-card button {
+.login-card button {
   width: 100%;
+  min-height: 40px;
   color: var(--accent-ink);
   background: var(--accent);
   border-color: var(--accent);
@@ -1923,8 +1939,22 @@ code {
      accessibility tree, so the home link is still announced as
      "VulnSight home" and GH/AI readiness is still reachable -- they just
      stop competing for 320px of width with the controls you came for. */
-  .brand-copy,
   .system-status > .pill:not(.pill-action) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+  }
+}
+
+/* The signed-in topbar carries a Sign out pill, and between 461 and 520px
+   there is no longer room for the wordmark beside it: ellipsized to
+   "VulnSig..." at 470-480px, and the logo under a pill at 490-570px. Clipped
+   like the rules above, so the home link is still announced in full. */
+@media (max-width: 520px) {
+  .brand-copy {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -1936,6 +1966,18 @@ code {
 
 @media (max-width: 700px) {
   .topbar { grid-template-columns: minmax(0, 1fr) auto auto; padding-inline: 12px; }
+  /* Clipped, not `display: none`: that removes the state from the
+     accessibility tree, so the pill would announce "GH" and nothing else.
+     From 700px, not 480px: with the Sign out pill beside them, the values
+     ("Not configured") squeezed the wordmark to "VulnS..." at 610-670px. */
+  .pill-value {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+  }
   .result-command { position: static; }
   .toolbar-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .toolbar-actions > button, .match-filter, .export-menu, .export-menu > summary { width: 100%; }
@@ -1949,17 +1991,6 @@ code {
 @media (max-width: 480px) {
   :root { --header-h: 56px; }
   .logo { width: 32px; height: 32px; flex-basis: 32px; }
-  /* Clipped, not `display: none`: that removes the state from the
-     accessibility tree, so between 461 and 480px the pill announced "GH"
-     and nothing else, and a bare coloured dot was all that was left. */
-  .pill-value {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip: rect(0, 0, 0, 0);
-    white-space: nowrap;
-  }
   .filters-toggle { width: 36px; min-height: 32px; padding: 0; font-size: 0; }
   /* Four full-width boxes in a column, all the same size, two of which
      spend money: "Refine with AI" bills an AI pass per advisory per class

@@ -422,6 +422,9 @@ def build_spec(server_url: str = "/") -> dict:
             ),
         },
         "servers": [{"url": server_url}],
+        # Signing in is mandatory, so the default is "credentials required";
+        # /api/v1/meta opts out below for container healthchecks.
+        "security": [{_TOKEN_SCHEME: []}],
         "components": {
             "securitySchemes": {
                 _TOKEN_SCHEME: {
@@ -429,9 +432,12 @@ def build_spec(server_url: str = "/") -> dict:
                     "in": "header",
                     "name": "X-VulnSight-Token",
                     "description": (
-                        "Required on every mutating call, and on job polling, "
-                        "when VULNSIGHT_API_TOKEN is set. "
-                        "`Authorization: Bearer <token>` is accepted too."
+                        "Required on every path except GET /api/v1/meta: a "
+                        "token from `python -m modules.admin token create`, "
+                        "or VULNSIGHT_API_TOKEN when the server sets one. "
+                        "`Authorization: Bearer <token>` is accepted too. A "
+                        "browser signed in at /login sends its session "
+                        "cookie instead."
                     ),
                 }
             },
@@ -445,6 +451,7 @@ def build_spec(server_url: str = "/") -> dict:
                 "get": {
                     "operationId": "getMeta",
                     "summary": "Curated taxonomy, ecosystems, and service status",
+                    "security": [],
                     "responses": {"200": _json_response(
                         "Reference data", {"type": "object"})},
                 }
@@ -478,6 +485,7 @@ def build_spec(server_url: str = "/") -> dict:
                             },
                         }),
                         "304": {"description": "Catalog unchanged"},
+                        "401": _ERROR_RESPONSE,
                     },
                 }
             },
@@ -489,6 +497,7 @@ def build_spec(server_url: str = "/") -> dict:
                         "200": _json_response("OpenAPI 3.1 document",
                                               {"type": "object"}),
                         "304": {"description": "Specification unchanged"},
+                        "401": _ERROR_RESPONSE,
                     },
                 }
             },
@@ -496,8 +505,10 @@ def build_spec(server_url: str = "/") -> dict:
                 "get": {
                     "operationId": "getOsvStatus",
                     "summary": "Which OSV bulk exports are cached, and how stale",
-                    "responses": {"200": _json_response(
-                        "Cache status", {"type": "object"})},
+                    "responses": {
+                        "200": _json_response("Cache status", {"type": "object"}),
+                        "401": _ERROR_RESPONSE,
+                    },
                 }
             },
             "/api/v1/search": {
@@ -557,9 +568,7 @@ def build_spec(server_url: str = "/") -> dict:
                     "operationId": "getJob",
                     "summary": "Poll a queued search",
                     "description": (
-                        "The only GET that requires the token when one is set: "
-                        "a job result is the output of your query, not public "
-                        "reference data. `result` appears only on `done` and "
+                        "`result` appears only on `done` and "
                         "`error` only on `failed` — there are no partial results."
                     ),
                     "security": [{_TOKEN_SCHEME: []}],

@@ -37,13 +37,19 @@
         <span class="pill-value">{{ 'Ready' if ai_configured else 'Not configured' }}</span>
       </span>
       <button class="pill pill-action" id="ai-test-pill" type="button" title="Test the configured AI endpoint">Test AI</button>
-      <span class="pill cache-pill" title="Advisories in the local cache">
+      <span class="pill cache-pill" title="Advisories in the database">
         <span class="cache-mark" aria-hidden="true"></span>
         <span><span class="cache-count">{{ cached_count }}</span> cached</span>
       </span>
       <button class="theme-toggle" id="theme-toggle" type="button" title="Toggle light/dark theme" aria-label="Toggle light/dark theme">
         <span class="theme-icon" aria-hidden="true"></span>
       </button>
+      {% if user_email %}
+      <form class="signout" method="post" action="{{ url_for('logout') }}">
+        <button class="pill pill-signout" type="submit" title="Signed in as {{ user_email }}"
+                aria-label="Sign out {{ user_email }}">Sign out</button>
+      </form>
+      {% endif %}
     </div>
 
     <button class="filters-toggle" id="filters-toggle" type="button" aria-controls="control-panel" aria-expanded="false">
@@ -384,16 +390,6 @@
     </main>
   </div>
 
-  <div id="auth-gate" class="auth-gate" hidden>
-    <div class="auth-gate-card" role="dialog" aria-labelledby="auth-gate-title" aria-modal="true">
-      <h2 id="auth-gate-title">API token required</h2>
-      <p id="auth-gate-hint">This instance sets VULNSIGHT_API_TOKEN. Enter it to search or classify.</p>
-      <label for="auth-token">Token</label>
-      <input id="auth-token" type="password" autocomplete="off" spellcheck="false" aria-describedby="auth-gate-hint">
-      <button id="auth-save" type="button">Continue</button>
-    </div>
-  </div>
-
   <script nonce="{{ csp_nonce }}">
     // Runs before paint so the page never flashes the wrong theme. It only
     // applies the stored choice; the colour itself is read back out of the
@@ -412,7 +408,7 @@
       OSV_SUPPORTED: {{ osv_supported|tojson }},
       AI_CONFIGURED: {{ ai_configured|tojson }},
       AI_CALL_BUDGET: {{ ai_call_budget|tojson }},
-      AUTH_REQUIRED: {{ auth_required|tojson }},
+      HISTORY_SCOPE: {{ history_scope|tojson }},
     };
   </script>
   <script src="{{ url_for('static', filename='app.js') }}"></script>

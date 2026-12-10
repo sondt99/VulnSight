@@ -31,7 +31,8 @@
  * @property {string[]} OSV_SUPPORTED
  * @property {boolean} AI_CONFIGURED
  * @property {number} AI_CALL_BUDGET
- * @property {boolean} AUTH_REQUIRED
+ * @property {string} HISTORY_SCOPE  per-account namespace for recent
+ *   searches; a hash, so it does not name the account
  */
 
 // Everything below is one scope, not the page's. This file had no wrapper:
@@ -43,8 +44,9 @@
 (function () {
   'use strict';
 
-    const { POPULAR, CLASSES, OSV_SUPPORTED, AI_CONFIGURED, AI_CALL_BUDGET, AUTH_REQUIRED } =
-      /** @type {Boot} */ (/** @type {any} */ (window).BOOT);
+    const {
+      POPULAR, CLASSES, OSV_SUPPORTED, AI_CONFIGURED, AI_CALL_BUDGET, HISTORY_SCOPE,
+    } = /** @type {Boot} */ (/** @type {any} */ (window).BOOT);
     const $ = (s) => document.querySelector(s);
     const $$ = (s) => Array.from(document.querySelectorAll(s));
     let LAST = [];           // last result set (normalized advisories)
@@ -278,8 +280,17 @@
     }
 
     // === Recent searches ===
-    const HISTORY_KEY = 'vulnsight_history';
+    // One list per account. Under the old global key a second account
+    // signing in on the same browser was shown the first one's searches.
+    const HISTORY_KEY = `vulnsight_history:${HISTORY_SCOPE}`;
     const HISTORY_MAX = 12;
+    // That shared list has no owner to hand it to, so it is dropped rather
+    // than shown to whichever account loads the page first.
+    try {
+      localStorage.removeItem('vulnsight_history');
+    } catch (_) {
+      // Storage disabled: there is nothing to drop.
+    }
     let CURRENT_SIG = null;   // signature of the search currently on screen
 
     function loadHistory() {
@@ -495,6 +506,7 @@
       ENTRIES = classEntries();
       try {
         const r = await fetch('/api/cwes', {headers: {'accept': 'application/json'}});
+        if (r.status === 401) { redirectToSignIn(); return; }
         if (!r.ok) throw new Error('catalog request failed (' + r.status + ')');
         buildEntries(await r.json());
       } catch (e) {
@@ -848,87 +860,25 @@
       setTimeout(() => t.remove(), 5000);
     }
 
-    // The card carries role="dialog" aria-modal="true", but nothing made the
-    // background inert and nothing wrapped Tab -- so a keyboard user could
-    // Tab straight past "Continue" into the CWE search box behind the scrim,
-    // invisible, focus ring hidden under the overlay, every control they
-    // reached returning 401. Meanwhile a screen reader honouring aria-modal
-    // was told there was nothing outside the dialog. Same machinery the
-    // filter panel already uses.
-    function trapAuthGateTab(e) {
-      if (e.key !== 'Tab') return;
-      const gate = $('#auth-gate');
-      if (!gate || gate.hidden) return;
-      const items = Array.from(gate.querySelectorAll(FOCUSABLE))
-        .filter(el => el.offsetParent !== null);
-      if (!items.length) return;
-      const first = items[0];
-      const last = items[items.length - 1];
-      if (e.shiftKey && document.activeElement === first) {
-        e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && document.activeElement === last) {
-        e.preventDefault();
-        first.focus();
-      }
-    }
-
-    function setAuthGateBackgroundInert(inert) {
-      ['.topbar', '.layout'].forEach(selector => {
-        const el = document.querySelector(selector);
-        if (!el) return;
-        if (inert) el.setAttribute('inert', '');
-        else el.removeAttribute('inert');
-      });
-    }
-
-    function showAuthGate(msg) {
-      const gate = $('#auth-gate');
-      if (!gate) return;
-      gate.hidden = false;
-      setAuthGateBackgroundInert(true);
-      document.addEventListener('keydown', trapAuthGateTab, true);
-      const hint = $('#auth-gate-hint');
-      if (hint && msg) hint.textContent = msg;
-      const input = $('#auth-token');
-      if (input) {
-        input.value = '';
-        requestAnimationFrame(() => input.focus());
-      }
-    }
-
-    function hideAuthGate() {
-      const gate = $('#auth-gate');
-      if (gate) gate.hidden = true;
-      setAuthGateBackgroundInert(false);
-      document.removeEventListener('keydown', trapAuthGateTab, true);
-    }
-
-    function saveAuthToken() {
-      const input = $('#auth-token');
-      const value = (input && input.value || '').trim();
-      if (!value) { toast('Enter the API token', 'err'); return; }
-      sessionStorage.setItem('vulnsight_token', value);
-      hideAuthGate();
-      toast('Token saved for this tab', 'ok');
+    // The page is only served to a signed-in browser, so a 401 from the API
+    // means the session ended under it -- expired, signed out in another tab,
+    // or revoked by an operator. Send the user back through sign-in and on
+    // to this page, rather than leaving every control failing in place.
+    function redirectToSignIn() {
+      const here = window.location.pathname + window.location.search;
+      window.location.assign('/login?next=' + encodeURIComponent(here));
     }
 
     async function apiPost(url, payload) {
-      const headers = {'content-type': 'application/json'};
-      const token = sessionStorage.getItem('vulnsight_token') || '';
-      if (token) headers['X-VulnSight-Token'] = token;
       const r = await fetch(url, {
         method: 'POST',
-        headers,
+        headers: {'content-type': 'application/json'},
         body: JSON.stringify(payload === undefined ? {} : payload),
       });
       let data = {};
       try { data = await r.json(); } catch (_) { data = {}; }
       if (r.status === 401) {
-        sessionStorage.removeItem('vulnsight_token');
-        if (AUTH_REQUIRED) {
-          showAuthGate('That token was rejected. Check VULNSIGHT_API_TOKEN.');
-        }
+        redirectToSignIn();
         throw new Error(data.error || 'Authentication required.');
       }
       if (!r.ok) throw new Error(data.error || ('request failed (' + r.status + ')'));
@@ -1670,7 +1620,7 @@
           const n = currentItems().length;
           toast(`Auto done: ${n} confirmed match(es) shown`, 'ok');
         } else {
-          toast('AI not configured (set AI_* in .env) — showing raw results', 'err');
+          toast('AI not configured (python -m modules.admin ai) — showing raw results', 'err');
         }
         render();
       } finally {
@@ -1904,13 +1854,36 @@
     renderHistory();
     updateActionButtons();
     loadCweCatalog().then(renderSelection);
-    if (AUTH_REQUIRED) {
-      $('#auth-save').addEventListener('click', saveAuthToken);
-      $('#auth-token').addEventListener('keydown', e => {
-        if (e.key === 'Enter') { e.preventDefault(); saveAuthToken(); }
-      });
-      if (!sessionStorage.getItem('vulnsight_token')) showAuthGate();
-    }
+
+    // --- Back/forward cache ------------------------------------------------
+    // A page restored from the back/forward cache is not requested again, so
+    // the server's sign-in check never runs: after signing out, Back redrew
+    // this page -- results, verdicts, the account's email -- from memory.
+    // `Cache-Control: no-store` does not prevent it, because Chrome now
+    // admits no-store pages to that cache too. So a restored page stays
+    // hidden until the server confirms the session; a signed-in user gets
+    // their page back exactly as they left it, anyone else goes to sign-in.
+    window.addEventListener('pageshow', (event) => {
+      if (!event.persisted) return;
+      const root = document.documentElement;
+      root.style.visibility = 'hidden';
+      // Any authenticated GET answers the question. `If-None-Match: *`
+      // makes /api/cwes answer it with an empty 304 instead of the catalog.
+      fetch('/api/cwes', {cache: 'no-store', headers: {'If-None-Match': '*'}})
+        .then((r) => {
+          if (r.status === 401) {
+            // replace, not assign: Back from the sign-in form would restore
+            // this page again and land straight back here.
+            const here = window.location.pathname + window.location.search;
+            window.location.replace('/login?next=' + encodeURIComponent(here));
+          } else if (r.status === 304 || r.ok) {
+            root.style.visibility = '';
+          } else {
+            window.location.reload();   // let the server decide
+          }
+        })
+        .catch(() => window.location.reload());
+    });
 
     // --- Theme -------------------------------------------------------------
     // This used to be a second inline <script> in index.html that re-derived

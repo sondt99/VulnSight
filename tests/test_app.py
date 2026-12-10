@@ -1,90 +1,134 @@
-"""End-to-end Flask endpoint tests (offline: gh CLI, OSV and AI all mocked;
-cache pointed at a temp SQLite DB before the app module is imported)."""
+"""End-to-end Flask endpoint tests.
 
-import re
+Offline: gh CLI, OSV, EPSS and AI are all mocked. Every test runs against an
+empty PostgreSQL database (tests/pgtest.py), and -- because signing in is
+mandatory -- through a client holding a real session, unless the test is
+about what happens without one.
+"""
+
 import os
-import shutil
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import contextlib
-import tempfile
 import time
 import unittest
+from typing import Any
 from unittest import mock
+from urllib.parse import parse_qs, urlsplit
 
-from modules import ai_classifier
-from modules import cache
+import psycopg
+import psycopg_pool
+
+from modules import accounts, ai_classifier, cache, db, jobs
 from modules import ghsa_client as ghsa
 from modules import nvd_client
 from modules import osv_client
+from pgtest import PgTestCase
 from samples import (
     NVD_VULN, OSV_GHSA, SAMPLE, SORT_A, SORT_B, SORT_C, http_error,
-    make_sortable_raw, redirect_cooldown,
+    make_sortable_raw,
 )
 
 import app as app_module
 
-# EPSS enrichment runs inside run_search, and nothing was mocking it, so the
-# "offline" suite made 26 live DNS lookups to api.first.org per run. It passed
-# only because epss_client swallows every failure — which also meant these
-# tests would pass identically if EPSS enrichment were entirely broken.
-# Individual tests that patch fetch_epss themselves still win: an inner
-# mock.patch takes precedence over this one.
-_epss_patch = None
-_undo_cooldown = None
+EMAIL = "analyst@example.test"
+PASSWORD = "correct horse battery staple"
+
+# config.load_dotenv() runs at import and copies a developer's .env into
+# os.environ, so every setting a guard reads is pinned here rather than
+# inherited. An unpinned VULNSIGHT_SECURE_COOKIES or VULNSIGHT_TRUST_PROXY
+# would make these tests pass or fail on whoever runs them.
+_BASE_ENV = {
+    "VULNSIGHT_API_TOKEN": "",
+    "VULNSIGHT_RATE_LIMIT": "off",
+    "VULNSIGHT_PUBLIC_HOST": "",
+    "VULNSIGHT_SECURE_COOKIES": "",
+    "VULNSIGHT_TRUST_PROXY": "",
+    "VULNSIGHT_TRUSTED_HOPS": "",
+    "VULNSIGHT_SESSION_TTL": "",
+    "VULNSIGHT_LOGIN_RATE": "",
+    "VULNSIGHT_SEARCH_RATE": "",
+    "VULNSIGHT_AI_RATE": "",
+    "VULNSIGHT_RATE_WINDOW": "",
+    "MAX_REQUEST_BYTES": "",
+    "HOST": "127.0.0.1",
+}
+
+_module_patches: list[Any] = []
 
 
 def setUpModule():
-    global _epss_patch, _undo_cooldown
-    # test_ai_classify_flow and friends drive the classifier with fixture
-    # tokens, and mark_skip_token defaults to persist=True -- so without
-    # this the suite writes their hashes into the repo's real
-    # .ai_key_cooldown.json. See samples.redirect_cooldown.
-    _undo_cooldown = redirect_cooldown()
-    _epss_patch = mock.patch("modules.epss_client.fetch_epss", return_value={})
-    _epss_patch.start()
+    # EPSS enrichment runs inside run_search, and nothing was mocking it, so
+    # the "offline" suite made 26 live DNS lookups to api.first.org per run.
+    # It passed only because epss_client swallows every failure -- which also
+    # meant these tests would pass identically if EPSS enrichment were
+    # entirely broken. A test that patches fetch_epss itself still wins.
+    #
+    # scrypt at its production cost is 128 MiB and a third of a second per
+    # hash, and nearly every test here creates a user. The parameters travel
+    # inside each hash, so a cheaper N changes nothing these tests assert.
+    for patcher in (mock.patch("modules.epss_client.fetch_epss", return_value={}),
+                    mock.patch("modules.crypto.SCRYPT_N", 2 ** 12)):
+        patcher.start()
+        _module_patches.append(patcher)
 
 
 def tearDownModule():
-    if _undo_cooldown is not None:
-        _undo_cooldown()
-    if _epss_patch is not None:
-        _epss_patch.stop()
+    while _module_patches:
+        _module_patches.pop().stop()
 
 
-class TestFlaskApp(unittest.TestCase):
-    def setUp(self):
-        # Point the cache at a temp db BEFORE calling the app factory
-        # (create_app() runs cache.init_db()).
-        self.tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
-        self.tmp.close()
-        self._orig_db = cache.DB_PATH
-        cache.DB_PATH = self.tmp.name
-        # Isolate these tests from a developer .env that enables auth/limits.
-        self._sec_env = mock.patch.dict(os.environ, {
-            "VULNSIGHT_API_TOKEN": "",
-            "VULNSIGHT_RATE_LIMIT": "off",
-            "VULNSIGHT_PUBLIC_HOST": "",
-            "HOST": "127.0.0.1",
-            "VULNSIGHT_BIND": "127.0.0.1",
-        }, clear=False)
-        self._sec_env.start()
-        from app import create_app
-        self.app = create_app()
+def _cookie_attrs(response) -> dict[str, str]:
+    """The session cookie's attributes, lower-cased names -> values."""
+    header = next(value for value in response.headers.getlist("Set-Cookie")
+                  if value.startswith(app_module.SESSION_COOKIE + "="))
+    attrs = {}
+    for part in header.split(";")[1:]:
+        name, _, value = part.strip().partition("=")
+        attrs[name.lower()] = value
+    return attrs
+
+
+def _session_rows() -> int:
+    with db.connection() as conn:
+        row = conn.execute("SELECT count(*) AS n FROM user_sessions").fetchone()
+    return row["n"] if row else 0
+
+
+class _AppCase(PgTestCase, unittest.TestCase):
+    """Shared fixture. Holds no tests, so subclasses do not re-run each other's."""
+
+    user: accounts.User | None = None
+
+    def _make(self, env=None, *, signed_in=True):
+        merged = dict(_BASE_ENV)
+        merged.update(env or {})
+        patcher = mock.patch.dict(os.environ, merged)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.app = app_module.create_app()
         self.app.config["TESTING"] = True
         self.client = self.app.test_client()
+        if signed_in:
+            self.session_token = self._sign_in(self.client)
+        return self.client
 
-    def tearDown(self):
-        self._sec_env.stop()
-        cache.DB_PATH = self._orig_db
-        for ext in ["", "-wal", "-shm"]:
-            try:
-                os.unlink(self.tmp.name + ext)
-            except OSError:
-                pass
+    def _sign_in(self, client) -> str:
+        """A real session row and cookie, without a /login round trip."""
+        if self.user is None:
+            self.user = accounts.create_user(EMAIL, PASSWORD)
+        token = accounts.create_session(self.user)
+        client.set_cookie(app_module.SESSION_COOKIE, token)
+        return token
+
+
+class TestFlaskApp(_AppCase):
+    def setUp(self):
+        super().setUp()
+        self._make()
 
     # ------------------------------------------------------------------ meta
 
@@ -106,8 +150,8 @@ class TestFlaskApp(unittest.TestCase):
         self.assertEqual(data["count"], 1)
         self.assertEqual(data["results"][0]["ghsa_id"], "GHSA-h3m5-97jq-qjrf")
         self.assertTrue(data["results"][0]["cwe_labels"])
-        # persisted to cache
-        self.assertEqual(cache.count_advisories(cache.DB_PATH), 1)
+        # persisted to the database
+        self.assertEqual(cache.count_advisories(), 1)
 
     def test_search_merge_dedupe_ghsa_osv(self):
         # Same CVE from both sources should collapse into ONE row tagged both.
@@ -181,7 +225,7 @@ class TestFlaskApp(unittest.TestCase):
         ping.assert_called_once_with()
         self.assertEqual(r.headers["X-Content-Type-Options"], "nosniff")
         self.assertEqual(r.headers["X-Frame-Options"], "DENY")
-        self.assertEqual(r.headers["Referrer-Policy"], "no-referrer")
+        self.assertEqual(r.headers["Referrer-Policy"], "same-origin")
         self.assertIn("default-src 'self'", r.headers["Content-Security-Policy"])
 
     def test_search_sort_updated_end_to_end(self):
@@ -204,10 +248,15 @@ class TestFlaskApp(unittest.TestCase):
                         return_value=ai_classifier.AIConfig("anthropic", "", [], "")):
             r = self.client.post("/api/ai/classify", json={"category": "bac", "advisory_ids": ["X"]})
         self.assertEqual(r.status_code, 400)
+        # Keys live in the database now; pointing at .env sent the operator
+        # to a file the app no longer reads them from.
+        error = r.get_json()["error"]
+        self.assertIn("python -m modules.admin ai", error)
+        self.assertNotIn(".env", error)
 
     def test_ai_classify_flow(self):
-        # Seed cache with an advisory, then classify with mocked AI.
-        cache.upsert_advisories([ghsa.normalize(SAMPLE)], cache.DB_PATH)
+        # Seed the database with an advisory, then classify with mocked AI.
+        cache.upsert_advisories([ghsa.normalize(SAMPLE)])
         cfg = ai_classifier.AIConfig("anthropic", "https://x", ["tok"], "PRO")
         with mock.patch("modules.ai_classifier.load_config", return_value=cfg), \
              mock.patch("modules.ai_classifier._call_messages",
@@ -217,10 +266,10 @@ class TestFlaskApp(unittest.TestCase):
         self.assertEqual(r.status_code, 200)
         data = r.get_json()
         self.assertTrue(data["verdicts"][SAMPLE["ghsa_id"]]["is_match"])
-        self.assertEqual(data["missing"], [])  # everything was in the cache
+        self.assertEqual(data["missing"], [])  # everything was in the database
 
     def test_ai_classifies_every_selected_category(self):
-        cache.upsert_advisories([ghsa.normalize(SAMPLE)], cache.DB_PATH)
+        cache.upsert_advisories([ghsa.normalize(SAMPLE)])
         cfg = ai_classifier.AIConfig("anthropic", "https://x", ["tok"], "PRO")
         with mock.patch("modules.ai_classifier.load_config", return_value=cfg), \
              mock.patch(
@@ -276,9 +325,10 @@ class TestFlaskApp(unittest.TestCase):
         self.assertEqual(self.client.get("/api/ai/test").status_code, 405)
 
     def test_ai_classify_reports_missing_ids(self):
-        # Regression: ids absent from the cache used to be dropped silently;
-        # now they must come back in "missing" (and the call still succeeds).
-        cache.upsert_advisories([ghsa.normalize(SAMPLE)], cache.DB_PATH)
+        # Regression: ids absent from the database used to be dropped
+        # silently; now they must come back in "missing" (and the call still
+        # succeeds).
+        cache.upsert_advisories([ghsa.normalize(SAMPLE)])
         cfg = ai_classifier.AIConfig("anthropic", "https://x", ["tok"], "PRO")
         with mock.patch("modules.ai_classifier.load_config", return_value=cfg), \
              mock.patch("modules.ai_classifier._call_messages",
@@ -385,7 +435,6 @@ class TestFlaskApp(unittest.TestCase):
             "summary", "ai-btn", "retry-btn", "only_match", "export-btn",
             "results", "ai-test-pill", "filters-toggle", "filters-close",
             "filter-scrim",
-            "auth-gate", "auth-token", "auth-save",
         ]
         for element_id in required_ids:
             self.assertEqual(html.count(f'id="{element_id}"'), 1, element_id)
@@ -423,16 +472,16 @@ class TestFlaskApp(unittest.TestCase):
         self.assertIn('value="epss_percentage"', html)
         self.assertIn('value="epss_percentile"', html)
         self.assertIn('id="theme-toggle"', html)
-        self.assertIn("AUTH_REQUIRED: false", html)
 
     def test_static_assets_served(self):
-        css = self.client.get("/static/style.css")
-        js = self.client.get("/static/app.js")
-        self.assertEqual(css.status_code, 200)
-        self.assertIn("text/css", css.headers.get("Content-Type", ""))
-        self.assertEqual(js.status_code, 200)
-        self.assertIn("function csvCell", js.get_data(as_text=True))
-        self.assertIn("epss_percentage", js.get_data(as_text=True))
+        # send_file streams from an open file; `with` closes it.
+        with self.client.get("/static/style.css") as css, \
+                self.client.get("/static/app.js") as js:
+            self.assertEqual(css.status_code, 200)
+            self.assertIn("text/css", css.headers.get("Content-Type", ""))
+            self.assertEqual(js.status_code, 200)
+            self.assertIn("function csvCell", js.get_data(as_text=True))
+            self.assertIn("epss_percentage", js.get_data(as_text=True))
 
     def test_osv_status_endpoint(self):
         r = self.client.get("/api/osv/status")
@@ -463,12 +512,8 @@ class TestFlaskApp(unittest.TestCase):
         self.assertEqual(again.get_data(), b"")
 
     def test_classify_accepts_single_cwe_pseudo_category(self):
-        # get_advisories, plural: classify_batch has used the batched
-        # reader since it stopped opening one connection per id, and
-        # cache.get_advisory (singular) has had no production caller
-        # since. Patching it stubbed nothing -- these passed only because
-        # the per-test database happened to be empty, which was also the
-        # only brake on the fan-out test below.
+        # get_advisories, plural: classify_batch reads advisories in one
+        # batched query, so that is the call to stub.
         cfg = ai_classifier.AIConfig("anthropic", "https://x", ["tok"], "PRO")
         with mock.patch("modules.ai_classifier.load_config", return_value=cfg), \
                 mock.patch("modules.cache.get_advisories", return_value={}):
@@ -609,7 +654,7 @@ class TestFlaskApp(unittest.TestCase):
         self.assertNotIn("invalid api_key", body)
 
     def test_ai_classify_hides_provider_error_body(self):
-        cache.upsert_advisories([ghsa.normalize(SAMPLE)], cache.DB_PATH)
+        cache.upsert_advisories([ghsa.normalize(SAMPLE)])
         cfg = ai_classifier.AIConfig("glm", "https://x", ["tok"], "m")
         err = http_error(
             403,
@@ -644,7 +689,6 @@ class TestFlaskApp(unittest.TestCase):
         self.assertGreaterEqual(len(nonce), 20)
         self.assertIn(f"'nonce-{nonce}'", csp)
 
-
     def test_a_guard_blocked_response_still_carries_a_real_csp_nonce(self):
         """before_request hooks run in registration order, so with the nonce
         hook registered after the guards every response short-circuited by
@@ -659,33 +703,12 @@ class TestFlaskApp(unittest.TestCase):
         self.assertNotIn("'nonce-'", r.headers["Content-Security-Policy"])
 
 
-class TestApiVersioning(unittest.TestCase):
+class TestApiVersioning(_AppCase):
     """Every API route answers on both /api/... and /api/v1/...."""
 
     def setUp(self):
-        self.tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
-        self.tmp.close()
-        self._orig_db = cache.DB_PATH
-        cache.DB_PATH = self.tmp.name
-        self._env = mock.patch.dict(os.environ, {
-            "VULNSIGHT_API_TOKEN": "", "VULNSIGHT_RATE_LIMIT": "off",
-            "HOST": "127.0.0.1",
-            "VULNSIGHT_BIND": "127.0.0.1",
-        }, clear=False)
-        self._env.start()
-        from app import create_app
-        self.app = create_app()
-        self.app.config["TESTING"] = True
-        self.client = self.app.test_client()
-
-    def tearDown(self):
-        self._env.stop()
-        cache.DB_PATH = self._orig_db
-        for ext in ["", "-wal", "-shm"]:
-            try:
-                os.unlink(self.tmp.name + ext)
-            except OSError:
-                pass
+        super().setUp()
+        self._make()
 
     def test_every_api_route_has_a_v1_twin(self):
         """Fails when a new /api/ route ships without its versioned alias."""
@@ -722,16 +745,9 @@ class TestApiVersioning(unittest.TestCase):
 
     def test_v1_search_is_rate_limited_like_the_legacy_path(self):
         """The limiter matches on endpoint; a path match left /api/v1 unlimited."""
-        self._env.stop()
-        self._env = mock.patch.dict(os.environ, {
-            "VULNSIGHT_API_TOKEN": "", "VULNSIGHT_RATE_LIMIT": "on",
-            "VULNSIGHT_SEARCH_RATE": "1", "VULNSIGHT_RATE_WINDOW": "60",
-            "HOST": "127.0.0.1",
-            "VULNSIGHT_BIND": "127.0.0.1",
-        }, clear=False)
-        self._env.start()
-        from app import create_app
-        client = create_app().test_client()
+        client = self._make({"VULNSIGHT_RATE_LIMIT": "on",
+                             "VULNSIGHT_SEARCH_RATE": "1",
+                             "VULNSIGHT_RATE_WINDOW": "60"})
         with mock.patch("modules.ghsa_client.fetch_advisories", return_value=[SAMPLE]):
             first = client.post("/api/v1/search",
                                 json={"categories": ["bac"], "ecosystem": "maven"})
@@ -767,36 +783,10 @@ class TestApiVersioning(unittest.TestCase):
         self.assertTrue(stats["truncated"])
 
 
-class TestTheRequestGuardsNobodyExercised(unittest.TestCase):
+class TestTheRequestGuardsNobodyExercised(_AppCase):
     """Three guards the docs promise and no test reached. Each was
     confirmed by mutation: the suite stayed green with the guard removed.
     """
-
-    def _make(self, env=None):
-        merged = {"VULNSIGHT_API_TOKEN": "", "VULNSIGHT_RATE_LIMIT": "off",
-                  "HOST": "127.0.0.1", "VULNSIGHT_BIND": "127.0.0.1"}
-        merged.update(env or {})
-        patcher = mock.patch.dict(os.environ, merged, clear=False)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
-        tmp.close()
-        original = cache.DB_PATH
-        cache.DB_PATH = tmp.name
-
-        def restore():
-            cache.DB_PATH = original
-            for suffix in ("", "-wal", "-shm"):
-                try:
-                    os.unlink(tmp.name + suffix)
-                except OSError:
-                    pass
-
-        self.addCleanup(restore)
-        from app import create_app
-        app = create_app()
-        app.config["TESTING"] = True
-        return app.test_client()
 
     def test_an_oversized_body_is_refused(self):
         """docs/automation.md promises MAX_REQUEST_BYTES. Setting
@@ -833,23 +823,66 @@ class TestTheRequestGuardsNobodyExercised(unittest.TestCase):
         self.assertIn("error", r.get_json())
 
 
-class TestJobEndpoints(unittest.TestCase):
+class TestMalformedJsonIsAClientError(_AppCase):
+    """Both of these were 500s: an error the caller made, reported as ours."""
+
+    def test_a_non_finite_max_results_is_a_400(self):
+        """Python's json accepts the non-standard Infinity, and int(inf)
+        raises OverflowError."""
+        self._make()
+        for path in ("/api/v1/search", "/api/v1/jobs"):
+            for constant in ("Infinity", "-Infinity", "NaN"):
+                with self.subTest(path=path, constant=constant):
+                    r = self.client.post(
+                        path, content_type="application/json",
+                        data=f'{{"categories": ["bac"], "max_results": {constant}}}')
+                    self.assertEqual(r.status_code, 400)
+                    self.assertIn("max_results", r.get_json()["error"])
+
+    def test_a_deeply_nested_body_is_a_400(self):
+        """A few hundred KB of "[" -- inside MAX_REQUEST_BYTES -- exhausts the
+        decoder's recursion limit, and get_json(silent=True) swallows only
+        ValueError."""
+        self._make()
+        depth = 100_000
+        for path in ("/api/v1/search", "/api/v1/jobs", "/api/v1/ai/classify"):
+            with self.subTest(path=path):
+                r = self.client.post(path, content_type="application/json",
+                                     data="[" * depth + "]" * depth)
+                self.assertEqual(r.status_code, 400)
+                self.assertEqual(r.get_json(),
+                                 {"error": "Request body is nested too deeply."})
+
+
+class TestNothingSignedInIsCached(_AppCase):
+    """Back after signing out redrew the signed-in page -- results, verdicts,
+    the account's email -- from the browser's cache."""
+
+    def test_responses_are_no_store_unless_the_endpoint_chose_otherwise(self):
+        client = self._make()
+        with mock.patch("modules.ghsa_client.gh_auth_ok", return_value=False):
+            for path in ("/", "/api/docs", "/api/v1/osv/status", "/api/v1/meta"):
+                with self.subTest(path=path):
+                    r = client.get(path)
+                    self.assertEqual(r.status_code, 200)
+                    self.assertEqual(r.headers.get("Cache-Control"), "no-store")
+        anonymous = self.app.test_client()
+        self.assertEqual(anonymous.get("/login").headers.get("Cache-Control"), "no-store")
+        # Endpoints with their own caching keep it, and it is private.
+        for path, policy in (("/api/v1/cwes", "private, max-age=86400"),
+                             ("/api/v1/openapi.json", "private, max-age=3600")):
+            with self.subTest(path=path):
+                self.assertEqual(client.get(path).headers.get("Cache-Control"), policy)
+        # Static files are revalidated, not refetched: no-store there would
+        # only cost the sign-in page its stylesheet cache.
+        with client.get("/static/style.css") as r:
+            self.assertEqual(r.headers.get("Cache-Control"), "no-cache")
+
+
+class TestJobEndpoints(_AppCase):
     """The async path: submit, poll, and the guards around both."""
 
-    def _make(self, env=None):
-        self.tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
-        self.tmp.close()
-        self._orig_db = cache.DB_PATH
-        cache.DB_PATH = self.tmp.name
-        merged = {
-            "VULNSIGHT_API_TOKEN": "", "VULNSIGHT_RATE_LIMIT": "off",
-            "HOST": "127.0.0.1",
-            "VULNSIGHT_BIND": "127.0.0.1",
-        }
-        merged.update(env or {})
-        self._env = mock.patch.dict(os.environ, merged, clear=False)
-        self._env.start()
-
+    def _make(self, env=None, *, signed_in=True):
         # For the whole test, not just the POST. A job is run by a worker
         # thread *after* the request returns, so a `with mock.patch(...)`
         # around the submit call has already exited by the time the search
@@ -862,25 +895,14 @@ class TestJobEndpoints(unittest.TestCase):
             patcher = mock.patch(target, return_value=value)
             patcher.start()
             self.addCleanup(patcher.stop)
-
-        from app import create_app
-        self.app = create_app()
-        self.app.config["TESTING"] = True
-        self.client = self.app.test_client()
+        return super()._make(env, signed_in=signed_in)
 
     def tearDown(self):
-        from modules import jobs
+        # Before the database goes: a worker still running a search would
+        # otherwise write its result into a database that is being released.
         jobs.shutdown(wait=True)
         jobs.resume()
-        if hasattr(self, "_env"):
-            self._env.stop()
-        if hasattr(self, "_orig_db"):
-            cache.DB_PATH = self._orig_db
-        for ext in ["", "-wal", "-shm"]:
-            try:
-                os.unlink(self.tmp.name + ext)
-            except OSError:
-                pass
+        super().tearDown()
 
     def _poll(self, job_id, timeout=10.0):
         deadline = time.monotonic() + timeout
@@ -939,6 +961,20 @@ class TestJobEndpoints(unittest.TestCase):
         self.assertNotIn("nope", done["error"])
         self.assertNotIn("result", done)
 
+    def test_a_full_queue_is_a_503_the_caller_can_read(self):
+        """jobs.submit refuses a full queue with JobFailure(503), and nothing
+        caught it, so the caller got "500 Internal error" instead of "back off"."""
+        self._make()
+        refusal = jobs.JobFailure(
+            "50 searches are already queued or running. Wait for them to "
+            "finish before submitting another.", status=503)
+        with mock.patch("modules.jobs.submit", side_effect=refusal):
+            r = self.client.post("/api/v1/jobs",
+                                 json={"categories": ["bac"], "ecosystem": "maven"})
+        self.assertEqual(r.status_code, 503)
+        self.assertEqual(r.get_json(), {"error": refusal.public_message})
+        self.assertNotIn("Location", r.headers)
+
     def test_unknown_and_malformed_job_ids_are_404(self):
         self._make()
         for job_id in ("0" * 24, "not-a-job", "a" * 23, "A" * 24, "1;DROP TABLE jobs"):
@@ -970,20 +1006,6 @@ class TestJobEndpoints(unittest.TestCase):
         self.assertEqual(html.status_code, 404)
         self.assertIsNone(html.get_json(silent=True))
 
-    def test_polling_requires_the_token_unlike_other_gets(self):
-        """A job result is the operator's query output, not public reference data."""
-        self._make({"VULNSIGHT_API_TOKEN": "secret"})
-        headers = {"X-VulnSight-Token": "secret"}
-        with mock.patch("modules.ghsa_client.fetch_advisories", return_value=[SAMPLE]):
-            job_id = self.client.post(
-                "/api/v1/jobs", json={"categories": ["bac"], "ecosystem": "maven"},
-                headers=headers,
-            ).get_json()["job_id"]
-        self.assertEqual(self.client.get(f"/api/v1/jobs/{job_id}").status_code, 401)
-        self.assertEqual(self.client.get("/api/v1/cwes").status_code, 200)
-        authed = self.client.get(f"/api/v1/jobs/{job_id}", headers=headers)
-        self.assertEqual(authed.status_code, 200)
-
     def test_submitting_a_job_spends_the_search_rate_limit(self):
         """Otherwise /jobs is a free way around the limit it exists to work with."""
         self._make({"VULNSIGHT_RATE_LIMIT": "on", "VULNSIGHT_SEARCH_RATE": "1",
@@ -1008,108 +1030,540 @@ class TestJobEndpoints(unittest.TestCase):
         self.assertEqual(self.client.get(f"/api/jobs/{job_id}").status_code, 200)
 
 
-class TestAppAuthAndLimits(unittest.TestCase):
-    def _make(self, env):
-        self.tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
-        self.tmp.close()
-        self._orig_db = cache.DB_PATH
-        cache.DB_PATH = self.tmp.name
-        merged = {
-            "VULNSIGHT_API_TOKEN": "",
-            "VULNSIGHT_RATE_LIMIT": "on",
-            "VULNSIGHT_PUBLIC_HOST": "",
-            "VULNSIGHT_SEARCH_RATE": "30",
-            "VULNSIGHT_AI_RATE": "20",
-            "VULNSIGHT_RATE_WINDOW": "60",
-            "HOST": "127.0.0.1",
-            "VULNSIGHT_BIND": "127.0.0.1",
-        }
-        merged.update(env)
-        self._env = mock.patch.dict(os.environ, merged, clear=False)
-        self._env.start()
-        from app import create_app
-        self.app = create_app()
-        self.app.config["TESTING"] = True
-        self.client = self.app.test_client()
+class TestStartupNeedsADatabase(unittest.TestCase):
+    def test_a_missing_database_url_is_a_clear_exit_not_a_traceback(self):
+        """Every piece of state lives in PostgreSQL, so there is no degraded
+        mode to fall back to; the operator needs the reason, not a stack."""
+        db.use_database(None)
+        with mock.patch.dict(os.environ, {"DATABASE_URL": ""}), \
+                self.assertRaises(SystemExit) as caught:
+            app_module.create_app()
+        self.assertIn("DATABASE_URL", str(caught.exception))
 
-    def tearDown(self):
-        if hasattr(self, "_env"):
-            self._env.stop()
-        if hasattr(self, "_orig_db"):
-            cache.DB_PATH = self._orig_db
-        if hasattr(self, "tmp"):
-            for ext in ["", "-wal", "-shm"]:
-                try:
-                    os.unlink(self.tmp.name + ext)
-                except OSError:
-                    pass
+
+class TestSignInIsMandatory(_AppCase):
+    """Only the sign-in page, sign-out, static assets and /api/meta (which
+    container healthchecks poll) answer without a session or a bearer token."""
+
+    PUBLIC = frozenset({"static", "login", "logout", "api_meta"})
+    # Under /api/ but opened in a browser, so refused like any page.
+    PAGES_UNDER_API = frozenset({"/api/docs"})
+
+    def _assert_refused(self, response, path):
+        if path.startswith("/api/") and path not in self.PAGES_UNDER_API:
+            self.assertEqual(response.status_code, 401)
+            self.assertEqual(response.get_json(), {"error": "Authentication required."})
+        else:
+            self.assertEqual(response.status_code, 302)
+            self.assertTrue(response.headers["Location"].startswith("/login?next="),
+                            response.headers["Location"])
+
+    def test_every_route_but_the_public_ones_refuses_an_anonymous_caller(self):
+        """Walked from url_map, so a route added later is checked without
+        anyone remembering to list it here. The old rule made reference data
+        public and guarded writes; now nothing is public by omission."""
+        client = self._make(signed_in=False)
+        checked = 0
+        for rule in self.app.url_map.iter_rules():
+            if rule.endpoint in self.PUBLIC:
+                continue
+            path = re.sub(r"<[^>]+>", "0" * 24, str(rule))
+            for method in sorted((rule.methods or set()) & {"GET", "POST"}):
+                with self.subTest(method=method, path=path):
+                    self._assert_refused(client.open(path, method=method), path)
+                    checked += 1
+        self.assertGreaterEqual(checked, 15, "the url_map walk found almost nothing")
+
+    def test_an_unknown_path_is_refused_before_it_is_a_404(self):
+        """A 404 to an anonymous caller would map which paths exist."""
+        client = self._make(signed_in=False)
+        for path in ("/api/v1/nope", "/api/nope", "/nope", "/admin"):
+            with self.subTest(path=path):
+                self._assert_refused(client.get(path), path)
+
+    def test_the_public_reads_answer_without_credentials(self):
+        client = self._make(signed_in=False)
+        with mock.patch("modules.ghsa_client.gh_auth_ok", return_value=False):
+            for path in ("/login", "/static/style.css", "/static/app.js",
+                         "/api/meta", "/api/v1/meta"):
+                with self.subTest(path=path), client.get(path) as response:
+                    self.assertEqual(response.status_code, 200)
+
+    def test_a_page_sends_the_visitor_to_sign_in_and_back(self):
+        client = self._make(signed_in=False)
+        r = client.get("/?ecosystem=npm&severity=high")
+        self.assertEqual(r.status_code, 302)
+        location = urlsplit(r.headers["Location"])
+        self.assertEqual(location.path, "/login")
+        self.assertEqual(parse_qs(location.query)["next"], ["/?ecosystem=npm&severity=high"])
+
+    def test_the_api_reference_page_sends_an_anonymous_visitor_to_sign_in(self):
+        """/api/docs is an HTML page a person opens; a 401 JSON body is not
+        something a browser can do anything with."""
+        client = self._make(signed_in=False)
+        r = client.get("/api/docs")
+        self.assertEqual(r.status_code, 302)
+        location = urlsplit(r.headers["Location"])
+        self.assertEqual(location.path, "/login")
+        self.assertEqual(parse_qs(location.query)["next"], ["/api/docs"])
+
+    def test_recent_searches_are_kept_per_account(self):
+        """History lives in localStorage under one global key, so a second
+        account signing in on the same browser saw the first one's searches.
+        BOOT now names a per-account namespace that does not name the account."""
+        client = self._make()
+        other = accounts.create_user("second@example.test", PASSWORD)
+
+        def scope(page_client):
+            with mock.patch("modules.ghsa_client.gh_auth_ok", return_value=False):
+                html = page_client.get("/").get_data(as_text=True)
+            match = re.search(r'HISTORY_SCOPE: "([^"]*)"', html)
+            self.assertIsNotNone(match, "BOOT carries no HISTORY_SCOPE")
+            assert match is not None
+            return match.group(1)
+
+        mine = scope(client)
+        second_client = self.app.test_client()
+        second_client.set_cookie(app_module.SESSION_COOKIE, accounts.create_session(other))
+        theirs = scope(second_client)
+        # A digest, so neither the email nor the id is readable in it.
+        self.assertRegex(mine, r"^[0-9a-f]{16}$")
+        self.assertNotEqual(mine, theirs)
+        self.assertEqual(mine, scope(client), "the namespace must be stable")
 
     def test_a_route_added_later_is_guarded_until_it_is_listed(self):
-        """The allowlist used to be unreachable. A method check above it --
-        "anything that is not a write, except job polling, is public" --
-        returned first, and since every allowlisted endpoint is GET-only,
-        the list never decided anything. Emptying it changed no test.
-
-        What that cost: a GET route added later was public by default. The
-        comment above the list claimed the opposite."""
-        self._make({"VULNSIGHT_API_TOKEN": "s3cret"})
+        """The allowlist used to be unreachable: a method check above it
+        returned first, so a GET route added later was public by default."""
+        client = self._make({"VULNSIGHT_API_TOKEN": "s3cret"}, signed_in=False)
 
         @self.app.route("/api/v1/secrets")
         def api_secrets():
             return {"ok": True}
 
-        client = self.app.test_client()
         self.assertEqual(client.get("/api/v1/secrets").status_code, 401,
                          "a new GET route is public by default again")
         self.assertEqual(
             client.get("/api/v1/secrets",
                        headers={"X-VulnSight-Token": "s3cret"}).status_code, 200)
+        self._sign_in(client)
+        self.assertEqual(client.get("/api/v1/secrets").status_code, 200)
 
-    def test_the_allowlist_is_what_keeps_public_data_public(self):
-        """The other half: the listed endpoints must stay reachable."""
-        self._make({"VULNSIGHT_API_TOKEN": "s3cret"})
-        client = self.app.test_client()
-        with mock.patch("modules.ghsa_client.gh_auth_ok", return_value=True):
-            for path in ("/", "/api/v1/cwes", "/api/v1/meta",
-                         "/api/v1/openapi.json", "/api/v1/osv/status"):
-                with self.subTest(path=path):
-                    self.assertEqual(client.get(path).status_code, 200)
+    def test_a_route_outside_api_is_guarded_too(self):
+        """Auth once matched on `request.path.startswith("/api/")`, so the
+        next POST /export or /admin/reindex would have been open."""
+        client = self._make({"VULNSIGHT_API_TOKEN": "s3cret"}, signed_in=False)
 
-    def test_token_required_on_post_not_get(self):
-        self._make({"VULNSIGHT_API_TOKEN": "test-secret-token"})
+        @self.app.route("/admin/reindex", methods=["POST"])
+        def _admin_reindex():
+            return {"ok": True}
+
+        self._assert_refused(client.post("/admin/reindex"), "/admin/reindex")
         self.assertEqual(
-            self.client.post("/api/search", json={"categories": ["bac"]}).status_code,
-            401,
-        )
-        # Both "/" and "/api/meta" report gh auth status, and unmocked that
-        # shells out to the real `gh auth status`. It is cached, so only the
-        # first caller paid -- which is why this went unnoticed.
+            client.post("/admin/reindex",
+                        headers={"X-VulnSight-Token": "s3cret"}).status_code,
+            200)
+
+    def test_the_page_offers_sign_out_to_the_user_it_belongs_to(self):
+        client = self._make()
         with mock.patch("modules.ghsa_client.gh_auth_ok", return_value=False):
-            self.assertEqual(self.client.get("/api/meta").status_code, 200)
-            html = self.client.get("/").get_data(as_text=True)
-        self.assertIn("AUTH_REQUIRED: true", html)
-        self.assertNotIn("test-secret-token", html)
-        with mock.patch("modules.ghsa_client.fetch_advisories", return_value=[SAMPLE]):
-            ok = self.client.post(
-                "/api/search",
-                json={"categories": ["bac"], "ecosystem": "maven"},
-                headers={"X-VulnSight-Token": "test-secret-token"},
-            )
-            bearer = self.client.post(
-                "/api/search",
-                json={"categories": ["bac"], "ecosystem": "maven"},
-                headers={"Authorization": "Bearer test-secret-token"},
-            )
-        self.assertEqual(ok.status_code, 200)
-        self.assertEqual(bearer.status_code, 200)
+            html = client.get("/").get_data(as_text=True)
+        self.assertRegex(html, r'<form class="signout" method="post" action="/logout">')
+        self.assertIn(f'title="Signed in as {EMAIL}"', html)
+        self.assertNotIn(self.session_token, html)
+
+    def test_a_bearer_caller_gets_the_page_without_a_sign_out_form(self):
+        """A token has no user behind it, so there is no one to sign out."""
+        client = self._make({"VULNSIGHT_API_TOKEN": "s3cret"}, signed_in=False)
+        with mock.patch("modules.ghsa_client.gh_auth_ok", return_value=False):
+            r = client.get("/", headers={"X-VulnSight-Token": "s3cret"})
+        self.assertEqual(r.status_code, 200)
+        self.assertNotIn('action="/logout"', r.get_data(as_text=True))
+
+
+class TestLogin(_AppCase):
+    def setUp(self):
+        super().setUp()
+        self._make(signed_in=False)
+        self.user = accounts.create_user(EMAIL, PASSWORD)
+
+    def _login(self, email=EMAIL, password=PASSWORD, **fields):
+        return self.client.post("/login", data={"email": email, "password": password,
+                                                **fields})
+
+    @staticmethod
+    def _error(response) -> str:
+        match = re.search(r'<p class="login-error"[^>]*>(.*?)</p>',
+                          response.get_data(as_text=True), re.S)
+        return match.group(1).strip() if match else ""
+
+    def test_the_form_carries_next_through_to_the_post(self):
+        r = self.client.get("/login?next=/api/docs")
+        self.assertEqual(r.status_code, 200)
+        html = r.get_data(as_text=True)
+        self.assertIn('name="password"', html)
+        self.assertIn('<input type="hidden" name="next" value="/api/docs">', html)
+
+    def test_the_form_pages_let_their_own_posts_keep_origin(self):
+        """Under `Referrer-Policy: no-referrer` a browser sends `Origin: null`
+        on an HTML form POST (Fetch, "append a request Origin header"), so
+        the CSRF gate refused the sign-in and sign-out forms: nobody could
+        sign in from a browser, while this test client, which sends no
+        Origin at all, passed. These policies keep the real Origin on a
+        same-origin POST and still send no path to any other site."""
+        keeps_origin = {"same-origin", "strict-origin", "strict-origin-when-cross-origin"}
+        sign_in_page = self.client.get("/login")
+        self._sign_in(self.client)
+        with mock.patch("modules.ghsa_client.gh_auth_ok", return_value=False):
+            index_page = self.client.get("/")   # carries the sign-out form
+        self.assertEqual([sign_in_page.status_code, index_page.status_code], [200, 200])
+        self.assertIn(sign_in_page.headers["Referrer-Policy"], keeps_origin)
+        self.assertIn(index_page.headers["Referrer-Policy"], keeps_origin)
+
+    def test_a_form_post_with_a_null_origin_is_still_refused(self):
+        """The fix above is the policy, not a looser gate. `Origin: null` is
+        also what a sandboxed iframe or a data: URL sends, so letting it
+        through would let any page post the sign-in form -- login CSRF,
+        signing the victim into an account the attacker reads."""
+        for path in ("/login", "/logout"):
+            with self.subTest(path=path):
+                r = self.client.post(path, data={"email": EMAIL, "password": PASSWORD},
+                                     headers={"Origin": "null"})
+                self.assertEqual(r.status_code, 403)
+                # A browser submitted a form, so it gets a sentence, not a
+                # JSON object rendered raw.
+                self.assertEqual(r.mimetype, "text/plain")
+                self.assertEqual(r.get_data(as_text=True).strip(),
+                                 "Cross-origin request blocked.")
+        self.assertEqual(_session_rows(), 0)
+
+    def test_correct_credentials_start_a_session_and_go_where_asked(self):
+        # Email is matched case- and whitespace-insensitively, as typed.
+        r = self._login(email="  Analyst@Example.TEST ", next="/?ecosystem=npm")
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(r.headers["Location"], "/?ecosystem=npm")
+        attrs = _cookie_attrs(r)
+        self.assertIn("httponly", attrs)
+        self.assertEqual(attrs.get("samesite"), "Lax")
+        self.assertEqual(attrs.get("path"), "/")
+        self.assertEqual(attrs.get("max-age"), str(accounts.DEFAULT_SESSION_TTL))
+        self.assertNotIn("secure", attrs)  # plain http; see TestSessionCookie
+        # The cookie it set is a working session.
+        self.assertEqual(self.client.get("/api/v1/osv/status").status_code, 200)
+
+    def test_every_failure_gets_the_same_answer(self):
+        """Telling "no such account" from "wrong password" tells an attacker
+        which emails have accounts."""
+        accounts.create_user("disabled@example.test", PASSWORD)
+        accounts.set_active("disabled@example.test", False)
+        for label, email, password in (
+            ("wrong password", EMAIL, "not the password"),
+            ("unknown email", "nobody@example.test", PASSWORD),
+            ("not an email", "not-an-email", PASSWORD),
+            ("disabled account", "disabled@example.test", PASSWORD),
+        ):
+            with self.subTest(label):
+                r = self._login(email=email, password=password)
+                self.assertEqual(r.status_code, 401)
+                self.assertEqual(self._error(r), "Incorrect email or password.")
+                self.assertNotIn("Set-Cookie", r.headers)
+        self.assertEqual(_session_rows(), 0)
+
+    def test_next_cannot_send_the_user_to_another_site(self):
+        """`next` arrives in the query string, so anything but a same-origin
+        path is an open redirect off a trusted sign-in page."""
+        for target in (None, "", "evil.example", "//evil.example",
+                       " //evil.example", "https://evil.example/",
+                       "javascript:alert(1)", "/\\evil.example",
+                       "\\\\evil.example", "/\t/evil.example", "/\r\nX: y"):
+            with self.subTest(target=target):
+                self.assertEqual(app_module._safe_next(target), "/")
+        # /logout answers POST only, so landing there after sign-in is a
+        # 405 -- however the path is spelled, since the browser and the
+        # router both resolve these to /logout.
+        for target in ("/logout", "/logout?x=1", "/logout/", "/%6cogout",
+                       "/./logout", "/static/../logout", "/%2Flogout"):
+            with self.subTest(target=target):
+                self.assertEqual(app_module._safe_next(target), "/")
+        for target in ("/", "/?ecosystem=npm", "/api/docs#search", "/logouts"):
+            with self.subTest(target=target):
+                self.assertEqual(app_module._safe_next(target), target)
+        # And it is what both sign-in paths actually redirect through.
+        self.assertEqual(self._login(next="//evil.example").headers["Location"], "/")
+        signed_in = self.client.get("/login?next=https://evil.example/")
+        self.assertEqual(signed_in.status_code, 302)
+        self.assertEqual(signed_in.headers["Location"], "/")
+
+    def test_a_signed_in_visitor_skips_the_form(self):
+        self._sign_in(self.client)
+        r = self.client.get("/login?next=/api/docs")
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(r.headers["Location"], "/api/docs")
+
+    def test_sign_in_attempts_are_rate_limited(self):
+        self._make({"VULNSIGHT_RATE_LIMIT": "on", "VULNSIGHT_LOGIN_RATE": "2"},
+                   signed_in=False)
+        self.assertEqual([self._login(password="guess-0001").status_code,
+                          self._login(password="guess-0002").status_code],
+                         [401, 401])
+        # Spent, so even the right password waits: a limiter that let a
+        # correct guess through would tell the attacker when they hit it.
+        blocked = self._login()
+        self.assertEqual(blocked.status_code, 429)
+        self.assertIn("Too many failed sign-in attempts", self._error(blocked))
+        self.assertNotIn("Set-Cookie", blocked.headers)
+        self.assertEqual(blocked.headers.get("Retry-After"), "300")
+
+    def test_successful_sign_ins_do_not_spend_the_limit(self):
+        """Every attempt was counted, so a team behind one proxy address was
+        locked out after ten sign-ins in five minutes. Only failures count."""
+        self._make({"VULNSIGHT_RATE_LIMIT": "on", "VULNSIGHT_LOGIN_RATE": "2"},
+                   signed_in=False)
+        for attempt in range(4):
+            with self.subTest(attempt=attempt):
+                self.assertEqual(self._login().status_code, 302)
+        # The failures still count from zero: two are allowed, then 429.
+        self.assertEqual([self._login(password="guess-0001").status_code,
+                          self._login(password="guess-0002").status_code,
+                          self._login(password="guess-0003").status_code],
+                         [401, 401, 429])
+
+    def test_a_spent_budget_answers_before_any_password_is_checked(self):
+        """No scrypt for a refused attempt: it is 128 MiB of work, and its
+        verdict would tell a guesser when they had hit the password."""
+        self._make({"VULNSIGHT_RATE_LIMIT": "on", "VULNSIGHT_LOGIN_RATE": "1"},
+                   signed_in=False)
+        self.assertEqual(self._login(password="guess-0001").status_code, 401)
+        with mock.patch("modules.accounts.authenticate") as authenticate:
+            self.assertEqual(self._login().status_code, 429)
+        authenticate.assert_not_called()
+
+    def test_signing_in_never_lands_on_sign_out(self):
+        """An expired session's sign-out used to be sent to
+        /login?next=/logout, and signing in then followed it to a 405."""
+        page = self.client.get("/login?next=/logout")
+        self.assertIn('<input type="hidden" name="next" value="/">',
+                      page.get_data(as_text=True))
+        r = self._login(next="/logout")
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(r.headers["Location"], "/")
+
+    def test_an_expired_session_can_still_sign_out(self):
+        """Sign-out was guarded, so with an expired session the POST was
+        redirected to the sign-in form and the stale cookie stayed."""
+        token = self._sign_in(self.client)
+        with db.connection() as conn:
+            conn.execute("UPDATE user_sessions SET expires_at = now() - interval '1 second'")
+        accounts._forget_all()
+        r = self.client.post("/logout", headers={"Origin": "http://localhost"})
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(r.headers["Location"], "/login")
+        self.assertIsNone(self.client.get_cookie(app_module.SESSION_COOKIE))
+        self.assertIsNone(accounts.session_user(token))
+
+    def test_signing_out_with_no_session_only_clears_the_cookie(self):
+        for cookie in (None, "not-a-session"):
+            with self.subTest(cookie=cookie):
+                client = self.app.test_client()
+                if cookie:
+                    client.set_cookie(app_module.SESSION_COOKIE, cookie)
+                r = client.post("/logout", headers={"Origin": "http://localhost"})
+                self.assertEqual(r.status_code, 302)
+                self.assertEqual(r.headers["Location"], "/login")
+                self.assertIsNone(client.get_cookie(app_module.SESSION_COOKIE))
+
+    def test_signing_out_ends_the_session_on_the_server(self):
+        """Clearing the cookie is not enough: a copied cookie value must
+        stop working too, in this process and every other."""
+        self.assertEqual(self._login().status_code, 302)
+        cookie = self.client.get_cookie(app_module.SESSION_COOKIE)
+        assert cookie is not None
+        self.assertEqual(_session_rows(), 1)
+
+        out = self.client.post("/logout", headers={"Origin": "http://localhost"})
+        self.assertEqual(out.status_code, 302)
+        self.assertEqual(out.headers["Location"], "/login")
+        self.assertIsNone(self.client.get_cookie(app_module.SESSION_COOKIE))
+        self.assertEqual(_session_rows(), 0)
+
+        self.client.set_cookie(app_module.SESSION_COOKIE, cookie.value)
+        self.assertEqual(self.client.get("/api/v1/osv/status").status_code, 401)
+
+
+class TestSessionCookie(_AppCase):
+    def test_secure_exactly_when_the_browser_reached_us_over_tls(self):
+        """Without Secure, a session cookie set over HTTPS is replayed in
+        clear on any http:// request to the same host. With it on plain
+        http, the browser drops it and nobody can sign in."""
+        client = self._make(signed_in=False)
+        accounts.create_user(EMAIL, PASSWORD)
+        forwarded = {"headers": {"X-Forwarded-Proto": "https"}}
+        for label, env, request, secure in (
+            ("plain http", {}, {}, False),
+            ("https", {}, {"base_url": "https://localhost"}, True),
+            ("forced by the operator", {"VULNSIGHT_SECURE_COOKIES": "1"}, {}, True),
+            # The header is client-controlled unless a proxy we trust set it.
+            ("X-Forwarded-Proto from anyone", {}, forwarded, False),
+            ("X-Forwarded-Proto behind a trusted proxy",
+             {"VULNSIGHT_TRUST_PROXY": "1"}, forwarded, True),
+        ):
+            with self.subTest(label), mock.patch.dict(os.environ, env):
+                r = client.post("/login", data={"email": EMAIL, "password": PASSWORD},
+                                **request)
+                self.assertEqual(r.status_code, 302)
+                self.assertEqual("secure" in _cookie_attrs(r), secure)
+
+
+class TestBearerTokens(_AppCase):
+    def test_the_environment_token_works_in_either_header(self):
+        client = self._make({"VULNSIGHT_API_TOKEN": "s3cret"}, signed_in=False)
+        for headers in ({"X-VulnSight-Token": "s3cret"},
+                        {"Authorization": "Bearer s3cret"}):
+            with self.subTest(headers=headers):
+                self.assertEqual(
+                    client.get("/api/v1/osv/status", headers=headers).status_code, 200)
+                with mock.patch("modules.ghsa_client.fetch_advisories",
+                                return_value=[SAMPLE]):
+                    r = client.post("/api/v1/search", headers=headers,
+                                    json={"categories": ["bac"], "ecosystem": "maven"})
+                self.assertEqual(r.status_code, 200)
+        for headers in ({"X-VulnSight-Token": "wrong"},
+                        {"X-VulnSight-Token": "s3cret-and-more"},
+                        {"Authorization": "Basic s3cret"},
+                        {"Authorization": "Bearer"}):
+            with self.subTest(headers=headers):
+                self.assertEqual(
+                    client.get("/api/v1/osv/status", headers=headers).status_code, 401)
+
+    def test_a_database_token_works_until_it_is_revoked(self):
+        client = self._make(signed_in=False)
+        token = accounts.create_api_token("nightly sweep")
+        headers = {"Authorization": f"Bearer {token}"}
+        self.assertEqual(client.get("/api/v1/osv/status", headers=headers).status_code, 200)
         self.assertEqual(
-            self.client.post(
-                "/api/search",
-                json={"categories": ["bac"]},
-                headers={"X-VulnSight-Token": "wrong"},
-            ).status_code,
-            401,
-        )
+            client.get("/api/v1/osv/status",
+                       headers={"Authorization": f"Bearer {token[:-1]}"}).status_code,
+            401)
+
+        token_id = accounts.list_api_tokens()[0]["id"]
+        self.assertTrue(accounts.revoke_api_token(token_id))
+        self.assertEqual(client.get("/api/v1/osv/status", headers=headers).status_code, 401)
+
+
+class TestDatabaseOutageDuringAuth(_AppCase):
+    def test_an_outage_is_a_503_not_a_401(self):
+        """A 401 would bounce a signed-in user to the sign-in form for a
+        fault that is ours, and tell a script its token is wrong."""
+        client = self._make()
+        outage = psycopg.OperationalError("server closed the connection unexpectedly")
+        with mock.patch("modules.accounts.session_user", side_effect=outage):
+            with self.assertLogs("app", "ERROR"):
+                r = client.get("/api/v1/osv/status")
+            self.assertEqual(r.status_code, 503)
+            self.assertEqual(r.get_json(),
+                             {"error": "Database unavailable. Try again shortly."})
+
+        # The token lookup is the same database, and fails the same way.
+        anonymous = self.app.test_client()
+        with mock.patch("modules.accounts.api_token_valid", side_effect=outage), \
+                self.assertLogs("app", "ERROR"):
+            r = anonymous.get("/api/v1/osv/status",
+                              headers={"Authorization": "Bearer some-token"})
+        self.assertEqual(r.status_code, 503)
+
+    def test_sign_in_and_sign_out_answer_an_outage_with_503(self):
+        """Both run outside the auth hook, so its try/except did not cover
+        them: an outage there rendered a 500 page, which reads as a bug."""
+        client = self._make(signed_in=False)
+        outage = psycopg.OperationalError("server closed the connection unexpectedly")
+        origin = {"Origin": "http://localhost"}
+        with mock.patch("modules.accounts.authenticate", side_effect=outage), \
+                self.assertLogs("app", "ERROR"):
+            r = client.post("/login", data={"email": "a@example.com", "password": "x" * 10},
+                            headers=origin)
+        self.assertEqual(r.status_code, 503)
+        self.assertIn(b"Database unavailable", r.data)
+        signed_in = self._make()
+        with mock.patch("modules.accounts.end_session", side_effect=outage), \
+                self.assertLogs("app", "ERROR"):
+            r = signed_in.post("/logout", headers=origin)
+        self.assertEqual(r.status_code, 503)
+
+    def test_a_page_answers_an_outage_with_text_not_raw_json(self):
+        """The auth hook built every refusal with jsonify, so a browser
+        opening / during an outage was shown a raw JSON object."""
+        client = self._make()
+        for outage in (psycopg.OperationalError("server closed the connection"),
+                       psycopg_pool.PoolTimeout("couldn't get a connection after 15 s")):
+            with self.subTest(outage=type(outage).__name__), \
+                    mock.patch("modules.accounts.session_user", side_effect=outage), \
+                    self.assertLogs("app", "ERROR"):
+                r = client.get("/")
+            self.assertEqual(r.status_code, 503)
+            self.assertEqual(r.mimetype, "text/plain")
+            self.assertEqual(r.get_data(as_text=True).strip(),
+                             "Database unavailable. Try again shortly.")
+            # Still dressed like every other response.
+            self.assertIn("default-src 'self'", r.headers["Content-Security-Policy"])
+
+
+class TestDatabaseErrorsAreNotAllOutages(_AppCase):
+    """Every psycopg error used to be "503 Database unavailable", logged at
+    ERROR: a NUL byte from an anonymous client faked an outage, and a broken
+    query looked transient. Only db.Unavailable is a 503 now."""
+
+    def test_a_nul_byte_in_advisory_ids_is_a_400_not_an_outage(self):
+        """Through the real database: the NUL is refused by psycopg as a
+        DataError, which is the caller's input, not our outage."""
+        client = self._make()
+        cfg = ai_classifier.AIConfig("anthropic", "https://x", ["tok"], "PRO")
+        with mock.patch("modules.ai_classifier.load_config", return_value=cfg), \
+                self.assertNoLogs("app", "ERROR"):
+            r = client.post("/api/v1/ai/classify",
+                            json={"categories": ["bac"], "advisory_ids": ["GHSA-\x00x"]})
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(r.get_json(), {"error": "Invalid input."})
+
+    def test_a_value_refused_during_the_auth_check_is_a_400(self):
+        client = self._make()
+        refused = psycopg.DataError("PostgreSQL text fields cannot contain NUL (0x00) bytes")
+        with mock.patch("modules.accounts.session_user", side_effect=refused), \
+                self.assertNoLogs("app", "ERROR"):
+            api = client.get("/api/v1/osv/status")
+            page = client.get("/")
+        self.assertEqual(api.status_code, 400)
+        self.assertEqual(api.get_json(), {"error": "Invalid input."})
+        self.assertEqual(page.status_code, 400)
+        self.assertEqual(page.get_data(as_text=True).strip(), "Invalid input.")
+
+    def test_a_broken_query_is_a_500_with_its_traceback(self):
+        """A bug must look like one: a 500, and a traceback in the log."""
+        client = self._make()
+        bug = psycopg.errors.UndefinedColumn('column "nope" does not exist')
+        with mock.patch("modules.accounts.session_user", side_effect=bug), \
+                self.assertLogs("app", "ERROR") as logged:
+            r = client.get("/api/v1/osv/status")
+        self.assertEqual(r.status_code, 500)
+        self.assertEqual(r.get_json(), {"error": "Internal error. See server logs."})
+        self.assertNotIn("nope", r.get_data(as_text=True))
+        self.assertTrue(any(record.exc_info for record in logged.records),
+                        "the 500 was logged without its traceback")
+
+    def test_a_nul_byte_in_the_sign_in_email_is_just_a_failed_sign_in(self):
+        """It used to reach the database as a query parameter: 503, and an
+        ERROR line, for one anonymous request."""
+        client = self._make(signed_in=False)
+        with self.assertNoLogs("app", "ERROR"):
+            r = client.post("/login", data={"email": "a\x00@example.com",
+                                            "password": "x" * 10})
+        self.assertEqual(r.status_code, 401)
+
+
+class TestRateLimits(_AppCase):
+    def _make(self, env=None, *, signed_in=True):
+        merged = {"VULNSIGHT_RATE_LIMIT": "on", "VULNSIGHT_SEARCH_RATE": "30",
+                  "VULNSIGHT_AI_RATE": "20", "VULNSIGHT_RATE_WINDOW": "60"}
+        merged.update(env or {})
+        return super()._make(merged, signed_in=signed_in)
 
     def test_csrf_allows_configured_public_host(self):
         self._make({"VULNSIGHT_PUBLIC_HOST": "vulnsight.example"})
@@ -1138,26 +1592,21 @@ class TestAppAuthAndLimits(unittest.TestCase):
         """Auth runs before rate limiting, so a rejected caller spends nothing.
 
         With the hooks the other way round an unauthenticated flood drained the
-        shared bucket and the operator's own next request — with the right
-        token — came back 429. Every request here is 401; none reaches the
-        limiter, and the authenticated request that follows still succeeds.
+        shared bucket and the operator's own next request came back 429.
+        Every anonymous request here is 401; none reaches the limiter, and
+        the signed-in request that follows still succeeds.
         """
-        self._make({
-            "VULNSIGHT_API_TOKEN": "secret",
-            "VULNSIGHT_SEARCH_RATE": "2",
-            "VULNSIGHT_RATE_WINDOW": "60",
-        })
+        self._make({"VULNSIGHT_SEARCH_RATE": "2", "VULNSIGHT_RATE_WINDOW": "60"},
+                   signed_in=False)
         rejected = [
             self.client.post("/api/search", json={"categories": ["bac"]}).status_code
             for _ in range(6)
         ]
         self.assertEqual(rejected, [401] * 6)
+        self._sign_in(self.client)
         with mock.patch("modules.ghsa_client.fetch_advisories", return_value=[SAMPLE]):
             operator = self.client.post(
-                "/api/search",
-                json={"categories": ["bac"], "ecosystem": "maven"},
-                headers={"X-VulnSight-Token": "secret"},
-            )
+                "/api/search", json={"categories": ["bac"], "ecosystem": "maven"})
         self.assertEqual(operator.status_code, 200)
 
     def test_rate_limit_key_ignores_forwarded_for_by_default(self):
@@ -1211,75 +1660,6 @@ class TestAppAuthAndLimits(unittest.TestCase):
         self.assertIn("bug class", (response.get_json() or {}).get("error", ""))
         spend.assert_not_called()
 
-    def test_a_route_outside_api_is_not_unauthenticated_by_default(self):
-        """Auth matched on `request.path.startswith("/api/")` while the rate
-        limiter matched on the endpoint and carried a comment explaining why
-        the path was wrong. Two guards, two notions of "protected": the next
-        POST /export or /admin/reindex would have been open, and no test
-        would have noticed."""
-        self._make({"GLM_TOKEN": "live-key", "VULNSIGHT_API_TOKEN": "s3cret",
-                    "VULNSIGHT_RATE_LIMIT": "off"})
-
-        @self.app.route("/admin/reindex", methods=["POST"])
-        def _admin_reindex():
-            from flask import jsonify
-            return jsonify({"ok": True})
-
-        client = self.app.test_client()
-        self.assertEqual(client.post("/admin/reindex").status_code, 401)
-        self.assertEqual(
-            client.post("/admin/reindex",
-                        headers={"X-VulnSight-Token": "s3cret"}).status_code,
-            200)
-
-    def test_public_reference_data_stays_readable_without_a_token(self):
-        self._make({"GLM_TOKEN": "live-key", "VULNSIGHT_API_TOKEN": "s3cret",
-                    "VULNSIGHT_RATE_LIMIT": "off"})
-        client = self.app.test_client()
-        # "/" renders the shell, which asks gh whether it is authenticated.
-        # Unmocked that shells out to the real `gh auth status` with the
-        # operator's credentials, in a suite whose header promises it needs
-        # neither network nor credentials.
-        with mock.patch("modules.ghsa_client.gh_auth_ok", return_value=True):
-            for path in ("/", "/api/v1/cwes", "/api/v1/meta",
-                         "/api/v1/openapi.json", "/api/v1/osv/status"):
-                with self.subTest(path=path):
-                    self.assertEqual(client.get(path).status_code, 200)
-
-    def test_a_mutating_api_call_still_needs_the_token(self):
-        self._make({"GLM_TOKEN": "live-key", "VULNSIGHT_API_TOKEN": "s3cret",
-                    "VULNSIGHT_RATE_LIMIT": "off"})
-        client = self.app.test_client()
-        self.assertEqual(
-            client.post("/api/v1/search", json={"categories": ["bac"]}).status_code,
-            401)
-
-    def test_non_loopback_autogens_token(self):
-        data_dir = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, data_dir, ignore_errors=True)
-        self._make({
-            "HOST": "0.0.0.0",
-            "VULNSIGHT_BIND": "0.0.0.0",
-            "GLM_TOKEN": "live-key",
-            "VULNSIGHT_API_TOKEN": "",
-            "VULNSIGHT_DATA_DIR": data_dir,
-            "VULNSIGHT_RATE_LIMIT": "off",
-        })
-        token = self.app.config["VULNSIGHT_TOKEN"]
-        self.assertTrue(token)
-        path = os.path.join(data_dir, ".vulnsight_api_token")
-        with open(path, encoding="utf-8") as fh:
-            saved = fh.read().strip()
-        self.assertEqual(saved, token)
-        self.assertEqual(self.client.post("/api/search", json={"categories": ["bac"]}).status_code, 401)
-        with mock.patch("modules.ghsa_client.fetch_advisories", return_value=[SAMPLE]):
-            ok = self.client.post(
-                "/api/search",
-                json={"categories": ["bac"], "ecosystem": "maven"},
-                headers={"X-VulnSight-Token": token},
-            )
-        self.assertEqual(ok.status_code, 200)
-
     def test_ai_rate_limit(self):
         self._make({"VULNSIGHT_AI_RATE": "1", "VULNSIGHT_RATE_WINDOW": "60"})
         with mock.patch("modules.ai_classifier.ping", return_value={"ok": True}):
@@ -1289,34 +1669,18 @@ class TestAppAuthAndLimits(unittest.TestCase):
         self.assertEqual(second.status_code, 429)
 
 
-class TestConditionalRequestsFollowTheSpec(unittest.TestCase):
+class TestConditionalRequestsFollowTheSpec(_AppCase):
     """`If-None-Match == etag` rejected both legal forms a caller may send:
     a comma-separated tag list and `*`.
 
-    That matters more than a style nit here. app.py's own comment frames
-    the 304 on /openapi.json as a DoS control -- the endpoint is
-    unauthenticated and exempt from the rate limiter precisely because the
-    304 is meant to be the cheap path -- so a caller sending a tag list
+    That matters more than a style nit here. app.py frames the 304 on
+    /openapi.json as the cheap path -- the endpoint is exempt from the rate
+    limiter, which only meters POSTs -- so a caller sending a tag list
     walked past it and re-serialised the whole document every time."""
 
     def setUp(self):
-        self.tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
-        self.tmp.close()
-        self._orig_db = cache.DB_PATH
-        cache.DB_PATH = self.tmp.name
-        self._env = mock.patch.dict(os.environ, {
-            "VULNSIGHT_API_TOKEN": "", "VULNSIGHT_RATE_LIMIT": "off",
-            "VULNSIGHT_BIND": "127.0.0.1"}, clear=False)
-        self._env.start()
-        from app import create_app
-        self.client = create_app().test_client()
-
-    def tearDown(self):
-        self._env.stop()
-        cache.DB_PATH = self._orig_db
-        for ext in ("", "-wal", "-shm"):
-            with contextlib.suppress(OSError):
-                os.unlink(self.tmp.name + ext)
+        super().setUp()
+        self._make()
 
     def _etag(self, path):
         response = self.client.get(path)

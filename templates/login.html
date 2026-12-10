@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#15181d">
+  <meta name="robots" content="noindex">
+  <title>Sign in — VulnSight</title>
+  <link rel="icon" href="{{ url_for('static', filename='favicon.svg') }}" type="image/svg+xml">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <script nonce="{{ csp_nonce }}">
+    (function() {
+      var saved = null;
+      try { saved = localStorage.getItem('theme'); } catch (_) { saved = null; }
+      if (saved === 'light' || saved === 'dark') {
+        document.documentElement.dataset.theme = saved;
+      }
+    })();
+  </script>
+</head>
+<body class="login-page">
+  <main class="login-shell">
+    <form class="login-card" method="post" action="{{ url_for('login') }}" novalidate>
+      <div class="login-brand">
+        <span class="logo" aria-hidden="true">VS</span>
+        <span class="brand-copy">
+          <span class="brand-name">VulnSight</span>
+          <span class="brand-sub">Advisory search by CWE</span>
+        </span>
+      </div>
+      <h1 class="login-title">Sign in</h1>
+      {% if error %}
+      <p class="login-error" role="alert">{{ error }}</p>
+      {% endif %}
+      <input type="hidden" name="next" value="{{ next_url }}">
+      <label for="login-email">Email</label>
+      <input id="login-email" name="email" type="email" autocomplete="username"
+             autocapitalize="none" spellcheck="false" required value="{{ email }}"
+             {% if not email %}autofocus{% endif %}>
+      <label for="login-password">Password</label>
+      <input id="login-password" name="password" type="password"
+             autocomplete="current-password" required {% if email %}autofocus{% endif %}>
+      <button type="submit">Sign in</button>
+    </form>
+  </main>
+</body>
+</html>

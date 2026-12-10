@@ -4,23 +4,39 @@ Run:
     ./run.sh          # or: python app.py
 Then open http://127.0.0.1:5000
 
-Environment: reads .env in this folder (see .env.example) for the AI provider.
+Environment: reads .env in this folder (see .env.example). DATABASE_URL is
+required: every piece of state lives in PostgreSQL (modules/schema.py).
 """
 
 from __future__ import annotations
 
 import functools
+import hashlib
 import logging
 import os
+import posixpath
+import re
 import secrets
 import sys
+from urllib.parse import unquote, urlsplit
 
-from flask import Flask, g, jsonify, make_response, render_template, request
+from flask import (
+    Flask,
+    g,
+    jsonify,
+    make_response,
+    redirect,
+    render_template,
+    request,
+    url_for,
+)
 
 from modules import (
+    accounts,
     ai_classifier,
     cache,
     config,
+    db,
     jobs,
     openapi,
     osv_client,
@@ -58,7 +74,13 @@ def _json_object() -> tuple[dict | None, tuple | None]:
     """Require a JSON object so cross-origin text/plain requests are rejected."""
     if not request.is_json:
         return None, (jsonify({"error": "Content-Type must be application/json."}), 415)
-    body = request.get_json(silent=True)
+    try:
+        body = request.get_json(silent=True)
+    except RecursionError:
+        # silent=True swallows ValueError only. A body of a few hundred KB
+        # of "[" -- well inside MAX_REQUEST_BYTES -- exhausts the decoder's
+        # recursion limit, and that escaped as a 500.
+        return None, (jsonify({"error": "Request body is nested too deeply."}), 400)
     if not isinstance(body, dict):
         return None, (jsonify({"error": "Request body must be a JSON object."}), 400)
     return body, None
@@ -107,15 +129,84 @@ def _run_search_job(request_body: dict) -> dict:
     return _search_payload(q, outcome)
 
 
+SESSION_COOKIE = "vulnsight_session"
+
+# Paths a browser must never be sent back to after signing in. /logout only
+# answers POST, so landing on it -- `/login?next=/logout`, which an expired
+# session's sign-out used to produce -- was a 405 page.
+_NO_RETURN_PATHS = frozenset({"/logout"})
+
+
+def _safe_next(target: str | None) -> str:
+    """Where to send a user after sign-in: a local path, never another site.
+
+    `next` arrives in the query string, so anything that is not a plain
+    same-origin path -- `//evil.example`, `https://...`, a backslash that some
+    browsers read as a slash -- is an open redirect and becomes "/". So does
+    a path in _NO_RETURN_PATHS, compared the way the browser and the router
+    will resolve it: percent-decoded, slashes merged, dot segments removed.
+    """
+    value = (target or "").strip()
+    if (not value.startswith("/") or value.startswith("//")
+            or "\\" in value or any(ord(ch) < 32 for ch in value)):
+        return "/"
+    resolved = posixpath.normpath(re.sub(r"/{2,}", "/", unquote(urlsplit(value).path)))
+    if resolved in _NO_RETURN_PATHS:
+        return "/"
+    return value
+
+
+def _history_scope(user: accounts.User | None) -> str:
+    """The namespace for this account's recent searches in localStorage.
+
+    History never leaves the browser, and it was kept under one global key,
+    so a second account signing in on the same browser was shown the first
+    account's searches. The namespace is per account without naming it: 16
+    hex characters of SHA-256 over the id and email, where the email itself
+    would sit in plain view in any storage inspector. A bearer-token caller
+    has no account, so it gets a namespace of its own.
+    """
+    if user is None:
+        return "token"
+    return hashlib.sha256(f"{user.id}:{user.email}".encode()).hexdigest()[:16]
+
+
+# HTML pages that live under /api/. Everything else there is for scripts.
+_HTML_UNDER_API = frozenset({"api_docs"})
+
+
+def _is_api_request() -> bool:
+    """Whether the caller is a script that expects JSON, not a browser page.
+
+    By path, because a path that matches no route has no endpoint to ask --
+    except /api/docs, which is a page a person opens in a browser.
+    """
+    return request.path.startswith("/api/") and request.endpoint not in _HTML_UNDER_API
+
+
+def _error_response(message: str, status: int):
+    """An error in the shape the caller can read.
+
+    `{"error": ...}` for a script; a line of plain text for a browser, which
+    rendered the JSON object raw when the database was down or a form post
+    failed the same-origin check. Plain text, not a template: an error page
+    that needs the template engine, the static files and a nonce has more
+    ways to fail than the error it reports.
+    """
+    if _is_api_request():
+        return jsonify({"error": message}), status
+    return message + "\n", status, {"Content-Type": "text/plain; charset=utf-8"}
+
+
 def _etag_matches(header: str | None, etag: str) -> bool:
     """RFC 9110 S13.1.2 If-None-Match, not a string equality.
 
     `== etag` rejected both legal forms a caller may send: a comma-separated
     tag list, and `*`. That matters more than a style nit on /openapi.json,
-    which is unauthenticated and exempt from the rate limiter precisely
-    because the 304 is supposed to be the cheap path -- so a caller sending
-    a tag list walked straight past the control and re-serialised the whole
-    document every time. Comparison is weak, which is correct for the weak
+    which is exempt from the rate limiter precisely because the 304 is
+    supposed to be the cheap path -- so a caller sending a tag list walked
+    straight past the control and re-serialised the whole document every
+    time. Comparison is weak, which is correct for the weak
     validators both endpoints emit.
     """
     if not header:
@@ -150,9 +241,12 @@ def _not_modified(etag: str, cache_control: str):
 def create_app():
     """Application factory: build and return a fully configured Flask app."""
     config.load_dotenv()
-    cache.init_db()
-    # Jobs from a previous process are not running any more — the pool died with
-    # it — so fail them now rather than leaving a poller waiting forever.
+    try:
+        db.migrate()
+    except db.DatabaseNotConfigured as exc:
+        raise SystemExit(str(exc)) from None
+    # Jobs whose owner has stopped heartbeating are not running any more, so
+    # fail them now rather than leaving a poller waiting forever.
     jobs.startup()
 
     app = Flask(__name__)
@@ -162,11 +256,10 @@ def create_app():
     except ValueError:
         _max_request_bytes = 1048576
     app.config["MAX_CONTENT_LENGTH"] = max(1024, _max_request_bytes)
-    # Not HOST: gunicorn binds from its own --bind and never reads HOST, so
-    # under any WSGI server HOST describes nothing and must not be allowed to
-    # switch the token requirement off. See security.resolved_bind_host.
-    security.ensure_api_token_for_bind(security.resolved_bind_host())
+    # Optional static bearer token for scripts, alongside the api_tokens table.
     app.config["VULNSIGHT_TOKEN"] = os.environ.get("VULNSIGHT_API_TOKEN", "").strip()
+    app.config["SESSION_TTL"] = max(
+        300, security.env_int("VULNSIGHT_SESSION_TTL", accounts.DEFAULT_SESSION_TTL))
     app.config["PUBLIC_HOSTS"] = security.public_hosts_from_env()
     _rate_off = os.environ.get("VULNSIGHT_RATE_LIMIT", "on").strip().lower() in (
         "0", "off", "false", "no",
@@ -174,10 +267,15 @@ def create_app():
     app.config["RATE_LIMIT_ENABLED"] = not _rate_off
     _rate_window = security.env_int("VULNSIGHT_RATE_WINDOW", 60)
     app.config["SEARCH_LIMITER"] = security.RateLimiter(
-        security.env_int("VULNSIGHT_SEARCH_RATE", 30), _rate_window
+        security.env_int("VULNSIGHT_SEARCH_RATE", 30), _rate_window, scope="search"
     )
     app.config["AI_LIMITER"] = security.RateLimiter(
-        security.env_int("VULNSIGHT_AI_RATE", 20), _rate_window
+        security.env_int("VULNSIGHT_AI_RATE", 20), _rate_window, scope="ai"
+    )
+    # Per client address, over five minutes: enough for a typo or two, far
+    # too few to guess a password.
+    app.config["LOGIN_LIMITER"] = security.RateLimiter(
+        security.env_int("VULNSIGHT_LOGIN_RATE", 10), 300, scope="login"
     )
 
     # -----------------------------------------------------------------------
@@ -210,48 +308,58 @@ def create_app():
             extra_hosts=app.config.get("PUBLIC_HOSTS") or [],
         ):
             return None
-        return jsonify({"error": "Cross-origin request blocked."}), 403
+        # Readable text for the sign-in and sign-out forms, JSON for /api.
+        return _error_response("Cross-origin request blocked.", 403)
 
     # Auth is registered before rate limiting, and the order is load-bearing:
     # Flask runs before_request hooks in registration order, so with it the
     # other way round an unauthenticated caller spent the operator's own bucket
     # and locked them out with a 429 while every one of its requests was 401.
-    # Reference data a reader may fetch without a token: the CWE catalog,
-    # the taxonomy, the spec, the status pills. Everything else -- including
-    # an endpoint added later -- needs one.
-    _UNAUTHENTICATED_ENDPOINTS = frozenset({
-        "index", "static", "api_meta", "api_cwes", "api_docs",
-        "api_openapi", "api_osv_status",
-    })
+    #
+    # Signing in is mandatory. The only endpoints reachable without a session
+    # or a bearer token are the sign-in page itself, sign-out, static assets,
+    # and /api/meta, which container healthchecks poll. Everything else --
+    # including an endpoint added later, and an unknown path (404) -- is
+    # guarded until it is listed here.
+    #
+    # Sign-out is public because it must work for a session that has already
+    # expired: guarded, that POST was redirected to the sign-in form, and the
+    # stale cookie stayed. It is still a POST behind the same-origin check,
+    # and without a valid session it only clears the cookie.
+    _PUBLIC_ENDPOINTS = frozenset({"static", "login", "logout", "api_meta"})
 
     @app.before_request
     def _auth_check():
+        g.user = None
         # OPTIONS is protocol, not data: it returns Flask's method list and
         # no application content, and refusing it would only break a
         # preflight that CSRF already refuses on its own terms.
         if request.method == "OPTIONS":
             return None
-        # One allowlist decides, for every method. There used to be a method
-        # check above this -- "anything that is not a write, except job
-        # polling, is public" -- which returned before the allowlist was
-        # ever consulted. Since every allowlisted endpoint is GET-only and
-        # api_jobs_get was the one GET excluded by name, the allowlist was
-        # unreachable: dead code whose own comment claimed it was what made
-        # a new route fail closed. It is now. A GET added later is guarded
-        # until it is listed here, which is the behaviour this was written
-        # for; an unknown endpoint (404) lands here and is guarded too.
-        if request.endpoint in _UNAUTHENTICATED_ENDPOINTS:
+        if request.endpoint in _PUBLIC_ENDPOINTS:
             return None
-        expected = app.config.get("VULNSIGHT_TOKEN") or ""
-        if not expected:
-            return None  # auth not configured; token_matches itself fails closed
+        # No try/except here: a database error raised by these lookups goes
+        # to the same error handlers as one raised in a view, so an outage is
+        # a 503, a refused value a 400 and a bug a 500 -- one mapping, not a
+        # second copy of it that turned every psycopg error into "outage".
+        user = accounts.session_user(request.cookies.get(SESSION_COOKIE))
+        if user is not None:
+            g.user = user
+            return None
         provided = security.extract_request_token(
             request.headers.get("X-VulnSight-Token"),
             request.headers.get("Authorization"),
         )
-        if security.token_matches(expected, provided):
+        if provided and (
+            security.token_matches(app.config.get("VULNSIGHT_TOKEN") or "", provided)
+            or accounts.api_token_valid(provided)
+        ):
             return None
-        return jsonify({"error": "Authentication required."}), 401
+        if _is_api_request():
+            return jsonify({"error": "Authentication required."}), 401
+        # A page -- /api/docs included -- sends the browser to sign in.
+        target = request.full_path if request.query_string else request.path
+        return redirect(url_for("login", next=_safe_next(target)))
 
     @app.before_request
     def _rate_limit():
@@ -286,7 +394,11 @@ def create_app():
         nonce = g.get("csp_nonce", "")
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
-        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        # same-origin, not no-referrer: under no-referrer a browser sends
+        # `Origin: null` on an HTML form POST (Fetch spec, "append a request
+        # Origin header"), so the CSRF gate refused the sign-in and sign-out
+        # forms. same-origin still sends nothing to any other site.
+        response.headers.setdefault("Referrer-Policy", "same-origin")
         response.headers.setdefault(
             "Permissions-Policy", "camera=(), microphone=(), geolocation=()"
         )
@@ -304,15 +416,25 @@ def create_app():
                 "form-action 'self'",
             )),
         )
+        # Nothing here may be kept by an HTTP cache unless the endpoint says
+        # so: a signed-in page -- results, verdicts, the account's email --
+        # must not be replayable after sign-out. It is not the whole fix for
+        # Back: Chrome restores even no-store pages from its back/forward
+        # cache without a request, which the pages handle themselves on
+        # `pageshow` (static/app.js, templates/apidocs.html).
+        # setdefault, so the endpoints that choose their own caching keep it:
+        # /api/v1/cwes and /api/v1/openapi.json (ETag, `private`), and static
+        # files (`no-cache`, revalidated).
+        response.headers.setdefault("Cache-Control", "no-store")
         return response
 
     # Error handlers. A script driving /api/ is promised {"error": ...} on every
     # failure, but only 413 was handled, so a wrong path or an unhandled
     # exception answered with a Werkzeug HTML page — and a client doing
     # r.json() got a parse error instead of the reason. HTML is still correct
-    # for the UI, so the shape is chosen by path.
+    # for the UI, so the shape is chosen by _is_api_request().
     def _api_error(message: str, status: int, original):
-        if request.path.startswith("/api/"):
+        if _is_api_request():
             return jsonify({"error": message}), status
         return original
 
@@ -328,6 +450,34 @@ def create_app():
     def method_not_allowed(error):
         return _api_error("Method not allowed for this endpoint.", 405, error)
 
+    # Database errors, from a view or from the auth hook. Only "the database
+    # cannot answer right now" is a 503: every psycopg error used to be one,
+    # so a NUL byte in a sign-in email gave any anonymous client a way to
+    # fake an outage (with an ERROR line to match), and a broken query read
+    # as transient. Flask picks the handler by the exception's MRO, so the
+    # most specific class below wins.
+    def database_unavailable(error):
+        logger.error("Database unavailable on %s: %s", request.path, error)
+        return _error_response("Database unavailable. Try again shortly.", 503)
+
+    # Registered per class, from db.Unavailable itself, so whatever db.py
+    # counts as "unavailable" is answered as one here.
+    for unavailable in db.Unavailable:
+        app.register_error_handler(unavailable, database_unavailable)
+
+    @app.errorhandler(db.BadInput)
+    def database_refused_input(error):
+        # The client's mistake, not ours: no traceback, and not at ERROR,
+        # where anyone could otherwise page the operator with one request.
+        logger.info("Database refused a value on %s (%s)", request.path,
+                    type(error).__name__)
+        return _error_response("Invalid input.", 400)
+
+    @app.errorhandler(db.Error)
+    def database_error(error):
+        logger.error("Database error on %s", request.path, exc_info=error)
+        return _error_response("Internal error. See server logs.", 500)
+
     @app.errorhandler(500)
     def internal_error(error):
         logger.exception("Unhandled error on %s", request.path)
@@ -336,6 +486,75 @@ def create_app():
     # -----------------------------------------------------------------------
     # Pages
     # -----------------------------------------------------------------------
+
+    def _secure_cookies() -> bool:
+        """Mark the session cookie Secure whenever the client reached us over TLS."""
+        if request.is_secure or security.env_flag("VULNSIGHT_SECURE_COOKIES", False):
+            return True
+        return (security.env_flag("VULNSIGHT_TRUST_PROXY", False)
+                and request.headers.get("X-Forwarded-Proto", "").lower() == "https")
+
+    @app.route("/login", methods=["GET", "POST"])
+    def login():
+        next_url = _safe_next(request.values.get("next"))
+
+        def _form(error: str | None, status: int, email: str = "",
+                  headers: dict[str, str] | None = None):
+            body = render_template("login.html", error=error, email=email,
+                                   next_url=next_url, csp_nonce=g.csp_nonce)
+            return body, status, headers or {}
+
+        if request.method == "GET":
+            if accounts.session_user(request.cookies.get(SESSION_COOKIE)) is not None:
+                return redirect(next_url)
+            return _form(None, 200)
+
+        email = (request.form.get("email") or "").strip()
+        password = request.form.get("password") or ""
+        # Failed attempts are what is limited, not attempts. Counting every
+        # sign-in locked out a team behind one proxy after ten successful
+        # sign-ins in five minutes. So the budget is peeked before any
+        # password is checked -- spent means 429 with no scrypt, even for the
+        # right password, which would otherwise tell a guesser when they hit
+        # it -- and a hit is recorded only once an attempt has failed.
+        #
+        # Keyed per client address, not per email: a per-email limit lets
+        # anyone lock any user out by failing ten times with their address.
+        # The cost is that people sharing an address share one failure budget.
+        limiter: security.RateLimiter | None = (
+            app.config.get("LOGIN_LIMITER")
+            if app.config.get("RATE_LIMIT_ENABLED", True) else None)
+        key = security.client_key(request.remote_addr, request.headers.get("X-Forwarded-For"))
+        if limiter is not None and limiter.exhausted(key):
+            return _form("Too many failed sign-in attempts. Wait a few minutes and try again.",
+                         429, email, {"Retry-After": str(limiter.window_seconds)})
+        user = accounts.authenticate(email, password)
+        if user is None:
+            if limiter is not None:
+                limiter.allow(key)
+            # One message for unknown email and wrong password: telling them
+            # apart tells an attacker which accounts exist.
+            return _form("Incorrect email or password.", 401, email)
+        ttl = app.config["SESSION_TTL"]
+        token = accounts.create_session(
+            user, ttl_seconds=ttl, ip=request.remote_addr,
+            user_agent=request.headers.get("User-Agent"))
+        response = redirect(next_url)
+        response.set_cookie(SESSION_COOKIE, token, max_age=ttl, httponly=True,
+                            secure=_secure_cookies(), samesite="Lax", path="/")
+        return response
+
+    @app.route("/logout", methods=["POST"])
+    def logout():
+        """End the session, if there is one, and clear the cookie either way.
+
+        Public (see _PUBLIC_ENDPOINTS), so an expired or unknown cookie is
+        simply cleared; the same-origin check still applies to the POST.
+        """
+        accounts.end_session(request.cookies.get(SESSION_COOKIE))
+        response = redirect(url_for("login"))
+        response.delete_cookie(SESSION_COOKIE, path="/")
+        return response
 
     @app.route("/")
     def index():
@@ -392,7 +611,8 @@ def create_app():
             gh_ok=ghsa.gh_auth_ok(),
             cached_count=cache.count_advisories(),
             csp_nonce=g.csp_nonce,
-            auth_required=bool(app.config.get("VULNSIGHT_TOKEN")),
+            user_email=g.user.email if g.get("user") else None,
+            history_scope=_history_scope(g.get("user")),
         )
 
     # -----------------------------------------------------------------------
@@ -465,10 +685,10 @@ def create_app():
     def api_openapi():
         """The machine-readable contract, for client generators and Postman."""
         # The ETag already declares this immutable per API_VERSION, so the
-        # 304 is checked before anything is built. This endpoint is
-        # unauthenticated and exempt from the rate limiter (POST only), which
-        # made rebuilding and re-serialising a 449-line document per request
-        # the cheapest CPU on the box to burn remotely.
+        # 304 is checked before anything is built. This endpoint is exempt
+        # from the rate limiter (POST only), which made rebuilding and
+        # re-serialising a 449-line document per request the cheapest CPU on
+        # the box to burn for any signed-in caller or token holder.
         etag = f'W/"openapi-{openapi.API_VERSION}"'
         if _etag_matches(request.headers.get("If-None-Match"), etag):
             return _not_modified(etag, "private, max-age=3600")
@@ -517,7 +737,12 @@ def create_app():
             search_service.parse_search_query(body)
         except search_service.SearchError as e:
             return jsonify({"error": e.public_message}), e.status
-        job_id = jobs.submit("search", body, _run_search_job)
+        try:
+            job_id = jobs.submit("search", body, _run_search_job)
+        except jobs.JobFailure as e:
+            # A full queue is refused with 503 ("back off and retry"); it
+            # reached the client as a 500 because nothing here caught it.
+            return jsonify({"error": e.public_message}), e.status
         response = jsonify({
             "job_id": job_id,
             "kind": "search",
@@ -585,7 +810,9 @@ def create_app():
 
         cfg = ai_classifier.load_config()
         if not cfg.configured:
-            return jsonify({"error": "AI not configured. Set AI_* in .env."}), 400
+            # Keys live in the database now; .env is only an import source.
+            return jsonify({"error": "AI not configured: no provider with keys "
+                                     "(see `python -m modules.admin ai`)."}), 400
         if not advisory_ids:
             return jsonify({"error": "No advisories to classify."}), 400
         # No batch-size check here: parse_str_list above was given
@@ -621,11 +848,6 @@ if __name__ == "__main__":
     port = int(os.environ.get("PORT", "5000"))
     host = os.environ.get("HOST", "127.0.0.1").strip() or "127.0.0.1"
     debug = "--debug" in sys.argv
-    # Declare the bind before building the app: this is the one entry point
-    # that knows the real listen address, and create_app() decides whether an
-    # API token is mandatory from it.
-    security.declare_self_bind(host)
-    security.assert_safe_bind(host)
     security.assert_safe_debug(host, debug)
     app = create_app()
     print(f"  VulnSight -> http://{host}:{port}")
