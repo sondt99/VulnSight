@@ -117,6 +117,17 @@ class _AppCase(PgTestCase, unittest.TestCase):
         self.client = self.app.test_client()
         self.client.environ_base["HTTP_AUTHORIZATION"] = f"Bearer {_TOKEN}"
 
+    def person(self):
+        """A client signed in from a browser. Token management answers
+        nothing else: the bearer token every other request here carries gets
+        a 403 there, which is the point of it."""
+        from app import SESSION_COOKIE
+        from modules import accounts
+        user = accounts.create_user("person@example.test", "a long enough password")
+        client = self.app.test_client()
+        client.set_cookie(SESSION_COOKIE, accounts.create_session(user))
+        return client
+
     def tearDown(self):
         # Before the database is released: a job worker still running would
         # write its result into it.
@@ -269,6 +280,17 @@ class TestSpecMatchesRealResponses(_AppCase):
                 time.sleep(0.01)
         self.assertIn("done", seen)
 
+    def test_real_token_responses_validate(self):
+        schemas = self.spec["components"]["schemas"]
+        person = self.person()
+        minted = person.post("/api/v1/tokens", json={"label": "nightly cron"})
+        self.assertEqual(minted.status_code, 201)
+        self.assertEqual(validate(minted.get_json(), schemas["MintedToken"]), [])
+        person.post("/api/v1/tokens", json={"label": "forever", "days": None})
+        listed = person.get("/api/v1/tokens").get_json()
+        self.assertEqual(validate(listed, schemas["TokenList"]), [])
+        self.assertEqual(len(listed["tokens"]), 2)
+
     def test_an_error_response_validates(self):
         schema = self.spec["components"]["schemas"]["Error"]
         body = self.client.post("/api/v1/search", json={"categories": []}).get_json()
@@ -302,23 +324,31 @@ class TestEveryStatusTheHandlersSendIsDocumented(_AppCase):
         return set(self.spec["paths"][path][method]["responses"])
 
     def _assert_documented(self, path, status, **kwargs):
-        response = self.client.post(path, **kwargs)
+        client = self.person() if path.startswith("/api/v1/tokens") else self.client
+        response = client.post(path, **kwargs)
         self.assertEqual(response.status_code, status)
         self.assertIn(str(status), self._documented(path),
                       f"{path} returns {status} and the spec does not say so")
 
     def test_a_request_with_no_json_content_type_is_a_documented_415(self):
         for path in ("/api/v1/search", "/api/v1/ai/classify", "/api/v1/ai/test",
-                     "/api/v1/jobs"):
+                     "/api/v1/jobs", "/api/v1/tokens"):
             with self.subTest(path=path):
                 self._assert_documented(path, 415, data="not json")
 
     def test_a_non_object_json_body_is_a_documented_400(self):
         for path in ("/api/v1/search", "/api/v1/ai/classify", "/api/v1/ai/test",
-                     "/api/v1/jobs"):
+                     "/api/v1/jobs", "/api/v1/tokens"):
             with self.subTest(path=path):
                 self._assert_documented(path, 400, data="[1, 2, 3]",
                                         content_type="application/json")
+
+    def test_a_token_asking_for_tokens_is_a_documented_403(self):
+        for method, path in (("get", "/api/v1/tokens"), ("post", "/api/v1/tokens")):
+            with self.subTest(method=method):
+                response = getattr(self.client, method)(path, json={"label": "x"})
+                self.assertEqual(response.status_code, 403)
+                self.assertIn("403", self._documented(path, method))
 
     def test_ai_test_does_not_claim_its_body_is_optional(self):
         """It is the handler that decides, and the handler requires one."""

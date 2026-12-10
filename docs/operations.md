@@ -150,6 +150,8 @@ has to as well:
   the OSV ingest and migrations lift them with `SET LOCAL`, which ends with
   the transaction.
 
+**Token expiry.** Migration 4 gives `api_tokens` an `expires_at`. Tokens made before it keep a null expiry, meaning until revoked, as they always did; new ones last 90 days unless told otherwise.
+
 **Timeouts.** Migration 3 sets `statement_timeout = 30s` and `lock_timeout =
 10s` as defaults for the database (`ALTER DATABASE`), or, when VulnSight's role
 does not own the database, for that role in it (`ALTER ROLE … IN DATABASE`).
