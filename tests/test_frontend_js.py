@@ -621,6 +621,8 @@ class TestMonoMeansThisIsACode(unittest.TestCase):
         ".chip-code": "the CWE id on a query chip",
         ".combo-code": "a CWE id in the finder",
         ".row-id": "the advisory id on a result row",
+        ".token-value": "an API token, copied rather than read",
+        ".token-snippet": "a command line, copied and run as is",
     }
 
     # The content each `font-mono` utility wraps, as written in the source.

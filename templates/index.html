@@ -79,7 +79,7 @@
           <span class="theme-icon" aria-hidden="true"></span>
         </button>
         {% if user_email %}
-        <button class="btn btn-quiet hidden px-2.5 md:inline-flex" id="tokens-open" type="button" aria-haspopup="dialog" title="Create a token to call the API from a script">API tokens</button>
+        <button class="btn btn-quiet hidden px-2.5 lg:inline-flex" id="tokens-open" type="button" aria-haspopup="dialog" title="Create a token to call the API from a script">API tokens</button>
         <form class="flex items-center" method="post" action="{{ url_for('logout') }}" id="account">
           <span class="hidden max-w-48 truncate px-2 text-meta text-muted xl:inline" title="Signed in as {{ user_email }}">{{ user_email }}</span>
           <button class="btn btn-quiet px-2.5" type="submit" aria-label="Sign out {{ user_email }}">Sign out</button>
@@ -333,7 +333,7 @@
       <button class="btn btn-primary" type="submit" id="token-create">Create token</button>
     </form>
 
-    <section class="token-minted mt-5" id="token-minted" aria-labelledby="token-minted-title" hidden>
+    <section class="mt-5" id="token-minted" aria-labelledby="token-minted-title" hidden>
       <p class="font-semibold" id="token-minted-title">Copy it now. It will not be shown again.</p>
       <div class="token-copyable mt-2">
         <code class="token-value" id="token-value"></code>
