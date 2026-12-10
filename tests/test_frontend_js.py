@@ -1,10 +1,12 @@
 """The frontend's checks, run as part of the Python suite.
 
-Two halves. The toolchain half runs what `npm run check` runs -- the Node
-unit tests in tests/frontend/, the strict type-check of the sources and of
-those tests, ESLint, Stylelint and the build-drift check -- and fails with
-the tool's own output. It skips only when Node or node_modules is absent,
-as on the Python-only service image.
+Two halves. The toolchain half runs what `npm run check` runs besides the
+behaviour tests -- the strict type-check of the sources and of the unit
+tests, ESLint, Stylelint and the build-drift check -- and fails with the
+tool's own output. It skips only when Node or node_modules is absent, as on
+the Python-only service image. The Node unit tests themselves run in
+tests/test_frontend_unit.py, so that a red run there always means a
+behaviour changed.
 
 The static half holds design rules no linter expresses, read straight from
 frontend/styles/app.css, templates/index.html and login.html, and
@@ -210,8 +212,9 @@ def _excerpt(output: str, limit: int = 20000) -> str:
 
 @unittest.skipIf(_toolchain_missing(), _toolchain_missing() or "toolchain present")
 class TestTheFrontendToolchain(unittest.TestCase):
-    """Each check `npm run check` makes, so the Python suite cannot pass with
-    a frontend that does not build, type-check, lint or test clean."""
+    """Each check `npm run check` makes besides the unit tests (those are
+    tests/test_frontend_unit.py), so the Python suite cannot pass with a
+    frontend that does not build, type-check or lint clean."""
 
     def _run(self, label: str, *argv: str, timeout: int = 300) -> str:
         proc = subprocess.run(list(argv), cwd=ROOT, capture_output=True, text=True,
@@ -220,18 +223,6 @@ class TestTheFrontendToolchain(unittest.TestCase):
         if proc.returncode != 0:
             self.fail(f"`{label}` exited {proc.returncode}:\n{_excerpt(output)}")
         return output
-
-    def test_the_unit_tests_pass(self):
-        """`npm test` used to be `node --test tests/frontend/`, which Node 22
-        reads as a module path and fails on before running anything; and a
-        glob that matched nothing would pass with zero tests. So the count
-        is checked as well as the exit code."""
-        output = self._run("npm test", NPM, "test")
-        ran = re.search(r"^# tests (\d+)$", output, re.M)
-        self.assertIsNotNone(ran, f"no TAP summary in the output:\n{_excerpt(output)}")
-        assert ran is not None
-        self.assertGreater(int(ran.group(1)), 0, "npm test ran no tests")
-        self.assertRegex(output, r"(?m)^# fail 0$")
 
     def test_the_sources_type_check(self):
         self._run("npm run typecheck", NPM, "run", "typecheck")

@@ -18,83 +18,83 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
     # --- the two views ----------------------------------------------------
     (
         "the command bar is painted before anything has been searched for",
-        # The page ships in the browse view and the rule is what keeps the
-        # bar off it, so dropping the rule puts four dead controls back
-        # above the fold exactly as they were.
-        [("static/style.css",
-          '.workspace[data-view="browse"] .result-command { display: none; }',
-          '.workspace[data-view="browse"] .result-command { display: flex; }')],
+        # The page ships in the browse view, and the results view -- the
+        # bar with it -- ships hidden; unhidden, four dead controls are
+        # back above the fold.
+        [("templates/index.html",
+          ' id="results-view" hidden>',
+          ' id="results-view">')],
         "test_ui_e2e",
     ),
     (
         "the view never switches, so the results arrive with no controls",
-        [("static/app.js", "      setView('results');", "      ")],
+        [("frontend/src/main.ts",
+          "  setView('results');\n  setBusy(true);\n",
+          "  setBusy(true);\n")],
         "test_ui_e2e",
     ),
     (
         "a query refused for having no source switches the page to results",
         # Hoisted above the two validation bail-outs: the bar then arrives
         # for a search that never ran, and stays for the session.
-        [("static/app.js",
-          "      if (!state.categories.length) { toast('Select a bug class or a CWE', 'err'); return false; }",
-          "      setView('results');\n"
-          "      if (!state.categories.length) { toast('Select a bug class or a CWE', 'err'); return false; }"),
-         ("static/app.js", "      setView('results');\n      setResultsBusy(true);",
-          "      setResultsBusy(true);")],
+        [("frontend/src/main.ts",
+          "  if (!state.categories.length) {\n"
+          "    toast('Pick a bug class or a CWE first', 'error');\n",
+          "  setView('results');\n"
+          "  if (!state.categories.length) {\n"
+          "    toast('Pick a bug class or a CWE first', 'error');\n"),
+         ("frontend/src/main.ts",
+          "  setView('results');\n  setBusy(true);\n",
+          "  setBusy(true);\n")],
         "test_ui_e2e",
     ),
 
-    # --- the folded rail sections ----------------------------------------
+    # --- the settings folded into the More filters sheet ------------------
     (
         "a folded section hides the setting along with the controls",
-        # The rail then states nothing about which sources a search will
+        # The button then states nothing about which sources a search will
         # use, which is the whole risk of folding them away.
-        [("static/app.js", "    function renderFoldValues() {",
-          "    function renderFoldValues() {\n      if (true) return;")],
-        "test_ui_e2e",
-    ),
-    (
-        "ticking a source leaves the folded heading describing the old query",
-        [("static/app.js",
-          "      updateNvdHint();\n      renderFoldValues();\n    }));",
-          "      updateNvdHint();\n    }));")],
+        [("frontend/src/main.ts",
+          "  $('#filters-value').textContent = parts.length ? `(${parts.join(', ')})` : '';",
+          "  $('#filters-value').textContent = '';")],
         "test_ui_e2e",
     ),
     (
         "replaying a saved search leaves the headings on the query it replaced",
         # applyState() writes .value and .checked directly, which fires no
-        # change event, so without this call the rail describes the
-        # previous query while running the restored one.
-        [("static/app.js",
-          "      renderSelection();\n      // Writing .value and .checked fires no change event",
-          "      renderSelection();\n      if (true) return;\n"
-          "      // Writing .value and .checked fires no change event")],
+        # change event: renderSelection() is what rewrites the button.
+        [("frontend/src/main.ts",
+          "  updateNvdHint();\n  renderFiltersValue();\n  updateActionButtons();\n}",
+          "  updateNvdHint();\n  updateActionButtons();\n}")],
         "test_ui_e2e",
     ),
 
-    # --- a token with no users ---------------------------------------------
+    # --- a surface with no fill --------------------------------------------
     (
         "the phone filter drawer is transparent and the page reads through it",
-        # The slide-over rule set position, z-index and a shadow and never a
-        # background, so it inherited the base rail's deliberate
-        # `background: none` -- correct for a desktop column sharing the
-        # page's surface, and a see-through panel on every phone.
-        [("static/style.css",
-          "    background: var(--rail-bg);\n    box-shadow: var(--shadow);",
-          "    box-shadow: var(--shadow);")],
+        # The old slide-over set position, z-index and a shadow and never a
+        # background, so the page read straight through the controls.
+        [("frontend/styles/app.css",
+          "    background: var(--vs-ground);\n    border-left: 1px solid var(--vs-rule);",
+          "    border-left: 1px solid var(--vs-rule);")],
         "test_ui_e2e",
     ),
 
     # --- the scale that outlived its user ---------------------------------
     (
         "a type step is declared with nothing on the page using it",
-        [("static/style.css",
-          "  --text-display: clamp(28px, 3.4vw, 40px);",
-          "  --text-display: clamp(28px, 3.4vw, 40px);\n"
-          "  --text-figure:  clamp(30px, 4.2vw, 52px);")],
+        [("frontend/styles/app.css",
+          "  --text-display: 2.25rem;\n  --text-display--line-height: 2.6rem;\n",
+          "  --text-display: 2.25rem;\n  --text-display--line-height: 2.6rem;\n"
+          "  --text-hero: 3rem;\n  --text-hero--line-height: 3.4rem;\n")],
         "test_frontend_js",
     ),
 ]
+
+# Deleted with the redesign: "ticking a source leaves the folded heading
+# describing the old query". The folded headings are gone; the More filters
+# button that replaced them is rewritten when the sheet closes, so whether
+# it also updates on each tick, behind the sheet, is not observable.
 
 # Deliberately not a check here: "the audit measures a rail whose folded
 # sections it never opened". There is no tests/test_design_audit.py -- the

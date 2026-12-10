@@ -217,84 +217,11 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
         "test_doc_sync_tools",
     ),
     (
-        # The whole fix at once. The ellipsis stops the overflow at any
-        # width; the 460px block gives the brand column its intrinsic width
-        # and clips the two status indicators out of the way; the 520px
-        # block clips the wordmark once the Sign out pill shares the bar;
-        # and the 700px rule clips the pill values that squeezed it. Each
-        # of those on its own leaves the layout correct, so reverting any
-        # subset reports a false pass -- a first attempt at this check
-        # removed two of the three it then had and found no overlap,
-        # because the pills were still clipped and so the brand still had
-        # room.
-        "the brand paints on top of the status pills",
-        [("static/style.css",
-          "  /* The brand column can shrink to nothing; without this the text simply\n"
-          "     painted over the status pills instead of shrinking with its box. */\n"
-          "  overflow: hidden;\n"
-          "  text-overflow: ellipsis;\n"
-          "  white-space: nowrap;\n",
-          ""),
-         ("static/style.css",
-          '@media (max-width: 460px) {\n'
-          '  /* The brand column was minmax(0, 1fr), so at 320px it collapsed to 21px\n'
-          '     while the 32px logo carried on painting over the status pills. `auto`\n'
-          '     gives the mark its intrinsic width and makes the status group -- which\n'
-          '     has somewhere to give -- absorb the shortfall instead. */\n'
-          '  .topbar { grid-template-columns: auto minmax(0, 1fr) auto; }\n'
-          '\n'
-          '  /* Clipped, not display:none, in all three cases below: each stays in the\n'
-          '     accessibility tree, so the home link is still announced as\n'
-          '     "VulnSight home" and GH/AI readiness is still reachable -- they just\n'
-          '     stop competing for 320px of width with the controls you came for. */\n'
-          '  .system-status > .pill:not(.pill-action) {\n'
-          '    position: absolute;\n'
-          '    width: 1px;\n'
-          '    height: 1px;\n'
-          '    overflow: hidden;\n'
-          '    clip: rect(0, 0, 0, 0);\n'
-          '    white-space: nowrap;\n'
-          '  }\n'
-          '}\n\n',
-          ""),
-         ("static/style.css",
-          '@media (max-width: 520px) {\n'
-          '  .brand-copy {\n'
-          '    position: absolute;\n'
-          '    width: 1px;\n'
-          '    height: 1px;\n'
-          '    overflow: hidden;\n'
-          '    clip: rect(0, 0, 0, 0);\n'
-          '    white-space: nowrap;\n'
-          '  }\n'
-          '}\n',
-          ""),
-         ("static/style.css",
-          '  .pill-value {\n'
-          '    position: absolute;\n'
-          '    width: 1px;\n'
-          '    height: 1px;\n'
-          '    overflow: hidden;\n'
-          '    clip: rect(0, 0, 0, 0);\n'
-          '    white-space: nowrap;\n'
-          '  }\n',
-          "")],
-        "test_ui_e2e",
-    ),
-    (
-        "a disabled button keeps its warning colour again",
-        [("static/style.css",
-          "button.warn-btn:disabled {\n"
-          "  color: var(--faint);\n"
-          "  background: var(--panel-2);\n"
-          "  border-color: var(--line-strong);\n"
-          "}",
-          "button.warn-btn:disabled { background: var(--panel-2); }")],
-        "test_ui_e2e",
-    ),
-    (
+        # The hand-written file had no wrapper, so ~79 functions and all of
+        # its state were true globals. esbuild's IIFE is the wrapper now; an
+        # ESM build has none and leaks every top-level name the same way.
         "app.js loses its scope wrapper",
-        [("static/app.js", "(function () {\n  'use strict';\n", "")],
+        [("frontend/build.mjs", "    format: 'iife',\n", "    format: 'esm',\n")],
         "test_frontend_js",
     ),
     (

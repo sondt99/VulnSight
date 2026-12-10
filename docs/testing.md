@@ -1,7 +1,7 @@
 # Testing
 
 ```bash
-.venv/bin/python -m unittest discover -s tests        # 1274 tests: 1143 offline + 131 browser
+.venv/bin/python -m unittest discover -s tests        # 1286 tests: 1153 offline + 133 browser
 .venv/bin/python -m unittest discover -s tests -v     # with names
 .venv/bin/python tests/test_app.py                    # a single file
 ```
@@ -24,7 +24,7 @@ GHSA, NVD, OSV and the AI provider are all mocked.
 | `test_nvd_client.py` | 48 | date windowing, normalisation, rate-limit and 403 handling |
 | `test_http_retry.py` | 32 | the one retry policy: backoff, `Retry-After`, deadlines, what retries |
 | `test_osv_client.py` | 54 | normalisation, download cap, ingest as a diff, the compression dictionary, keyword tags, paged newest-first queries, the stale-index fallback, a read across an ingest |
-| `test_ui_e2e.py` | 131 | the real UI in a browser — *optional*, see below |
+| `test_ui_e2e.py` | 133 | the real UI in a browser — *optional*, see below |
 | `test_cache.py` | 21 | advisories and AI verdicts in PostgreSQL: upserts, batched reads, fingerprinted verdicts across categories |
 | `test_doc_sync_tools.py` | 34 | the module-map, bug-class and testing-doc generators: rewrite, `--check`, alignment, failure paths |
 | `test_jobs.py` | 51 | job lifecycle, orphan reconciliation by heartbeat across processes, error redaction, pruning, queue depth |
@@ -32,14 +32,15 @@ GHSA, NVD, OSV and the AI provider are all mocked.
 | `test_generate_cwe_catalog.py` | 24 | generated Python compiles, and XML attributes cannot inject code |
 | `test_docs.py` | 21 | doc/code agreement: quoted numbers, routes, env vars, links, counts, the design doc's tokens against `frontend/styles/app.css` |
 | `test_deployment.py` | 48 | Dockerfile, compose, entrypoint and run.sh: compose's own `db` service, refusing to start without `DATABASE_URL`, `*_FILE` secrets, the user it drops to, exact pins, head parity |
-| `test_cleanup_stays_clean.py` | 52 | the fixes no revert can reach: dead code gone, extractions callable, caches consulted |
+| `test_cleanup_stays_clean.py` | 62 | the fixes no revert can reach: dead code gone, extractions callable, caches consulted |
 | `test_records.py` | 16 | the shared per-record guard: one bad advisory costs one advisory |
 | `test_cvss.py` | 12 | v3.0/3.1 base scores against spec vectors |
 | `test_epss_client.py` | 23 | batching, malformed responses |
 | `test_openapi.py` | 22 | spec/route agreement, and real responses against the schemas |
 | `test_config.py` | 9 | `.env` parsing and its quirks, loaded before any module derives a constant from it |
 | `test_query_filters.py` | 9 | shared published/affects/severity predicates |
-| `test_frontend_js.py` | 40 | the frontend toolchain — the node unit tests, tsc over the sources and over those tests, eslint, stylelint, build drift — skipped only without Node; and the design rules no linter states, read from `app.css`, the templates and `frontend/src` |
+| `test_frontend_js.py` | 39 | the frontend toolchain — tsc over the sources and over the unit tests, eslint, stylelint, build drift — skipped only without Node; and the design rules no linter states, read from `app.css`, the templates and `frontend/src` |
+| `test_frontend_unit.py` | 1 | the node unit tests, alone, so a red run means a behaviour changed and never that an edit failed a linter — skipped only without Node |
 | `test_db.py` | 32 | the test runner never reaches the `.env` database, transactions, migrations: idempotent, checksummed, refused when edited, applied once by two instances booting together |
 | `test_crypto.py` | 23 | AES-256-GCM bound to its row, `VULNSIGHT_SECRET_KEY` validation, scrypt hashing and rehash, token hashing |
 | `test_accounts.py` | 26 | users, sign-in that costs the same for an unknown account, sessions, API tokens |
@@ -98,9 +99,13 @@ advisories, an in-memory `Storage`) and is not a test file.
 import, so a changed signature fails there rather than passing a test with
 the wrong arguments.
 
-`test_frontend_js.py` runs the same suite inside the Python one, along with
-the rest of `npm run check` and that type-check of the tests; it skips that
-half only where Node or `node_modules` is missing, as on the service image.
+`test_frontend_unit.py` runs the same suite inside the Python one, and
+`test_frontend_js.py` the rest of `npm run check` and that type-check of the
+tests; both skip only where Node or `node_modules` is missing, as on the
+service image. They are two modules so that a red unit-test run means a
+behaviour changed: `tools/revert_checks.py` routes the reverts of the pure
+modules there, and holds every frontend revert to the type-check and the
+linters first, so none is scored caught by a linter.
 
 They earn their keep: their predecessors caught a null timestamp rendering
 as *"20685d ago"*, and `text.test.ts` still pins that case.
@@ -113,7 +118,7 @@ a third-party dependency and it **skips itself** unless both pieces are present:
 ```bash
 pip install -r requirements-dev.txt
 playwright install chromium          # or rely on a system Chrome
-.venv/bin/python -m unittest discover -s tests    # the 131 e2e tests join in
+.venv/bin/python -m unittest discover -s tests    # the 133 e2e tests join in
 ```
 
 Hiding the import makes every class in that module report itself skipped,
@@ -313,7 +318,7 @@ not test the broken behaviour.
 .venv/bin/python tools/revert_checks.py cooldown   # one, by label
 ```
 
-For each of 257 named bugs it re-introduces the bug in the working tree, runs the
+For each of 276 named bugs it re-introduces the bug in the working tree, runs the
 test module that should notice, and requires the suite to go **red**, then
 restores the file. A revert that leaves the suite green means that fix is not
 covered, whatever any summary claims. It runs in a disposable copy of the tree, so your checkout is never
@@ -325,6 +330,16 @@ compose file that was mid-revert and publishing on every interface, and
 baked both into an image. `--in-place` restores the old behaviour and says
 loudly that it is doing so; `tests/test_cleanup_stays_clean.py` hashes three
 source files around a destructive run and fails if any of them moved.
+
+The browser runs a build, so a revert of `frontend/` or `templates/` is held
+to two more rules. It must pass what `npm run check` asks of the sources
+besides behaviour — the type-check of the sources and of the unit tests,
+ESLint, Stylelint — so it is caught by a test of what the code does and never
+by a linter; and `static/` is rebuilt from it before the module runs, so the
+browser suite measures the reverted code rather than the bundle built before
+it. A revert that fails either is reported `UNCLEAN REVERT` and counts as not
+caught. Each copy of the tree links the real `node_modules` for this. Add
+`--jobs=8` to run eight checks at a time, each in a private copy.
 
 It earns its keep. Its first run found three uncovered fixes. Two were real
 gaps: GHSA record degradation was never driven through `run_search`, and the

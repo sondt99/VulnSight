@@ -414,8 +414,9 @@ class TestDocsMatchTheCode(unittest.TestCase):
         self.assertEqual(system_dark, dark,
                          "the prefers-color-scheme dark block and the "
                          "[data-theme=dark] block have diverged")
-        self.assertEqual(set(dark) - {"color-scheme"}, set(light) - {"color-scheme"},
-                         "a colour token is missing from one theme")
+        dark_tokens = set(dark) - {"color-scheme"}
+        light_tokens = set(light) - {"color-scheme"}
+        self.assertEqual(dark_tokens, light_tokens, "a colour token is missing from one theme")
         self.assertGreaterEqual(len(theme), 6, "the @theme block did not parse")
 
         def role(token):
@@ -449,10 +450,10 @@ class TestDocsMatchTheCode(unittest.TestCase):
                 elif token in theme and cells and (said_px := px(cells[0])) is not None:
                     if re.fullmatch(r"--text-[a-z]+", token):
                         types += 1
-                    self.assertEqual(
-                        round(said_px, 2), round(px(theme[token]) or -1, 2),
-                        f"design.md says {token} is {cells[0]}; "
-                        f"app.css says {theme[token]}")
+                    self.assertAlmostEqual(
+                        said_px, px(theme[token]) or -1, places=2,
+                        msg=f"design.md says {token} is {cells[0]}; "
+                            f"app.css says {theme[token]}")
         self.assertGreaterEqual(colours, 6, "the colour table looks empty")
         self.assertGreaterEqual(types, 6, "the type table looks empty")
 

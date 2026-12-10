@@ -463,12 +463,8 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
     (
         "the revert harness stops checking a green baseline",
         [("tools/revert_checks.py",
-          "        if module not in baseline:\n"
-          "            baseline[module] = suite_is_green(module, tree)\n"
-          "        if not baseline[module]:",
-          "        if module not in baseline:\n"
-          "            baseline[module] = True\n"
-          "        if not baseline[module]:")],
+          "        return {module: suite_is_green(module, tree) for module in modules}",
+          "        return {module: True for module in modules}")],
         "test_cleanup_stays_clean",
     ),
     (
@@ -483,8 +479,53 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
         # and several checks break the guard that keeps a test runner off it.
         "the sandboxed suite inherits an exported production DATABASE_URL",
         [("tools/revert_checks.py",
-          "cwd=cwd, env=_suite_env(),",
-          "cwd=cwd,")],
+          "    env = _suite_env()\n",
+          "    env = dict(os.environ)\n")],
+        "test_cleanup_stays_clean",
+    ),
+    (
+        # Without node_modules in the sandbox the frontend toolchain tests
+        # skipped themselves, and nothing could rebuild static/ from a
+        # reverted source.
+        "the sandbox has no node_modules, so no frontend revert is rebuilt",
+        [("tools/revert_checks.py",
+          "    modules = root / \"node_modules\"\n"
+          "    if modules.is_dir():\n"
+          "        (dest / \"node_modules\").symlink_to(modules.resolve(), target_is_directory=True)\n",
+          "")],
+        "test_cleanup_stays_clean",
+    ),
+    (
+        "a frontend revert is measured against the bundle built before it",
+        [("tools/revert_checks.py",
+          "            if problem is None and not _rebuild(tree):\n",
+          "            if problem is None and not tree:\n")],
+        "test_cleanup_stays_clean",
+    ),
+    (
+        "a revert that fails ESLint or the type-check is scored caught",
+        [("tools/revert_checks.py",
+          "            problem = _frontend_gate(tree)\n",
+          "            problem = None\n")],
+        "test_cleanup_stays_clean",
+    ),
+    (
+        "the reverted bundle is left in the tree for the next check",
+        [("tools/revert_checks.py",
+          "        for path, data in built.items():\n"
+          "            (tree / path).write_bytes(data)\n",
+          "        for path, data in built.items():\n"
+          "            pass\n")],
+        "test_cleanup_stays_clean",
+    ),
+    (
+        # Two tests in test_cleanup_stays_clean react to any revert at all;
+        # untold, they went red under every check routed there and scored
+        # each one caught whatever its real guard did.
+        "a module run under a revert is not told which files it breaks",
+        [("tools/revert_checks.py",
+          "        env[REVERTED_FILES_ENV] = os.pathsep.join(reverted[1])\n",
+          "")],
         "test_cleanup_stays_clean",
     ),
     (
@@ -504,20 +545,10 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
         "test_cleanup_stays_clean",
     ),
     (
-        "the status pill state is unannounced at 480px again",
-        [("static/style.css",
-          "  .pill-value {\n"
-          "    position: absolute;",
-          "  .pill-value {\n"
-          "    display: none;\n"
-          "    position: absolute;")],
-        "test_frontend_js",
-    ),
-    (
         "the unreachable-source dot differs only by colour again",
-        [("static/style.css",
-          "  background: none;\n  border: 2px solid var(--bad);",
-          "  background: var(--bad);\n  border: 0;")],
+        [("frontend/styles/app.css",
+          "  .dot-bad {\n    border: 2px solid var(--vs-bad);\n  }",
+          "  .dot-bad {\n    background: var(--vs-bad);\n  }")],
         "test_frontend_js",
     ),
 ]

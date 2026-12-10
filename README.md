@@ -102,10 +102,10 @@ and AI verdicts across —
 .venv/bin/python -m unittest discover -s tests
 ```
 
-The 1143 offline tests need no network and no credentials, only a PostgreSQL
+The 1153 offline tests need no network and no credentials, only a PostgreSQL
 the harness can reach: it starts a throwaway Docker container, or uses the
 server named by `VULNSIGHT_TEST_DATABASE_URL`, and never the database in
-`.env`. The 131 browser tests in `tests/test_ui_e2e.py` skip themselves unless
+`.env`. The 133 browser tests in `tests/test_ui_e2e.py` skip themselves unless
 Playwright and a browser are installed — see [Testing](docs/testing.md).
 
 ## Status and limits

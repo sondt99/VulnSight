@@ -102,6 +102,15 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
         "test_cleanup_stays_clean",
     ),
     (
+        # Six honest tests reported as asserting nothing is how a gate gets
+        # switched off.
+        "the test auditor reports a test that asserts through a helper as asserting nothing",
+        [("tools/audit_tests.py",
+          "    return bool(_assertions(helper, methods, seen | {name}))\n",
+          "    return False\n")],
+        "test_cleanup_stays_clean",
+    ),
+    (
         # The opposite failure: a custom assertion helper read as unittest's
         # flags an honest test, and a gate that cries wolf gets switched off.
         "the test auditor takes a custom assertion helper for unittest's",
