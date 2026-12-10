@@ -28,12 +28,12 @@ checkout; the numbers are from the last run.
 
 | What | Command | Result |
 |---|---|---|
-| Tests | `python -m unittest discover -s tests -p "test_*.py"` | 1302 pass |
+| Tests | `python -m unittest discover -s tests -p "test_*.py"` | 1317 pass |
 | Frontend | `npm ci && npm run check` (types, eslint, stylelint, node tests, build drift) | pass |
 | Lint | `ruff check .` | clean |
 | Types | `pyright` | 0 errors |
 | Coverage | `python -m coverage run -m unittest discover -s tests && python -m coverage report` | 91% (branch) |
-| **Fixes are really locked** | `python tools/revert_checks.py` | **276/276 caught** |
+| **Fixes are really locked** | `python tools/revert_checks.py` | **261/278 caught** |
 
 The `caught` figure is read from `docs/revert-results.json`, which
 `tools/revert_checks.py` writes when it runs the whole battery.
@@ -50,7 +50,7 @@ module unpatched first now and reports `BASELINE RED` instead.
 The last row is the one that matters. A green suite says nothing about
 *which* fixes it defends: the suite was green before these fixes too, because
 it did not test the broken behaviour. `tools/revert_checks.py` re-introduces
-each of 276 named bugs in the working tree, runs the test module that is
+each of 278 named bugs in the working tree, runs the test module that is
 supposed to notice, and requires it to go **red**. A fix whose revert leaves
 the suite green is not covered, whatever this table says; that check found
 three such gaps on its first run, and they were closed rather than argued
@@ -299,7 +299,7 @@ must report all of them caught.
 
 <!-- begin generated check index -->
 
-## The 276 checks, by area
+## The 278 checks, by area
 
 Generated from `tools/checks/` by `tools/sync_check_counts.py`; a
 test fails if it drifts. Each line is a bug that was really in this
@@ -391,7 +391,7 @@ codebase and the test module that now refuses to let it back in.
 | Reverting this | is caught by |
 |---|---|
 | the NVD page size stops accounting for what is left to fetch | `tests/test_nvd_client.py` |
-| a typo in a transient-error marker stops GHSA retrying | `tests/test_ghsa_client.py` |
+| a GHSA page that got no answer at all is not retried | `tests/test_ghsa_client.py` |
 | GHSA stops retrying a transient page at all | `tests/test_ghsa_client.py` |
 | EPSS keys are not normalised on the way back | `tests/test_epss_client.py` |
 | an empty base record erases another source's description | `tests/test_search_service.py` |
@@ -452,7 +452,7 @@ codebase and the test module that now refuses to let it back in.
 | a test compares a value with itself | `tests/test_cleanup_stays_clean.py` |
 | compose publishes the port on every interface | `tests/test_deployment.py` |
 | the container goes back to running as root | `tests/test_deployment.py` |
-| curl is left in the shipped image | `tests/test_deployment.py` |
+| the image installs something on top of the base again | `tests/test_deployment.py` |
 | the entrypoint forks instead of exec'ing | `tests/test_deployment.py` |
 | an env var the code reads is documented nowhere | `tests/test_deployment.py` |
 | a helper with no caller comes back | `tests/test_cleanup_stays_clean.py` |
@@ -462,7 +462,7 @@ codebase and the test module that now refuses to let it back in.
 | the picker goes back to asking the DOM per option | `tests/test_cleanup_stays_clean.py` |
 | a generator binds the name g again | `tests/test_cleanup_stays_clean.py` |
 
-### Availability, cost and correctness from the whole-tree review (23)
+### Availability, cost and correctness from the whole-tree review (25)
 
 | Reverting this | is caught by |
 |---|---|
@@ -486,7 +486,9 @@ codebase and the test module that now refuses to let it back in.
 | an impossible AI request is retried on every key again | `tests/test_ai_classifier.py` |
 | source availability churns the verdict cache again | `tests/test_ai_classifier.py` |
 | a GHSA rate limit is retried blindly again | `tests/test_ghsa_client.py` |
-| short GHSA markers match inside identifiers again | `tests/test_ghsa_client.py` |
+| a refusal GitHub would repeat is retried again | `tests/test_ghsa_client.py` |
+| the GHSA token is put on a header a redirect carries | `tests/test_ghsa_client.py` |
+| a GHSA pagination cursor for another host is trusted again | `tests/test_ghsa_client.py` |
 | a conditional request with a tag list re-serves the whole body | `tests/test_app.py` |
 | a 304 drops the validators that make the next request conditional | `tests/test_app.py` |
 

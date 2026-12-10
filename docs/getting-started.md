@@ -6,7 +6,7 @@
 |---|---|
 | Python | 3.11+ (`typing.LiteralString`; psycopg 3.3 itself needs 3.10) |
 | PostgreSQL | 14+: the one `docker compose` starts, one you run, or a hosted one (Neon, Supabase). **Required**: every piece of state lives there |
-| [`gh` CLI](https://cli.github.com/) | authenticated (`gh auth login`), **every** GHSA fetch shells out to it |
+| `GH_TOKEN` | optional; without it GitHub answers 60 requests an hour instead of 5,000. A signed-in [`gh` CLI](https://cli.github.com/) supplies one by itself |
 | AI credentials | optional; only the AI pass (**Classify with AI**, **Search and classify with AI**) needs them |
 | `NVD_API_KEY` | optional; without it NVD costs ~7 s per CWE instead of ~0.7 s |
 
@@ -25,7 +25,7 @@ The shortest path: compose starts PostgreSQL as well as the app.
 
 ```bash
 cp .env.example .env                                  # optional: NVD key, AI settings
-GH_TOKEN=$(gh auth token) docker compose up --build -d
+docker compose up --build -d
 docker compose exec vulnsight python -m modules.admin user add you@example.com
 # open http://127.0.0.1:5000 and sign in
 ```
@@ -41,8 +41,9 @@ What to know:
 - Compose publishes on **loopback only**, at `127.0.0.1:${PORT:-5000}`; set
   `PORT` in `.env` to move the host port.
 - The container **cannot** reuse a host `gh auth login`, because that token
-  lives in the OS keyring. Pass `GH_TOKEN` on the command line as above, or put
-  it in `.env`.
+  lives in the OS keyring. GHSA still answers without one, at 60 requests an
+  hour per address; for the full 5,000 put `GH_TOKEN` in `.env`, or pass it:
+  `GH_TOKEN=$(gh auth token) docker compose up --build -d`.
 - The container holds no state. Rebuilding or replacing it loses nothing; the
   `vulnsight-pg` volume (or your hosted database) is what to back up; see
   [Operations → Backups](operations.md#backups).

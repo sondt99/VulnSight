@@ -187,7 +187,7 @@ class UITestCase(unittest.TestCase):
             # status -- unmocked that is a real `gh auth status` with the
             # operator's credentials, from a suite documented as needing
             # neither network nor credentials.
-            mock.patch.object(ghsa, "gh_auth_ok", return_value=True),
+            mock.patch.object(ghsa, "has_token", return_value=True),
             # Production scrypt is 128 MiB a hash; it buys nothing here.
             mock.patch("modules.crypto.SCRYPT_N", 2 ** 12),
             # The AI status reads "ready" or "not configured" depending on the

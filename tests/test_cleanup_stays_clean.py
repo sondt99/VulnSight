@@ -36,7 +36,7 @@ from typing import Any, cast
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from modules import ai_classifier, ghsa_client, openapi, query_filters
-from tools import write_atomic
+from tools import revert_checks, write_atomic
 from modules.config import MAX_AI_BATCH, MAX_AI_CALLS_PER_REQUEST
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -1199,7 +1199,7 @@ class TestTheSuiteLeavesNothingBehind(unittest.TestCase):
                       "TestJobEndpoints no longer patches gh for the whole "
                       "test; the worker thread will reach GitHub")
         self.assertIn("modules.ghsa_client.fetch_advisories", source)
-        self.assertIn("modules.ghsa_client.gh_auth_ok", source)
+        self.assertIn("modules.ghsa_client.has_token", source)
 
 
 class TestEveryFixedRowHasAGuard(unittest.TestCase):
@@ -1293,6 +1293,111 @@ class TestARevertPutsTheWholeBugBack(unittest.TestCase):
             repeated, 1,
             "no check has a repeated anchor any more; if that is deliberate, "
             "this test has stopped guarding anything")
+
+
+class TestNoEmDashesAnywhere(unittest.TestCase):
+    """The project does not use the em-dash (U+2014), in prose, in code
+    comments, in UI copy or in a commit it generates.
+
+    It was swept out of 45 files at once, which is exactly the kind of change
+    that comes back one paste at a time, so the tree asserts it. Every
+    tracked file is read, not only the documentation: the character had
+    reached docstrings, a page title, a generated file header and a test
+    fixture.
+    """
+
+    #: Substitutes that read as the same punctuation and are no better.
+    LOOKALIKES = {
+        "\u2013": "en dash",
+        "\u2015": "horizontal bar",
+        "\u2012": "figure dash",
+        "\u2e3a": "two-em dash",
+    }
+
+    def _candidate_names(self):
+        """Every file worth reading: from git where there is a repository,
+        and from the tree itself where there is not.
+
+        `tools/revert_checks.py` copies the checkout *without* its `.git`,
+        so inside the harness `git ls-files` fails. A test that needed git
+        would go red in every sandbox before any revert was applied, and the
+        harness would score each check routed to this module `caught` for a
+        guard that never ran. That is the failure the harness's own SKIP
+        list documents, reached from the other side, and it is why the walk
+        reuses that list rather than inventing a second one.
+        """
+        found = subprocess.run(["git", "-C", ROOT, "ls-files", "-z"],
+                               capture_output=True, text=True)
+        if found.returncode == 0 and found.stdout.strip("\0").strip():
+            return sorted(filter(None, found.stdout.split("\0")))
+        names = []
+        for folder, directories, files in os.walk(ROOT):
+            ignored = revert_checks._ignore(folder, directories + files)
+            directories[:] = [d for d in directories if d not in ignored]
+            names += [os.path.relpath(os.path.join(folder, f), ROOT)
+                      for f in files if f not in ignored]
+        return sorted(names)
+
+    def _tracked_text_files(self):
+        for name in self._candidate_names():
+            path = os.path.join(ROOT, name)
+            try:
+                with open(path, "rb") as handle:
+                    raw = handle.read()
+            except OSError:
+                continue
+            if b"\0" in raw[:4096]:
+                continue        # binary: an icon, a screenshot
+            yield name, raw.decode("utf-8", "replace")
+
+    def test_no_tracked_file_contains_one(self):
+        found = []
+        for name, text in self._tracked_text_files():
+            for number, line in enumerate(text.splitlines(), 1):
+                if "\u2014" in line:
+                    found.append(f"{name}:{number}: {line.strip()[:70]}")
+        self.assertEqual(found[:20], [], "\n".join(
+            ["em-dashes are not used in this project; rewrite with a comma, "
+             "a colon, a semicolon, parentheses or two sentences", *found[:20]]))
+
+    def test_this_test_reads_the_tree_it_claims_to(self):
+        """A `git ls-files` that returned nothing would pass the test above
+        while checking no file at all."""
+        names = {name for name, _ in self._tracked_text_files()}
+        self.assertGreater(len(names), 50)
+        for expected in ("README.md", "app.py", "templates/index.html",
+                         "frontend/styles/app.css"):
+            self.assertIn(expected, names)
+
+    def test_a_spaced_dash_is_not_used_as_a_substitute(self):
+        """Swapping the character for a spaced double hyphen, en dash or
+        hyphen keeps the very thing the rule is about; the sentence is meant
+        to change instead. A double hyphen inside a command line (`--flag`)
+        is not that, so only the spaced forms count, and only in Markdown,
+        where the prose is."""
+        spaced = re.compile(r"(?<=\S) (?:--|-) (?=\S)")
+        found = []
+        for name, text in self._tracked_text_files():
+            if not name.endswith(".md"):
+                continue
+            in_code = False
+            for number, line in enumerate(text.splitlines(), 1):
+                if line.lstrip().startswith("```"):
+                    in_code = not in_code
+                if in_code or line.lstrip().startswith(("$", ">", "#")):
+                    continue
+                # Code spans become one letter rather than nothing: emptying
+                # `1`-`500` would leave its dash looking spaced when it is
+                # not, and a numeric range is allowed to keep an en dash.
+                stripped = re.sub(r"`[^`]*`", "x", line)
+                for char, label in self.LOOKALIKES.items():
+                    if f" {char} " in stripped:
+                        found.append(f"{name}:{number}: a spaced {label}")
+                if spaced.search(stripped):
+                    found.append(f"{name}:{number}: a spaced hyphen reads as a dash")
+        self.assertEqual(found[:20], [], "\n".join(
+            ["these replace an em-dash with something that reads the same; "
+             "rewrite the sentence instead", *found[:20]]))
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
-"""Tests for ghsa_client: query building, normalisation, pagination, header parsing.
+"""Tests for ghsa_client: the token, the request, retries, pagination, normalisation.
 
-All subprocess calls to the `gh` CLI are mocked; nothing touches the network.
+GitHub is stood in for at ghsa_client._urlopen and `gh` at subprocess.run, so
+nothing here touches the network or the operator's credentials.
 """
 
 import os
@@ -9,114 +10,277 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import email.message
+import http.client
+import io
 import json
 import unittest
+import urllib.error
 from unittest import mock
 
 from modules import ghsa_client as ghsa
 from samples import SAMPLE
 
 
-class TestATransientPageIsRetried(unittest.TestCase):
-    """The module's headline promise -- "a page that fails transiently is
-    retried" -- had no test and no revert check. `_is_transient_gh_error`,
-    `_TRANSIENT_GH_MARKERS` and `FETCH_DEADLINE_SECONDS` appeared in no
-    test file at all, so a typo in one marker would silently restore the
-    bug where one flaky page loses 200 advisories.
+def _headers(*pairs):
+    message = email.message.Message()
+    for name, value in pairs:
+        message[name] = value          # appends, so a header can repeat
+    return message
 
-    The existing failure test uses stderr="boom", which is deliberately
-    *not* transient, so it exercised the opposite branch.
-    """
 
-    def test_the_markers_that_decide_a_retry(self):
-        for text in ("502 Bad Gateway", "connection reset by peer",
-                     "TLS handshake timeout",
-                     "temporary failure in name resolution", "unexpected EOF"):
-            with self.subTest(stderr=text):
-                self.assertTrue(
-                    ghsa._is_transient_gh_error(ghsa.GhCliError(text)),
-                    f"{text!r} should be worth another attempt")
+class _Response:
+    """What urlopen returns: a context manager with a body and headers."""
 
-    def test_a_rate_limit_is_not_worth_another_attempt(self):
-        """This list used to contain "API rate limit exceeded".
+    def __init__(self, body=(), headers=()):
+        self._body = body if isinstance(body, bytes) else json.dumps(body).encode()
+        self.headers = _headers(*headers)
 
-        A rate limit is not a "try again in 1.5 seconds" condition.
-        GitHub's primary limit resets up to an hour out, its
-        secondary-limit guidance says to stop rather than retry, and
-        retry_after_of cannot read the reset time because a GhCliError is
-        not an HTTPError -- so the backoff was a blind 1.5s then 3.0s.
-        Three futile retries per page, over five pages and four sources, is
-        ~15 extra authenticated calls against the budget that just ran out,
-        which is what abuse detection is looking for.
-        """
-        for text in ("API rate limit exceeded",
-                     "You have exceeded a secondary rate limit",
-                     "HTTP 403: rate limit exceeded for user"):
-            with self.subTest(stderr=text):
-                self.assertFalse(
-                    ghsa._is_transient_gh_error(ghsa.GhCliError(text)),
-                    f"{text!r} must not be retried blindly")
+    def read(self):
+        return self._body
 
-    def test_a_short_marker_matches_as_a_word_not_a_substring(self):
-        """"502", "503", "504" and "eof" were matched anywhere in the
-        message, and those digits sit inside GHSA ids and CVE numbers -- so
-        a permanent 404 naming GHSA-xxxx-1503-yyyy was retried three
-        times."""
-        for text in ("HTTP 404: Not Found (GHSA-xxxx-1503-yyyy)",
-                     "HTTP 404 for CVE-2021-45046",
-                     "could not resolve advisory 9502"):
-            with self.subTest(stderr=text):
-                self.assertFalse(
-                    ghsa._is_transient_gh_error(ghsa.GhCliError(text)))
+    def __enter__(self):
+        return self
 
-    def test_a_permanent_failure_is_not_retried(self):
-        for text in ("Not Found", "Bad credentials", "Validation Failed",
-                     "could not resolve to a Repository"):
-            with self.subTest(stderr=text):
-                self.assertFalse(
-                    ghsa._is_transient_gh_error(ghsa.GhCliError(text)))
+    def __exit__(self, *exc):
+        return False
 
-    def test_only_a_gh_error_counts(self):
-        """is_retryable's default reads HTTP status; this one only ever
-        sees a subprocess result, so anything else must fall through."""
-        self.assertFalse(ghsa._is_transient_gh_error(OSError("502")))
-        self.assertFalse(ghsa._is_transient_gh_error(ValueError("timed out")))
 
-    def test_a_flaky_first_page_is_retried_and_the_fetch_succeeds(self):
-        """End to end: the predicate is wired into the fetch, not merely
-        defined. Without the retry this returns nothing."""
-        good = json.dumps([dict(SAMPLE)])
-        calls = {"n": 0}
+def _page(ids, next_url=None):
+    links = [("Link", f'<{next_url}>; rel="next"')] if next_url else []
+    return _Response([{"ghsa_id": i} for i in ids], links)
 
-        def flaky(cmd, *args, **kwargs):
-            calls["n"] += 1
-            if calls["n"] == 1:
-                return mock.Mock(returncode=1, stdout="", stderr="502 Bad Gateway")
-            return mock.Mock(returncode=0, stdout="HTTP/2.0 200\r\n\r\n" + good,
-                             stderr="")
 
-        with mock.patch.object(ghsa.subprocess, "run", side_effect=flaky), \
-                mock.patch.object(ghsa.http_retry.time, "sleep"):
-            out = ghsa.fetch_advisories(ghsa.SearchParams(max_results=10))
-        self.assertEqual(calls["n"], 2, "the transient page was not retried")
-        self.assertEqual(len(out), 1)
+def _refused(status, message="nope", *headers):
+    return urllib.error.HTTPError(
+        ghsa.ADVISORIES_URL, status, "Reason", _headers(*headers),
+        io.BytesIO(json.dumps({"message": message}).encode()))
 
-    def test_a_permanent_first_page_is_not_retried(self):
-        calls = {"n": 0}
 
-        def always_bad(cmd, *args, **kwargs):
-            calls["n"] += 1
-            return mock.Mock(returncode=1, stdout="", stderr="Bad credentials")
+class _GitHub:
+    """Stands in for _urlopen: answers the queued responses, or raises the
+    queued errors, in order, and keeps every request it was sent."""
 
-        with mock.patch.object(ghsa.subprocess, "run", side_effect=always_bad), \
-                mock.patch.object(ghsa.http_retry.time, "sleep"), \
-                self.assertRaises(ghsa.GhCliError):
-            ghsa.fetch_advisories(ghsa.SearchParams(max_results=10))
-        self.assertEqual(calls["n"], 1, "a permanent failure was retried")
+    def __init__(self, *answers):
+        self.answers = list(answers)
+        self.requests = []
+
+    def __call__(self, request, timeout):
+        self.requests.append(request)
+        answer = self.answers.pop(0)
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+
+class GhsaTestCase(unittest.TestCase):
+    """No token in the environment, no `gh`, no real sleeping, unless a test
+    says otherwise."""
+
+    def setUp(self):
+        ghsa.reset_token_cache()
+        self.addCleanup(ghsa.reset_token_cache)
+        for patcher in (
+            mock.patch.dict(os.environ, {"GH_TOKEN": "", "GITHUB_TOKEN": ""}),
+            mock.patch.object(ghsa, "gh_executable", return_value=None),
+            mock.patch.object(ghsa.http_retry.time, "sleep"),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def github(self, *answers):
+        fake = _GitHub(*answers)
+        patcher = mock.patch.object(ghsa, "_urlopen", fake)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return fake
+
+    def fetch(self, **params):
+        return ghsa.fetch_advisories(ghsa.SearchParams(**params))
+
+
+class TestTheToken(GhsaTestCase):
+    def test_gh_token_comes_first(self):
+        with mock.patch.dict(os.environ, {"GH_TOKEN": "from-gh-token",
+                                          "GITHUB_TOKEN": "from-github-token"}):
+            self.assertEqual(ghsa.api_token(), "from-gh-token")
+
+    def test_github_token_is_used_when_gh_token_is_empty(self):
+        with mock.patch.dict(os.environ, {"GITHUB_TOKEN": " from-github-token \n"}):
+            self.assertEqual(ghsa.api_token(), "from-github-token")
+
+    def test_a_signed_in_gh_supplies_one_when_the_environment_has_none(self):
+        """A workstation that already ran `gh auth login` needs no setup."""
+        done = mock.Mock(returncode=0, stdout="gho_fromcli\n", stderr="")
+        with mock.patch.object(ghsa, "gh_executable", return_value="/opt/gh/bin/gh"), \
+             mock.patch.object(ghsa.subprocess, "run", return_value=done) as run:
+            self.assertEqual(ghsa.api_token(), "gho_fromcli")
+        self.assertEqual(run.call_args.args[0], ["/opt/gh/bin/gh", "auth", "token"])
+
+    def test_gh_is_not_asked_when_the_environment_has_a_token(self):
+        with mock.patch.dict(os.environ, {"GH_TOKEN": "from-env"}), \
+             mock.patch.object(ghsa, "gh_executable", return_value="/opt/gh/bin/gh"), \
+             mock.patch.object(ghsa.subprocess, "run") as run:
+            self.assertEqual(ghsa.api_token(), "from-env")
+        run.assert_not_called()
+
+    def test_no_environment_and_no_gh_means_no_token(self):
+        """Where Vercel runs the app there is no `gh` at all."""
+        self.assertIsNone(ghsa.api_token())
+        self.assertFalse(ghsa.has_token())
+
+    def test_a_gh_that_is_not_signed_in_gives_none(self):
+        failed = mock.Mock(returncode=1, stdout="", stderr="no oauth token found")
+        with mock.patch.object(ghsa, "gh_executable", return_value="/opt/gh/bin/gh"), \
+             mock.patch.object(ghsa.subprocess, "run", return_value=failed):
+            self.assertIsNone(ghsa.api_token())
+
+    def test_a_gh_that_cannot_run_gives_none(self):
+        with mock.patch.object(ghsa, "gh_executable", return_value="/opt/gh/bin/gh"), \
+             mock.patch.object(ghsa.subprocess, "run", side_effect=OSError("exec format error")):
+            self.assertIsNone(ghsa.api_token())
+
+
+class TestTheGhTokenIsCached(GhsaTestCase):
+    """The token is asked for while rendering GET / and GET /api/meta, and
+    the Docker healthcheck polls the second every 30 seconds: a process per
+    call would be paid on endpoints that are otherwise sub-millisecond."""
+
+    def test_repeated_calls_fork_once(self):
+        with mock.patch.object(ghsa, "_gh_cli_token_uncached", return_value="t") as probe:
+            results = [ghsa.has_token() for _ in range(20)]
+        self.assertEqual(results, [True] * 20)
+        self.assertEqual(probe.call_count, 1)
+
+    def test_a_missing_token_is_cached_too(self):
+        with mock.patch.object(ghsa, "_gh_cli_token_uncached", return_value=None) as probe:
+            self.assertFalse(ghsa.has_token())
+            self.assertFalse(ghsa.has_token())
+        self.assertEqual(probe.call_count, 1)
+
+    def test_reset_bypasses_the_cache(self):
+        with mock.patch.object(ghsa, "_gh_cli_token_uncached", return_value="t") as probe:
+            ghsa.has_token()
+            ghsa.reset_token_cache()
+            ghsa.has_token()
+        self.assertEqual(probe.call_count, 2)
+
+    def test_the_cache_expires(self):
+        with mock.patch.object(ghsa, "_gh_cli_token_uncached", return_value="t") as probe, \
+             mock.patch.object(ghsa, "TOKEN_CACHE_SECONDS", 0):
+            ghsa.has_token()
+            ghsa.has_token()
+        self.assertEqual(probe.call_count, 2)
+
+
+class TestTheRequest(GhsaTestCase):
+    def test_the_query_goes_to_the_advisories_endpoint(self):
+        github = self.github(_page(["A"]))
+        self.fetch(cwes=["CWE-639"], ecosystem="maven", max_results=5)
+        (request,) = github.requests
+        self.assertTrue(request.full_url.startswith("https://api.github.com/advisories?"),
+                        request.full_url)
+        self.assertIn("cwes=639", request.full_url)
+        self.assertIn("ecosystem=maven", request.full_url)
+        self.assertEqual(request.get_method(), "GET")
+        self.assertEqual(request.get_header("Accept"), "application/vnd.github+json")
+        self.assertEqual(request.get_header("X-github-api-version"), ghsa.API_VERSION)
+        self.assertEqual(request.get_header("User-agent"), ghsa.USER_AGENT)
+
+    def test_a_token_goes_as_a_bearer_header_that_no_redirect_carries(self):
+        """urllib copies ordinary headers onto a redirect, to whichever host
+        its Location names; an unredirected header stays with GitHub."""
+        github = self.github(_page(["A"]))
+        with mock.patch.dict(os.environ, {"GH_TOKEN": "s3cret"}):
+            self.fetch(max_results=5)
+        (request,) = github.requests
+        self.assertEqual(request.unredirected_hdrs.get("Authorization"), "Bearer s3cret")
+        self.assertNotIn("Authorization", request.headers,
+                         "the token would follow a redirect to any host")
+
+    def test_without_a_token_no_authorization_is_sent(self):
+        github = self.github(_page(["A"]))
+        self.fetch(max_results=5)
+        self.assertIsNone(github.requests[0].get_header("Authorization"))
+
+
+class TestRetries(GhsaTestCase):
+    """A page that fails transiently is retried; one that would fail the same
+    way again is not."""
+
+    def test_a_gateway_error_is_retried_and_the_fetch_succeeds(self):
+        for status in (500, 502, 503, 504):
+            with self.subTest(status=status):
+                github = self.github(_refused(status), _page(["A"]))
+                out = self.fetch(max_results=10)
+                self.assertEqual(len(github.requests), 2, "the transient page was not retried")
+                self.assertEqual([a["ghsa_id"] for a in out], ["A"])
+
+    def test_a_dropped_connection_or_a_timeout_is_retried(self):
+        for failure in (urllib.error.URLError(ConnectionResetError("reset by peer")),
+                        urllib.error.URLError("temporary failure in name resolution"),
+                        TimeoutError("The read operation timed out"),
+                        http.client.RemoteDisconnected("Remote end closed connection"),
+                        http.client.IncompleteRead(b"[")):
+            with self.subTest(failure=repr(failure)):
+                github = self.github(failure, _page(["A"]))
+                self.assertEqual(len(self.fetch(max_results=10)), 1)
+                self.assertEqual(len(github.requests), 2, "the dropped page was not retried")
+
+    def test_a_rate_limit_is_not_retried(self):
+        """The primary limit resets up to an hour out, and GitHub's guidance for
+        the secondary one is to stop rather than retry. Retrying a spent
+        budget, across pages and sources, is what abuse detection looks for."""
+        for refusal in (_refused(403, "API rate limit exceeded", ("x-ratelimit-remaining", "0")),
+                        _refused(429, "slow down", ("retry-after", "60")),
+                        _refused(403, "You have exceeded a secondary rate limit")):
+            with self.subTest(status=refusal.code):
+                github = self.github(refusal)
+                with self.assertRaises(ghsa.GhsaError) as caught:
+                    self.fetch(max_results=10)
+                self.assertEqual(len(github.requests), 1, "a rate limit was retried")
+                self.assertIn("rate limit", str(caught.exception))
+
+    def test_a_query_github_refused_is_not_retried(self):
+        for status in (400, 401, 403, 404, 422):
+            with self.subTest(status=status):
+                github = self.github(_refused(status, "Validation Failed"))
+                with self.assertRaises(ghsa.GhsaError):
+                    self.fetch(max_results=10)
+                self.assertEqual(len(github.requests), 1, "a permanent failure was retried")
+
+    def test_a_rate_limit_says_when_it_resets_and_how_to_lift_it(self):
+        self.github(_refused(403, "API rate limit exceeded",
+                             ("x-ratelimit-remaining", "0"),
+                             ("x-ratelimit-reset", "1767225600")))   # 2026-01-01 00:00 UTC
+        with self.assertRaises(ghsa.GhsaError) as caught:
+            self.fetch(max_results=10)
+        self.assertIn("resets at 00:00 UTC", str(caught.exception))
+        self.assertIn("set GH_TOKEN", str(caught.exception))
+
+    def test_with_a_token_a_rate_limit_does_not_ask_for_one(self):
+        self.github(_refused(403, "API rate limit exceeded", ("x-ratelimit-remaining", "0")))
+        with mock.patch.dict(os.environ, {"GH_TOKEN": "t"}), \
+             self.assertRaises(ghsa.GhsaError) as caught:
+            self.fetch(max_results=10)
+        self.assertNotIn("set GH_TOKEN", str(caught.exception))
+
+    def test_a_refused_token_says_so_without_repeating_it(self):
+        self.github(_refused(401, "Bad credentials"))
+        with mock.patch.dict(os.environ, {"GH_TOKEN": "expired-token"}), \
+             self.assertRaises(ghsa.GhsaError) as caught:
+            self.fetch(max_results=10)
+        self.assertIn("refused the token", str(caught.exception))
+        self.assertNotIn("expired-token", str(caught.exception))
+
+    def test_only_a_transient_ghsa_error_counts(self):
+        self.assertTrue(ghsa._is_transient(ghsa.GhsaError("x", transient=True)))
+        self.assertFalse(ghsa._is_transient(ghsa.GhsaError("x")))
+        self.assertFalse(ghsa._is_transient(OSError("502")))
 
     def test_the_whole_fetch_has_a_deadline(self):
-        """50 pages times a 60s per-call timeout is a 50-minute worst case
-        inside a request the shipped gunicorn allows 180s."""
+        """50 pages times a 30s per-request timeout would be 25 minutes inside
+        a request the shipped gunicorn allows 180s and Vercel 300s."""
         self.assertLessEqual(ghsa.FETCH_DEADLINE_SECONDS, 180)
         self.assertGreater(ghsa.FETCH_DEADLINE_SECONDS, 0)
 
@@ -164,299 +328,157 @@ class TestNormalize(unittest.TestCase):
         self.assertIsNone(live["withdrawn_at"])
 
 
-class TestPagination(unittest.TestCase):
-    def _fake_run(self, pages):
-        """Return a fake subprocess.run that yields pages sequentially."""
-        calls = {"i": 0}
-
-        def _run(cmd, capture_output, text, timeout):
-            i = calls["i"]
-            calls["i"] += 1
-            body, next_url = pages[i]
-            headers = "HTTP/2 200\ncontent-type: application/json"
-            if next_url:
-                headers += f'\nLink: <{next_url}>; rel="next"'
-            out = headers + "\n\n" + json.dumps(body)
-            return mock.Mock(returncode=0, stdout=out, stderr="")
-
-        return _run, calls
-
+class TestPagination(GhsaTestCase):
     def test_follows_cursor_and_caps(self):
-        pages = [
-            ([{"ghsa_id": "A"}], "https://api.github.com/advisories?after=x"),
-            ([{"ghsa_id": "B"}], "https://api.github.com/advisories?after=y"),
-            ([{"ghsa_id": "C"}], None),
-        ]
-        fake, calls = self._fake_run(pages)
-        with mock.patch("modules.ghsa_client.subprocess.run", side_effect=fake):
-            res = ghsa.fetch_advisories(ghsa.SearchParams(per_page=1, max_results=2))
+        github = self.github(_page(["A"], "https://api.github.com/advisories?after=x"),
+                             _page(["B"], "https://api.github.com/advisories?after=y"),
+                             _page(["C"]))
+        res = self.fetch(per_page=1, max_results=2)
         self.assertEqual([r["ghsa_id"] for r in res], ["A", "B"])  # capped at 2
-        self.assertEqual(calls["i"], 2)  # stopped early, didn't fetch page C
+        self.assertEqual(len(github.requests), 2)  # stopped early, didn't fetch page C
+        self.assertEqual(github.requests[1].full_url,
+                         "https://api.github.com/advisories?after=x")
 
     def test_stops_when_no_next(self):
-        pages = [([{"ghsa_id": "A"}], None)]
-        fake, _ = self._fake_run(pages)
-        with mock.patch("modules.ghsa_client.subprocess.run", side_effect=fake):
-            res = ghsa.fetch_advisories(ghsa.SearchParams(max_results=100))
-        self.assertEqual(len(res), 1)
+        github = self.github(_page(["A"]))
+        self.assertEqual(len(self.fetch(max_results=100)), 1)
+        self.assertEqual(len(github.requests), 1)
 
-    def test_api_error_raises(self):
-        def _run(cmd, capture_output, text, timeout):
-            body = {"message": "Bad creds", "documentation_url": "x"}
-            return mock.Mock(returncode=0, stdout="HTTP/2 401\n\n" + json.dumps(body), stderr="")
-        with mock.patch("modules.ghsa_client.subprocess.run", side_effect=_run):
-            with self.assertRaises(ghsa.GhCliError):
-                ghsa.fetch_advisories(ghsa.SearchParams())
+    def test_an_empty_body_is_an_empty_page(self):
+        self.github(_Response(b""))
+        self.assertEqual(self.fetch(max_results=100), [])
 
-    def test_nonzero_exit_raises(self):
-        def _run(cmd, capture_output, text, timeout):
-            return mock.Mock(returncode=1, stdout="", stderr="boom")
-        with mock.patch("modules.ghsa_client.subprocess.run", side_effect=_run):
-            with self.assertRaises(ghsa.GhCliError):
-                ghsa.fetch_advisories(ghsa.SearchParams())
+    def test_a_body_that_is_not_json_fails_the_source(self):
+        self.github(_Response(b"<html>unicorn</html>"))
+        with self.assertRaises(ghsa.GhsaError):
+            self.fetch(max_results=100)
 
 
-class TestRunGhApiHeaderSplit(unittest.TestCase):
-    def test_crlf_header_body_separator(self):
-        """Regression: gh may emit \r\n line endings; the header/body split and
-        the Link-header cursor must still be parsed."""
-        body = [{"ghsa_id": "A"}]
-        stdout = (
-            "HTTP/2 200\r\n"
-            "Content-Type: application/json\r\n"
-            'Link: <https://api.github.com/advisories?after=zz>; rel="next"\r\n'
-            "\r\n"
-            + json.dumps(body)
-        )
+class TestPaginationCursorHandling(GhsaTestCase):
+    """The cursor arrives in a response header and is fetched with the token
+    on it."""
 
-        def _run(cmd, capture_output, text, timeout):
-            return mock.Mock(returncode=0, stdout=stdout, stderr="")
-
-        with mock.patch("modules.ghsa_client.subprocess.run", side_effect=_run):
-            data, next_url = ghsa._run_gh_api("/advisories?per_page=1")
-        self.assertEqual(data, body)
-        self.assertEqual(next_url, "https://api.github.com/advisories?after=zz")
-
-
-class TestAuthStatusIsCached(unittest.TestCase):
-    """`gh auth status` forks a process and calls GitHub — 639 ms, measured.
-
-    It runs while rendering GET / and GET /api/meta, neither of which is
-    authenticated or rate limited, and the Docker healthcheck hits /api/meta
-    every 30 seconds.
-    """
-
-    def setUp(self):
-        ghsa.reset_auth_cache()
-
-    def tearDown(self):
-        ghsa.reset_auth_cache()
-
-    def test_repeated_calls_fork_once(self):
-        with mock.patch.object(ghsa, "_gh_auth_uncached", return_value=True) as probe:
-            results = [ghsa.gh_auth_ok() for _ in range(20)]
-        self.assertEqual(results, [True] * 20)
-        self.assertEqual(probe.call_count, 1)
-
-    def test_a_negative_result_is_cached_too(self):
-        with mock.patch.object(ghsa, "_gh_auth_uncached", return_value=False) as probe:
-            self.assertFalse(ghsa.gh_auth_ok())
-            self.assertFalse(ghsa.gh_auth_ok())
-        self.assertEqual(probe.call_count, 1)
-
-    def test_force_and_reset_both_bypass_the_cache(self):
-        with mock.patch.object(ghsa, "_gh_auth_uncached", return_value=True) as probe:
-            ghsa.gh_auth_ok()
-            ghsa.gh_auth_ok(force=True)
-            ghsa.reset_auth_cache()
-            ghsa.gh_auth_ok()
-        self.assertEqual(probe.call_count, 3)
-
-    def test_the_cache_expires(self):
-        with mock.patch.object(ghsa, "_gh_auth_uncached", return_value=True) as probe, \
-             mock.patch.object(ghsa, "AUTH_CACHE_SECONDS", 0):
-            ghsa.gh_auth_ok()
-            ghsa.gh_auth_ok()
-        self.assertEqual(probe.call_count, 2)
-
-
-
-class TestPaginationCursorHandling(unittest.TestCase):
-    """HTTP permits repeated Link headers."""
-
-    def _gh_response(self, headers, body="[]"):
-        """Drive the real _run_gh_api with a canned `gh api -i` stdout."""
-        # Two CRLFs: _run_gh_api splits on the blank line between headers
-        # and body (re.split(r"\r?\n\r?\n")). With one, the JSON ended up
-        # inside the header blob, `data` came back empty, and the `body`
-        # argument did nothing -- the three callers discarded it with `_,`.
-        completed = mock.Mock(returncode=0,
-                              stdout=headers + "\r\n\r\n" + body, stderr="")
-        with mock.patch.object(ghsa.subprocess, "run", return_value=completed):
-            return ghsa._run_gh_api("/advisories?per_page=100")
+    def _next_of(self, *links):
+        self.github(_Response([], [("Link", link) for link in links]))
+        return ghsa._get_page(ghsa.ADVISORIES_URL)[1]
 
     def test_a_prev_link_before_next_does_not_stop_pagination(self):
-        """The loop broke on the first header starting with "link:" whether
-        or not it held rel="next", so a response that sent rel="prev" first
-        stopped at page 1 -- 100 results for a max_results=500 query, with no
-        error.
-
-        Driven through _run_gh_api, not a copy of its loop: the earlier
-        version of this test reimplemented the parsing and so stayed green
-        when the shipped parser was broken.
-        """
-        _, next_url = self._gh_response(
-            'HTTP/2.0 200\r\n'
-            'link: <https://api.github.com/advisories?page=1>; rel="prev"\r\n'
-            'link: <https://api.github.com/advisories?page=3>; rel="next"'
-        )
+        """HTTP permits repeated Link headers. Stopping at the first one,
+        whether or not it held rel="next", ended a response that sent
+        rel="prev" first at page 1: 100 results for a max_results=500 query,
+        with no error. Driven through _get_page, not a copy of its loop."""
+        next_url = self._next_of(
+            '<https://api.github.com/advisories?page=1>; rel="prev"',
+            '<https://api.github.com/advisories?page=3>; rel="next"')
         self.assertIsNotNone(next_url)
         assert next_url is not None
         self.assertIn("page=3", next_url)
 
-    def test_a_single_next_link_is_found(self):
-        _, next_url = self._gh_response(
-            'HTTP/2.0 200\r\n'
-            'link: <https://api.github.com/advisories?page=2>; rel="next"'
-        )
+    def test_one_header_holding_both_relations(self):
+        """What GitHub actually sends: one Link header, comma separated."""
+        next_url = self._next_of(
+            '<https://api.github.com/advisories?page=1>; rel="prev", '
+            '<https://api.github.com/advisories?page=3>; rel="next"')
         assert next_url is not None
-        self.assertIn("page=2", next_url)
+        self.assertIn("page=3", next_url)
 
     def test_no_next_link_ends_pagination(self):
-        _, next_url = self._gh_response(
-            'HTTP/2.0 200\r\n'
-            'link: <https://api.github.com/advisories?page=1>; rel="prev"'
-        )
-        self.assertIsNone(next_url)
+        self.assertIsNone(self._next_of('<https://api.github.com/advisories?page=1>; rel="prev"'))
+
+    def test_a_cursor_for_another_host_is_refused(self):
+        """Fetching it would hand the token to that host."""
+        for hostile in ("https://evil.test/advisories?after=x",
+                        "https://evil.test/--input=/etc/passwd",
+                        "http://api.github.com/advisories?after=x",
+                        "https://api.github.com.evil.test/advisories?after=x",
+                        "https://user@api.github.com/advisories?after=x",
+                        "https://api.github.com:8443/advisories?after=x"):
+            with self.subTest(url=hostile), self.assertRaises(ghsa.GhsaError):
+                ghsa._checked_next_url(hostile)
 
     def test_a_cursor_outside_advisories_is_refused(self):
-        """The cursor comes from a response header and becomes an argv
-        element, so a value like "--input=/etc/passwd" would be read by gh's
-        flag parser rather than as a path."""
         for hostile in ("https://api.github.com/user",
-                        "https://evil.test/--input=/etc/passwd",
                         "https://api.github.com/",
                         # Prefix-matched "/advisories" and resolves to /user
-                        # at the server, which returns the operator's account.
+                        # at the server, which returns the token owner's account.
                         "https://api.github.com/advisories/../user",
                         "https://api.github.com/advisories/../../user",
                         # A sibling route, not this list endpoint.
                         "https://api.github.com/advisories-beta?page=2",
                         "https://api.github.com/advisories/GHSA-xxxx"):
-            with self.subTest(url=hostile):
-                with self.assertRaises(ghsa.GhCliError):
-                    ghsa._strip_to_path(hostile)
+            with self.subTest(url=hostile), self.assertRaises(ghsa.GhsaError):
+                ghsa._checked_next_url(hostile)
 
     def test_a_legitimate_cursor_is_accepted(self):
-        path = ghsa._strip_to_path(
-            "https://api.github.com/advisories?per_page=100&after=abc")
-        self.assertTrue(path.startswith("/advisories?"))
-        self.assertIn("after=abc", path)
+        url = "https://api.github.com/advisories?per_page=100&after=abc"
+        self.assertEqual(ghsa._checked_next_url(url), url)
 
 
-class TestABadLaterPageAlsoKeepsWhatSucceeded(unittest.TestCase):
-    """The handler that preserves earlier pages catches GhCliError raised by
-    the fetch. Two more GhCliError raise sites sat in the same loop body a few
-    lines below it, outside the try -- so a page that parsed to the wrong
-    shape, or a cursor pointing somewhere it should not, discarded every page
-    already paid for. That is the regression the handler was written for,
-    reached by the paths it did not cover."""
-
-    def _page_one_then(self, second_stdout, next_url=None, headers_only=False):
-        url = next_url or "https://api.github.com/advisories?page=2"
-        calls = {"i": 0}
-
-        def _run(cmd, capture_output, text, timeout):
-            calls["i"] += 1
-            if calls["i"] == 1:
-                headers = ("HTTP/2 200\ncontent-type: application/json"
-                           f'\nLink: <{url}>; rel="next"')
-                return mock.Mock(
-                    returncode=0,
-                    stdout=headers + "\n\n" + json.dumps([{"ghsa_id": "A"}]),
-                    stderr="")
-            return mock.Mock(
-                returncode=0,
-                stdout="HTTP/2 200\ncontent-type: application/json\n\n" + second_stdout,
-                stderr="")
-
-        return _run, calls
+class TestABadLaterPageAlsoKeepsWhatSucceeded(GhsaTestCase):
+    """The handler that preserves earlier pages catches GhsaError raised by
+    the fetch. Two more raise sites sat in the same loop body a few lines
+    below it, outside the try, so a page that parsed to the wrong shape, or a
+    cursor pointing somewhere it should not, discarded every page already
+    paid for: the regression the handler was written for, reached by the
+    paths it did not cover."""
 
     def test_a_later_page_of_the_wrong_shape_keeps_the_earlier_ones(self):
-        run, _ = self._page_one_then(json.dumps({"message": "Not Found"}))
-        with mock.patch("modules.ghsa_client.subprocess.run", side_effect=run), \
-             mock.patch("modules.ghsa_client.shutil.which", return_value="/usr/bin/gh"):
-            out = ghsa.fetch_advisories(ghsa.SearchParams(cwes=["79"]))
+        self.github(_page(["A"], "https://api.github.com/advisories?page=2"),
+                    _Response({"message": "Not Found"}))
+        out = self.fetch(cwes=["79"])
         self.assertEqual([a["ghsa_id"] for a in out], ["A"],
                          "page 1 was discarded because page 2 was an object")
 
     def test_a_refused_cursor_keeps_the_pages_already_fetched(self):
-        run, _ = self._page_one_then(
-            json.dumps([{"ghsa_id": "B"}]),
-            next_url="https://api.github.com/advisories/../user")
-        with mock.patch("modules.ghsa_client.subprocess.run", side_effect=run), \
-             mock.patch("modules.ghsa_client.shutil.which", return_value="/usr/bin/gh"):
-            out = ghsa.fetch_advisories(ghsa.SearchParams(cwes=["79"]))
+        github = self.github(_page(["A"], "https://api.github.com/advisories/../user"),
+                             _page(["B"]))
+        out = self.fetch(cwes=["79"])
         self.assertEqual([a["ghsa_id"] for a in out], ["A"],
                          "a hostile cursor must cost the rest of the walk, "
                          "not the advisories already collected")
+        self.assertEqual(len(github.requests), 1, "the hostile cursor was fetched")
+
+    def test_a_cursor_for_another_host_is_never_fetched(self):
+        github = self.github(_page(["A"], "https://evil.test/advisories?after=x"),
+                             _page(["B"]))
+        with mock.patch.dict(os.environ, {"GH_TOKEN": "s3cret"}):
+            out = self.fetch(cwes=["79"])
+        self.assertEqual([a["ghsa_id"] for a in out], ["A"])
+        self.assertEqual([r.full_url for r in github.requests][1:], [],
+                         "the token was sent to another host")
 
     def test_a_bad_shape_on_the_very_first_page_still_fails_the_source(self):
         """Keeping nothing is not the same as succeeding with nothing: with
         no results at all the source really did fail and must say so."""
-        calls = {"i": 0}
-
-        def _run(cmd, capture_output, text, timeout):
-            calls["i"] += 1
-            return mock.Mock(
-                returncode=0,
-                stdout='HTTP/2 200\ncontent-type: application/json\n\n{"message": "nope"}',
-                stderr="")
-
-        with mock.patch("modules.ghsa_client.subprocess.run", side_effect=_run), \
-             mock.patch("modules.ghsa_client.shutil.which", return_value="/usr/bin/gh"), \
-             self.assertRaises(ghsa.GhCliError):
-            ghsa.fetch_advisories(ghsa.SearchParams(cwes=["79"]))
+        self.github(_Response({"message": "nope"}))
+        with self.assertRaises(ghsa.GhsaError):
+            self.fetch(cwes=["79"])
 
 
-class TestAFailingLaterPageKeepsWhatSucceeded(unittest.TestCase):
+class TestAFailingLaterPageKeepsWhatSucceeded(GhsaTestCase):
     """Losing 200 advisories because page 3 of 5 failed made a flaky page look
     like a dead source. Whatever has already been collected is returned."""
 
-    def _first_page_then_failure(self, next_url):
-        calls = {"i": 0}
-
-        def _run(cmd, capture_output, text, timeout):
-            calls["i"] += 1
-            if calls["i"] == 1:
-                headers = ("HTTP/2 200\ncontent-type: application/json"
-                           f'\nLink: <{next_url}>; rel="next"')
-                return mock.Mock(
-                    returncode=0,
-                    stdout=headers + "\n\n" + json.dumps([{"ghsa_id": "A"}]),
-                    stderr="")
-            return mock.Mock(returncode=1, stdout="", stderr="boom")
-
-        return _run, calls
-
     def test_the_pages_that_succeeded_are_still_returned(self):
-        run, calls = self._first_page_then_failure(
-            "https://api.github.com/advisories?after=x")
-        with mock.patch("modules.ghsa_client.subprocess.run", side_effect=run):
-            res = ghsa.fetch_advisories(
-                ghsa.SearchParams(per_page=1, max_results=10))
+        github = self.github(_page(["A"], "https://api.github.com/advisories?after=x"),
+                             _refused(404, "Not Found"))
+        res = self.fetch(per_page=1, max_results=10)
         self.assertEqual([r["ghsa_id"] for r in res], ["A"])
-        self.assertEqual(calls["i"], 2, "the second page was never attempted")
+        self.assertEqual(len(github.requests), 2, "the second page was never attempted")
+
+    def test_a_later_page_that_keeps_failing_transiently_keeps_the_earlier_ones(self):
+        github = self.github(_page(["A"], "https://api.github.com/advisories?after=x"),
+                             _refused(502), _refused(502), _refused(502))
+        res = self.fetch(per_page=1, max_results=10)
+        self.assertEqual([r["ghsa_id"] for r in res], ["A"])
+        self.assertEqual(len(github.requests), 4, "page 2 was not retried before giving up")
 
     def test_a_first_page_that_fails_is_still_an_error(self):
         """Nothing collected means the source really did fail; degrading to an
         empty list there would report "no advisories" for an outage."""
-        def _run(cmd, capture_output, text, timeout):
-            return mock.Mock(returncode=1, stdout="", stderr="boom")
-
-        with mock.patch("modules.ghsa_client.subprocess.run", side_effect=_run):
-            with self.assertRaises(ghsa.GhCliError):
-                ghsa.fetch_advisories(ghsa.SearchParams(max_results=10))
+        self.github(_refused(404, "Not Found"))
+        with self.assertRaises(ghsa.GhsaError):
+            self.fetch(max_results=10)
 
 
 if __name__ == "__main__":

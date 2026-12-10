@@ -87,10 +87,13 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
         "test_deployment",
     ),
     (
-        "curl is left in the shipped image",
+        "the image installs something on top of the base again",
         [("Dockerfile",
-          "    && apt-get purge -y --auto-remove curl \\\n",
-          "")],
+          "# Nothing is installed on top of the base image.",
+          "RUN apt-get update \\\n"
+          "    && apt-get install -y --no-install-recommends curl\n"
+          "\n"
+          "# Nothing is installed on top of the base image.")],
         "test_deployment",
     ),
     (
@@ -138,12 +141,12 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
     ),
     (
         "gh is invoked by bare name again",
-        # The shipped line is `gh_executable() or "gh"`: the fallback only
-        # fires when gh is not on PATH at all, where it fails at exec. The
-        # defect is dropping the resolved path entirely.
+        # A bare `gh` is resolved against PATH at exec time, so whatever
+        # came first on an operator's PATH would be asked for their
+        # GitHub token.
         [("modules/ghsa_client.py",
-          '[gh_executable() or "gh", "api", "-i", "-X", "GET", path_with_query,',
-          '["gh", "api", "-i", "-X", "GET", path_with_query,')],
+          '        r = subprocess.run([exe, "auth", "token"], capture_output=True,',
+          '        r = subprocess.run(["gh", "auth", "token"], capture_output=True,')],
         "test_cleanup_stays_clean",
     ),
     (

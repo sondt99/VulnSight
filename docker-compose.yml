@@ -15,9 +15,10 @@
 # sign-in page; set VULNSIGHT_PUBLIC_HOST to the name browsers use so the
 # CSRF check accepts their POSTs.
 #
-# GHSA fetches go through `gh`. A host `gh auth login` keeps the token in the
-# OS keyring, which the container cannot read — export GH_TOKEN (or put it in
-# .env) instead of mounting ~/.config/gh.
+# GHSA is read over HTTPS, with a token when there is one. A host
+# `gh auth login` keeps that token in the OS keyring, which the container
+# cannot read: export GH_TOKEN (or put it in .env) instead of mounting
+# ~/.config/gh. Without one GitHub allows this address 60 requests an hour.
 
 services:
   db:

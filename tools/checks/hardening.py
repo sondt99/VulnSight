@@ -176,22 +176,45 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
     ),
     (
         "a GHSA rate limit is retried blindly again",
-        # Both halves in one entry: dropping the permanent check alone does
-        # not restore the bug, because "rate limit" also has to be back in
-        # the transient list for the retry to happen.
+        # The primary limit resets up to an hour out, and GitHub's
+        # guidance for the secondary one is to stop rather than retry:
+        # more requests against a spent budget are what its abuse
+        # detection looks for.
         [("modules/ghsa_client.py",
-          "    if any(phrase in text for phrase in _PERMANENT_GH_PHRASES):\n        return False",
-          "    if False:\n        return False"),
-         ("modules/ghsa_client.py",
-          '    "temporary failure", "tls handshake",',
-          '    "temporary failure", "tls handshake", "rate limit",')],
+          "        return GhsaError(f\"GitHub rate limit reached{_reset_note(e)}.{hint}\",\n"
+          "                         transient=False)",
+          "        return GhsaError(f\"GitHub rate limit reached{_reset_note(e)}.{hint}\",\n"
+          "                         transient=True)")],
         "test_ghsa_client",
     ),
     (
-        "short GHSA markers match inside identifiers again",
+        # Which answers are worth another attempt is read from the status,
+        # not guessed from the message text. Treating every refusal as
+        # transient spends three attempts on a query GitHub will refuse
+        # identically, per page and per source.
+        "a refusal GitHub would repeat is retried again",
         [("modules/ghsa_client.py",
-          "    return bool(_TRANSIENT_TOKEN_RE.search(text))",
-          "    return any(tok in text for tok in _TRANSIENT_GH_TOKENS)")],
+          "    if status in _TRANSIENT_STATUSES:",
+          "    if status != 401:")],
+        "test_ghsa_client",
+    ),
+    (
+        # urllib copies ordinary headers onto a redirect, to whichever
+        # host its Location names. An unredirected header stays with
+        # GitHub.
+        "the GHSA token is put on a header a redirect carries",
+        [("modules/ghsa_client.py",
+          '        request.add_unredirected_header("Authorization", f"Bearer {token}")',
+          '        request.add_header("Authorization", f"Bearer {token}")')],
+        "test_ghsa_client",
+    ),
+    (
+        # The cursor arrives in a response header and is fetched with the
+        # token on it, so another host would be handed the token.
+        "a GHSA pagination cursor for another host is trusted again",
+        [("modules/ghsa_client.py",
+          '    if parts.scheme != "https" or parts.netloc != API_HOST:',
+          "    if False:")],
         "test_ghsa_client",
     ),
 

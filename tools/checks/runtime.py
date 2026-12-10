@@ -447,10 +447,10 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
         [("modules/ghsa_client.py",
           "        if not isinstance(batch, list):\n"
           "            if not results:\n"
-          "                raise GhCliError(\"unexpected GHSA response shape (expected a list)\")",
+          "                raise GhsaError(\"unexpected GHSA response shape (expected a list)\")",
           "        if not isinstance(batch, list):\n"
           "            if True:\n"
-          "                raise GhCliError(\"unexpected GHSA response shape (expected a list)\")")],
+          "                raise GhsaError(\"unexpected GHSA response shape (expected a list)\")")],
         "test_ghsa_client",
     ),
     (

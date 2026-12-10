@@ -674,7 +674,7 @@ def _merge_group(records: list[dict]) -> dict:
 def merge_advisories(collected: list[dict]) -> list[dict]:
     """Dedupe by the full alias graph and preserve source-specific metadata.
 
-    Bridging on a shared *CVE* looks unsafe in theory — a CVE names a
+    Bridging on a shared *CVE* looks unsafe in theory: a CVE names a
     vulnerability, and GitHub mints one GHSA per affected package, so four
     advisories can carry one CVE.  Measured against the cached exports
     (242,566 records: npm + Go + Maven) it is safe in practice, and a guard
@@ -685,7 +685,7 @@ def merge_advisories(collected: list[dict]) -> list[dict]:
       the other three), so they merge on advisory identifiers regardless.
     - CVE-only bridges between two records that each carry their own advisory
       id occur 8 times in that corpus, and all 8 are GitHub "Duplicate
-      Advisory" pairs that must merge — including one package rename
+      Advisory" pairs that must merge, including one package rename
       (fuxa-server / @frangoteam/fuxa) whose package sets are disjoint.
 
     A guard that skipped those bridges scored 0 correct splits against 8
@@ -804,7 +804,7 @@ def run_search(q: SearchQuery) -> SearchOutcome:
             # Per record: ghsa.normalize dereferences identifiers[].value,
             # cwes[].cwe_id and severity.lower(), none of which the API
             # guarantees. One advisory with "identifiers": [None] used to
-            # raise AttributeError -- not a GhCliError, so it bypassed the
+            # raise AttributeError, not a GhsaError, so it bypassed the
             # degradation below and 500'd the whole search, discarding the
             # results already fetched from the other three sources.
             g, skipped = records_mod.normalize_all(
@@ -817,7 +817,7 @@ def run_search(q: SearchQuery) -> SearchOutcome:
                 warnings.append(
                     f"GHSA: skipped {skipped} advisory record(s) that could not be read."
                 )
-        except ghsa.GhCliError as e:
+        except ghsa.GhsaError as e:
             logger.warning("GHSA fetch failed: %s", e)
             failed_sources.append("ghsa")
             warnings.append("GHSA fetch failed.")
@@ -891,7 +891,7 @@ def run_search(q: SearchQuery) -> SearchOutcome:
             warnings.append("NVD fetch failed.")
             first_error = first_error or e
 
-    # --- OSV native (no CWE) — needs the AI pass to be useful ---
+    # --- OSV native (no CWE): needs the AI pass to be useful ---
     if "osv-native" in q.sources:
         if not osv_client.supported_ecosystem(q.ecosystem):
             warnings.append(
@@ -912,7 +912,7 @@ def run_search(q: SearchQuery) -> SearchOutcome:
                 per_source["osv-native"] = len(on)
                 if on:
                     warnings.append(
-                        f"{len(on)} OSV native records have no CWE — click "
+                        f"{len(on)} OSV native records have no CWE. Click "
                         f"'Classify with AI' to classify them."
                     )
             except osv_client.OsvError as e:
@@ -949,8 +949,8 @@ def run_search(q: SearchQuery) -> SearchOutcome:
     ]
     filtered_total = len(results)
 
-    # Sort by the requested field. Numeric EPSS fields cannot fall back to ""
-    # — mixed float/str keys raise TypeError on Python 3.
+    # Sort by the requested field. Numeric EPSS fields cannot fall back to "":
+    # mixed float/str keys raise TypeError on Python 3.
     sort_field = _SORT_FIELD[q.sort]
     numeric = sort_field in ("epss_percentage", "epss_percentile")
 

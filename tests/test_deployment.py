@@ -105,12 +105,15 @@ class TestTheImageAndItsBind(unittest.TestCase):
         self.assertNotIn("root", users)
         self.assertEqual(users[-1], "vulnsight")
 
-    def test_the_build_tool_is_not_left_in_the_shipped_image(self):
-        """curl exists only to fetch the gh keyring at build time. An image
-        that holds a GitHub token should not also ship a general-purpose
-        HTTP client."""
+    def test_the_image_installs_nothing_on_top_of_the_base(self):
+        """curl and the GitHub CLI were installed only so GHSA could be
+        read through `gh api`. GHSA is read over HTTPS now, so both are
+        gone: an image that holds a GitHub token should not also ship a
+        general-purpose HTTP client, and apt is the larger attack surface
+        of the two."""
         dockerfile = _read("Dockerfile")
-        self.assertIn("apt-get purge -y --auto-remove curl", dockerfile)
+        self.assertNotIn("apt-get", dockerfile)
+        self.assertNotIn("cli.github.com", dockerfile)
 
 
 class TestComposeRunsItsOwnDatabase(unittest.TestCase):
@@ -525,13 +528,6 @@ class TestTheImageDoesNotTrustItsOwnRuntimeUser(unittest.TestCase):
         self.assertNotIn("/data", dockerfile)
         self.assertNotIn("VULNSIGHT_DATA_DIR", dockerfile)
         self.assertNotIn("VULNSIGHT_DATA_DIR", _read_directives("docker-compose.yml"))
-
-    def test_the_gh_apt_source_is_not_left_in_the_image(self):
-        """The keyring and the sources.list entry exist to install gh at
-        build time. Leaving them means the shipped image carries an extra
-        third-party apt source it never uses again."""
-        dockerfile = _read("Dockerfile")
-        self.assertRegex(dockerfile, r"rm -f /etc/apt/sources\.list\.d/github-cli\.list")
 
 
 class TestDependenciesArePinnedExactly(unittest.TestCase):

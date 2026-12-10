@@ -130,8 +130,8 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
     (
         "GHSA pagination breaks on the wrong Link header",
         [("modules/ghsa_client.py",
-          "        m = _LINK_NEXT_RE.search(line)\n        if m:\n            next_url = m.group(1)\n            break",
-          "        m = _LINK_NEXT_RE.search(line)\n        if m:\n            next_url = m.group(1)\n        break")],
+          "        m = _LINK_NEXT_RE.search(value)\n        if m:\n            return m.group(1)\n    return None",
+          "        m = _LINK_NEXT_RE.search(value)\n        return m.group(1) if m else None\n    return None")],
         "test_ghsa_client",
     ),
     (

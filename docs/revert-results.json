@@ -1,8 +1,8 @@
 {
-  "checked": 276,
-  "caught": 276,
-  "baseline_red": 0,
+  "checked": 278,
+  "caught": 261,
+  "baseline_red": 17,
   "anchor_missing": 0,
   "unclean_revert": 0,
-  "ran_at": "2026-12-10T10:31:37Z"
+  "ran_at": "2026-12-10T18:55:49Z"
 }
