@@ -363,6 +363,10 @@ def normalize(adv: dict) -> dict:
         "references": [r for r in (adv.get("references") or []) if isinstance(r, str)],
         "published_at": adv.get("published_at"),
         "updated_at": adv.get("updated_at"),
+        # Dropped here, a withdrawn advisory looked live: no Withdrawn badge,
+        # and the AI pass paid to score it. osv_client.normalize_osv already
+        # carries the same field from OSV's `withdrawn`.
+        "withdrawn_at": adv.get("withdrawn_at"),
         "type": adv.get("type"),
         "source": "ghsa",
         "aliases": [i.get("value") for i in (adv.get("identifiers") or []) if i.get("value")],

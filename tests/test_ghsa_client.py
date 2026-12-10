@@ -153,6 +153,16 @@ class TestNormalize(unittest.TestCase):
         self.assertEqual(n["ecosystems"], ["maven"])
         self.assertEqual(n["references"], ["https://example.com/a"])  # non-str dropped
 
+    def test_a_withdrawn_advisory_says_so(self):
+        """normalize() dropped `withdrawn_at`, so a withdrawn GHSA advisory
+        got no Withdrawn badge and the AI pass paid to score it. The OSV
+        normaliser already carried the same field."""
+        withdrawn = ghsa.normalize(dict(SAMPLE, withdrawn_at="2026-07-01T09:00:00Z"))
+        self.assertEqual(withdrawn["withdrawn_at"], "2026-07-01T09:00:00Z")
+        live = ghsa.normalize(SAMPLE)
+        self.assertIn("withdrawn_at", live, "the record shapes of GHSA and OSV differ")
+        self.assertIsNone(live["withdrawn_at"])
+
 
 class TestPagination(unittest.TestCase):
     def _fake_run(self, pages):
