@@ -1066,11 +1066,59 @@
     flex: none;
   }
 
+  /* An advisory's own text, read as blocks by frontend/src/prose.ts. It
+     used to keep every newline (white-space: pre-line), and advisories are
+     hard-wrapped near 70 columns by their authors, so sentences broke
+     wherever someone's editor wrapped them, inside a 68ch column. A
+     paragraph now wraps at the reader's width and nowhere else. */
   .detail-prose {
     max-width: 68ch;
     color: var(--vs-ink);
-    white-space: pre-line;
     overflow-wrap: anywhere;
+  }
+
+  .detail-prose > * + * {
+    margin-top: 0.75rem;
+  }
+
+  .detail-prose .prose-heading {
+    font-weight: 600;
+  }
+
+  .detail-prose .prose-list {
+    padding-left: 1.25rem;
+    list-style: disc;
+  }
+
+  .detail-prose ol.prose-list {
+    list-style: decimal;
+  }
+
+  .detail-prose .prose-list > li + li {
+    margin-top: 0.25rem;
+  }
+
+  .detail-prose .prose-rule {
+    border: 0;
+    border-top: 1px solid var(--vs-rule);
+  }
+
+  .detail-prose code {
+    font-family: var(--font-mono);
+    font-size: 0.875em;
+  }
+
+  /* Code is the one thing that keeps its lines: a statement wrapped in the
+     middle reads as two statements. It scrolls instead, inside the column
+     rather than past it. */
+  .detail-prose .prose-code {
+    overflow-x: auto;
+    padding: 0.6rem 0.75rem;
+    border: 1px solid var(--vs-rule);
+    border-radius: var(--radius-sm);
+    background: var(--vs-raised);
+    white-space: pre;
+    overflow-wrap: normal;
   }
 
   .facts {

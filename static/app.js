@@ -397,6 +397,148 @@
     };
   }
 
+  // frontend/src/prose.ts
+  var FENCE = /^\s*(`{3,}|~{3,})/;
+  var HEADING = /^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$/;
+  var LABEL = /^\s{0,3}\[([^\]\n]{1,60})\]\s*$/;
+  var RULE = /^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/;
+  var BULLET = /^\s{0,3}([-*+])\s+(.*)$/;
+  var NUMBERED = /^\s{0,3}\d{1,9}[.)]\s+(.*)$/;
+  var INDENTED = /^(?: {4}|\t)/;
+  var isBlank = (line) => line.trim() === "";
+  var ITEM_STARTS = [
+    /^(?:CVE|CWE|GHSA|OSV|PYSEC|RUSTSEC|GO)-\w/i,
+    // an identifier
+    /^[A-Z][\w ()/&.-]{0,30}?\s*:\s/,
+    // "File: ...", "Tenant A (attacker) : ..."
+    /^[a-z_$][\w$]*(?:\.[\w$]+){2,}/,
+    // org.example.Class#method
+    /^[\w.-]+(?:\/[\w.-]+){2,}/
+    // a/path/with/parts
+  ];
+  function startsItem(line) {
+    const trimmed = line.trim();
+    return ITEM_STARTS.some((re) => re.test(trimmed));
+  }
+  function joinLines(lines) {
+    return lines.reduce((text, line, i) => i === 0 ? line : `${text}${startsItem(line) ? "\n" : " "}${line}`, "");
+  }
+  function proseBlocks(text) {
+    const lines = text.replace(/\r\n?/g, "\n").split("\n");
+    const blocks = [];
+    let paragraph = [];
+    let list = null;
+    const flushParagraph = () => {
+      if (paragraph.length) blocks.push({ kind: "paragraph", text: joinLines(paragraph) });
+      paragraph = [];
+    };
+    const flushList = () => {
+      if (list) blocks.push({ kind: "list", ordered: list.ordered, items: list.items });
+      list = null;
+    };
+    const flush = () => {
+      flushParagraph();
+      flushList();
+    };
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i] ?? "";
+      const fence = FENCE.exec(line);
+      if (fence) {
+        flush();
+        const marker = fence[1] ?? "```";
+        const body = [];
+        i++;
+        while (i < lines.length && !(lines[i] ?? "").trim().startsWith(marker)) {
+          body.push(lines[i] ?? "");
+          i++;
+        }
+        blocks.push({ kind: "code", text: dedent(body).join("\n") });
+        continue;
+      }
+      if (isBlank(line)) {
+        flush();
+        continue;
+      }
+      if (INDENTED.test(line) && !paragraph.length && !list) {
+        const body = [];
+        while (i < lines.length) {
+          const next = lines[i] ?? "";
+          if (!isBlank(next) && !INDENTED.test(next)) break;
+          body.push(next);
+          i++;
+        }
+        i--;
+        while (body.length && isBlank(body[body.length - 1] ?? "")) body.pop();
+        blocks.push({ kind: "code", text: dedent(body).join("\n") });
+        continue;
+      }
+      const heading = HEADING.exec(line) ?? LABEL.exec(line);
+      if (heading) {
+        flush();
+        if (heading[1]) blocks.push({ kind: "heading", text: heading[1].trim() });
+        continue;
+      }
+      if (RULE.test(line)) {
+        flush();
+        blocks.push({ kind: "rule" });
+        continue;
+      }
+      const bullet = BULLET.exec(line);
+      const numbered = bullet ? null : NUMBERED.exec(line);
+      if (bullet || numbered) {
+        flushParagraph();
+        const ordered = Boolean(numbered);
+        if (list && list.ordered !== ordered) flushList();
+        if (!list) list = { ordered, items: [] };
+        list.items.push(((bullet ? bullet[2] : numbered?.[1]) ?? "").trim());
+        continue;
+      }
+      if (list && list.items.length) {
+        list.items[list.items.length - 1] += ` ${line.trim()}`;
+        continue;
+      }
+      paragraph.push(line.trim());
+    }
+    flush();
+    return blocks;
+  }
+  function dedent(lines) {
+    const indents = lines.filter((l) => !isBlank(l)).map((l) => /^[ \t]*/.exec(l)?.[0].length ?? 0);
+    const common = indents.length ? Math.min(...indents) : 0;
+    return lines.map((l) => l.slice(Math.min(common, /^[ \t]*/.exec(l)?.[0].length ?? 0)));
+  }
+  var LONG_WORD = 24;
+  function breakableHtml(text) {
+    return text.split(/(\s+)/).map((word) => {
+      if (word.length < LONG_WORD || /\s/.test(word)) return esc(word);
+      return word.split(/(?<=[./#_])/).map(esc).join("<wbr>");
+    }).join("");
+  }
+  function inlineHtml(text) {
+    return text.split(/(`[^`\n]+`)/).map((piece) => piece.length > 2 && piece.startsWith("`") && piece.endsWith("`") ? `<code>${breakableHtml(piece.slice(1, -1))}</code>` : breakableHtml(piece)).join("");
+  }
+  function paragraphHtml(text) {
+    return text.split("\n").map(inlineHtml).join("<br>");
+  }
+  function proseHtml(text) {
+    return proseBlocks(text).map((block) => {
+      switch (block.kind) {
+        case "paragraph":
+          return `<p>${paragraphHtml(block.text)}</p>`;
+        case "heading":
+          return `<p class="prose-heading">${inlineHtml(block.text)}</p>`;
+        case "code":
+          return `<pre class="prose-code"><code>${esc(block.text)}</code></pre>`;
+        case "list": {
+          const tag = block.ordered ? "ol" : "ul";
+          return `<${tag} class="prose-list">${block.items.map((item) => `<li>${inlineHtml(item)}</li>`).join("")}</${tag}>`;
+        }
+        case "rule":
+          return '<hr class="prose-rule">';
+      }
+    }).join("");
+  }
+
   // frontend/src/render.ts
   var AI_QUOTA = /429|quota|rate.?limit|too many/i;
   function date(value) {
@@ -515,7 +657,7 @@
       ${bySource ? `<dt>Severity by source</dt><dd>${bySource}</dd>` : ""}
       ${sources ? `<dt>Sources</dt><dd>${sources}${a.nvd_status ? `, NVD ${esc(a.nvd_status)}` : ""}</dd>` : ""}
     </dl></section>
-    ${a.description ? `<section class="detail-section"><h3>Description</h3><p class="detail-prose">${esc(a.description)}</p></section>` : ""}
+    ${a.description ? `<section class="detail-section"><h3>Description</h3><div class="detail-prose">${proseHtml(a.description)}</div></section>` : ""}
     ${refs ? `<section class="detail-section"><h3>References</h3><ul class="refs">${refs}</ul></section>` : ""}
   </article>`;
   }

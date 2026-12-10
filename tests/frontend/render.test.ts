@@ -30,7 +30,26 @@ const HOSTILE_ADVISORY: Advisory = advisory({
   ghsa_id: H('ghsa_id'),
   cve_id: H('cve_id'),
   summary: H('summary'),
-  description: H('description'),
+  // Every block kind the description reader emits, each carrying hostile
+  // text, so the global rules below reach all of them and not only a
+  // single plain paragraph.
+  description: [
+    `### ${H('description_heading')}`,
+    `[${H('description_label')}]`,
+    H('description'),
+    `CWE-79: ${H('description_item')}`,
+    '',
+    '---',
+    '',
+    `- ${H('description_bullet')}`,
+    `1. ${H('description_step')}`,
+    '',
+    '```',
+    H('description_code'),
+    '```',
+    '',
+    `call \`${H('description_span')}\` and org.example.very.long.name.${H('description_word')}`,
+  ].join('\n'),
   severity: H('severity'),
   cvss_vector: H('cvss_vector'),
   cwe_labels: [{ id: H('cwe_id'), label: H('cwe_label') }],
@@ -150,8 +169,8 @@ function everyOutput(): [string, string][] {
 }
 
 const TAGS = new Set([
-  'a', 'article', 'b', 'br', 'button', 'dd', 'div', 'dl', 'dt', 'h2', 'h3', 'h4', 'li', 'mark', 'p', 'progress', 'section',
-  'span', 'table', 'tbody', 'td', 'th', 'thead', 'time', 'tr', 'ul',
+  'a', 'article', 'b', 'br', 'button', 'code', 'dd', 'div', 'dl', 'dt', 'h2', 'h3', 'h4', 'hr', 'li', 'mark', 'ol', 'p', 'pre',
+  'progress', 'section', 'span', 'table', 'tbody', 'td', 'th', 'thead', 'time', 'tr', 'ul', 'wbr',
 ]);
 
 /** Every element in an output. */
@@ -287,6 +306,23 @@ describe('escaping, field by field', () => {
     assert.ok(html.includes(escaped(H('sbs_key').toUpperCase())), 'detailHtml: severity_by_source key');
     assert.ok(html.includes(escaped(H('source').toUpperCase())), 'detailHtml: sources');
     for (const date of ['pub', 'upd', 'wdn']) assert.ok(html.includes(`&lt;b&gt;&quot;${date}&#39;`), `detailHtml: ${date}`);
+    // Each block of the description, escaped where it lands. A long word
+    // gains <wbr> break points after its own punctuation (the hostile
+    // strings run into one word, and their names carry "_"), which are not
+    // text: with them removed, every field is the escaped original, intact.
+    assertEscaped(html.replaceAll('<wbr>', ''), [
+      'description_heading', 'description_label', 'description_item', 'description_bullet',
+      'description_step', 'description_code', 'description_span', 'description_word',
+    ], 'detailHtml description');
+  });
+
+  test('the description wraps where the reader is, not where its author was', () => {
+    // GHSA sends Markdown hard-wrapped near 70 columns. Kept as typed, a
+    // sentence broke wherever the author's editor wrapped it.
+    const html = detailHtml({ ...ADVISORIES.full!, description: 'An authenticated user in any\nrealm can delete alarms.' },
+                            undefined, ORIGIN);
+    assert.ok(html.includes('<p>An authenticated user in any realm can delete alarms.</p>'), html);
+    assert.ok(!html.includes('realm can delete alarms.</p>\n'), 'the author\'s newline survived');
   });
 
   test('detailHtml escapes the error and the retry id of a failed verdict', () => {
