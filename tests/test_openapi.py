@@ -82,7 +82,7 @@ def validate(value, schema, path="$") -> list[str]:
 
 # EPSS enrichment runs inside run_search, and nothing was mocking it, so the
 # "offline" suite made 2 live DNS lookups to api.first.org per run. It passed
-# only because epss_client swallows every failure — which also meant these
+# only because epss_client swallows every failure, which also meant these
 # tests would pass identically if EPSS enrichment were entirely broken.
 # Individual tests that patch fetch_epss themselves still win: an inner
 # mock.patch takes precedence over this one.
@@ -144,7 +144,7 @@ class TestSpecMatchesTheRoutes(_AppCase):
     def test_every_route_is_described(self):
         live = set(self._live_v1_routes())
         described = set(self.spec["paths"])
-        self.assertTrue(live, "no /api/v1 routes found — the check would be vacuous")
+        self.assertTrue(live, "no /api/v1 routes found, so the check would be vacuous")
         self.assertEqual(live - described, set(), "routes with no OpenAPI entry")
 
     def test_nothing_is_described_that_does_not_exist(self):

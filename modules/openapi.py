@@ -2,7 +2,7 @@
 
 Written by hand, checked by machine. Flask carries no type information about
 request or response bodies, so anything claiming to *derive* this document would
-be deriving paths and inventing schemas — and an invented schema in an API
+be deriving paths and inventing schemas, and an invented schema in an API
 description is worse than none, because a client generator will believe it.
 
 What is enforced instead (tests/test_openapi.py):
@@ -109,7 +109,7 @@ _SEARCH_REQUEST = {
             "default": "published",
             "description": (
                 "`risk` orders by KEV, then severity, then EPSS, then CVSS "
-                "— what to look at next. It is the default in the web UI; "
+                "(what to look at next). It is the default in the web UI; "
                 "`published` stays the default here so existing clients are "
                 "unaffected. An unrecognised value is a 400."
             ),
@@ -569,7 +569,7 @@ def build_spec(server_url: str = "/") -> dict:
                     "summary": "Poll a queued search",
                     "description": (
                         "`result` appears only on `done` and "
-                        "`error` only on `failed` — there are no partial results."
+                        "`error` only on `failed`; there are no partial results."
                     ),
                     "security": [{_TOKEN_SCHEME: []}],
                     "parameters": [{
@@ -593,7 +593,7 @@ def build_spec(server_url: str = "/") -> dict:
                         "Costs `len(categories) × len(advisory_ids)` model "
                         "calls, capped at "
                         f"{MAX_AI_CALLS_PER_REQUEST} per request. Advisories must "
-                        "already be in the cache — run a search first; unknown "
+                        "already be in the cache (run a search first); unknown "
                         "ids come back under `missing` rather than failing."
                     ),
                     "security": [{_TOKEN_SCHEME: []}],

@@ -6,7 +6,7 @@
 .venv/bin/python tests/test_app.py                    # a single file
 ```
 
-The offline suite needs **no network, no credentials and no browser** — but it
+The offline suite needs **no network, no credentials and no browser**, but it
 does need a PostgreSQL server the harness can reach, because every piece of
 state the app keeps lives in one; see
 [the database the suite runs against](#the-database-the-suite-runs-against).
@@ -24,7 +24,7 @@ GHSA, NVD, OSV and the AI provider are all mocked.
 | `test_nvd_client.py` | 48 | date windowing, normalisation, rate-limit and 403 handling |
 | `test_http_retry.py` | 32 | the one retry policy: backoff, `Retry-After`, deadlines, what retries |
 | `test_osv_client.py` | 54 | normalisation, download cap, ingest as a diff, the compression dictionary, keyword tags, paged newest-first queries, the stale-index fallback, a read across an ingest |
-| `test_ui_e2e.py` | 140 | the real UI in a browser — *optional*, see below |
+| `test_ui_e2e.py` | 140 | the real UI in a browser; *optional*, see below |
 | `test_cache.py` | 21 | advisories and AI verdicts in PostgreSQL: upserts, batched reads, fingerprinted verdicts across categories |
 | `test_doc_sync_tools.py` | 34 | the module-map, bug-class and testing-doc generators: rewrite, `--check`, alignment, failure paths |
 | `test_jobs.py` | 51 | job lifecycle, orphan reconciliation by heartbeat across processes, error redaction, pruning, queue depth |
@@ -39,8 +39,8 @@ GHSA, NVD, OSV and the AI provider are all mocked.
 | `test_openapi.py` | 22 | spec/route agreement, and real responses against the schemas |
 | `test_config.py` | 9 | `.env` parsing and its quirks, loaded before any module derives a constant from it |
 | `test_query_filters.py` | 9 | shared published/affects/severity predicates |
-| `test_frontend_js.py` | 39 | the frontend toolchain — tsc over the sources and over the unit tests, eslint, stylelint, build drift — skipped only without Node; and the design rules no linter states, read from `app.css`, the templates and `frontend/src` |
-| `test_frontend_unit.py` | 1 | the node unit tests, alone, so a red run means a behaviour changed and never that an edit failed a linter — skipped only without Node |
+| `test_frontend_js.py` | 39 | the frontend toolchain (tsc over the sources and over the unit tests, eslint, stylelint, build drift), skipped only without Node; and the design rules no linter states, read from `app.css`, the templates and `frontend/src` |
+| `test_frontend_unit.py` | 1 | the node unit tests, alone, so a red run means a behaviour changed and never that an edit failed a linter; skipped only without Node |
 | `test_db.py` | 32 | the test runner never reaches the `.env` database, transactions, migrations: idempotent, checksummed, refused when edited, applied once by two instances booting together |
 | `test_crypto.py` | 23 | AES-256-GCM bound to its row, `VULNSIGHT_SECRET_KEY` validation, scrypt hashing and rehash, token hashing |
 | `test_accounts.py` | 26 | users, sign-in that costs the same for an unknown account, sessions, API tokens |
@@ -52,22 +52,22 @@ GHSA, NVD, OSV and the AI provider are all mocked.
 Every piece of state the app keeps lives in PostgreSQL, so most of the suite
 needs a real server. `tests/pgtest.py` provides one:
 
-- **`VULNSIGHT_TEST_DATABASE_URL`**, when set, names a server — any database
-  on it — whose role may `CREATE DATABASE`. Use it in CI, or to point at a
+- **`VULNSIGHT_TEST_DATABASE_URL`**, when set, names a server (any database
+  on it) whose role may `CREATE DATABASE`. Use it in CI, or to point at a
   server you already run.
 - **Otherwise a Docker container**, `vulnsight-test-postgres`
   (`postgres:18-alpine`, published on `127.0.0.1:55432`), is started on first
   use and left running, so the next run does not pay for it again.
 
 Each test process creates its own database, `vulnsight_test_<pid>_<random>`,
-migrates it once and drops it at exit, so concurrent runs — the nested suites
-`tools/revert_checks.py` and `test_cleanup_stays_clean.py` start — never share
+migrates it once and drops it at exit, so concurrent runs (the nested suites
+`tools/revert_checks.py` and `test_cleanup_stays_clean.py` start) never share
 state. Between tests every table is truncated and every in-process cache that
 mirrors one is cleared.
 
 **The suite cannot reach the database in `.env`.** `config.load_dotenv()` runs
-at import, so a developer's `.env` — which usually holds the production
-connection string — is in `os.environ` before any test can intervene.
+at import, so a developer's `.env` (which usually holds the production
+connection string) is in `os.environ` before any test can intervene.
 `modules/db.py` therefore ignores `DATABASE_URL` whenever `unittest` or
 `pytest` is loaded, and uses only what the harness names. Without that guard
 a test run would truncate production tables; `test_db.py` asserts it.
@@ -85,9 +85,9 @@ npm test        # node --test "tests/frontend/*.test.ts"
 ```
 
 Every module in `frontend/src` except the controller (`main.ts`) and the
-type declarations has a `tests/frontend/<module>.test.ts`. The pure ones —
+type declarations has a `tests/frontend/<module>.test.ts`. The pure ones,
 `finder.ts`, `history.ts`, `queue.ts`, `text.ts`, and the string builders in
-`render.ts` — import nothing from the DOM, so their tests import them straight
+`render.ts`, import nothing from the DOM, so their tests import them straight
 from `frontend/src` and run under Node's own test runner, which strips the
 types itself: no bundler, no test framework, no copy of the code under test.
 `dom.test.ts` is the exception: `dom.ts` uses TypeScript syntax Node's type
@@ -128,17 +128,17 @@ The browser tests need the same PostgreSQL as the rest of the suite, and for
 the same reason: the page is only served to a signed-in browser. Each class
 serves the real app in-process against pgtest's throwaway database, creates
 an account there, and signs in through the real `/login` form before its
-first test — so the sign-in path is exercised on every run, not only by the
+first test, so the sign-in path is exercised on every run, not only by the
 group written for it. The developer's `.env` is pinned out (no API token, no
 `Secure` cookie, no rate limit), and scrypt runs at a test cost rather than
 the production 128 MiB per hash. No test can spend AI budget: the browser's
 `/api/ai/classify` is answered by a route inside the page, and on the server
-the provider call itself is replaced by a recorder that refuses — every test
+the provider call itself is replaced by a recorder that refuses: every test
 ends by asserting it was never reached.
 
-It exists because the frontend decides what the user *believes* — which
+It exists because the frontend decides what the user *believes*: which
 advisories are hidden, which verdict belongs to which advisory, and when real
-budget is spent — and none of that is reachable from a Python unit test. Each
+budget is spent, and none of that is reachable from a Python unit test. Each
 test corresponds to a defect that actually shipped:
 
 | Group | Asserts |
@@ -150,7 +150,7 @@ test corresponds to a defect that actually shipped:
 | `TestChips` | removing a chip keeps keyboard focus on the chips and drops it from the query; classes and CWEs are sent as one list |
 | `TestTheTaxonomyIsOnScreenOnce` | a class name is painted once at rest; the sheet's copy is painted only when asked for, one line per class |
 | `TestTheClassFilter` | the filter hides rows **on screen**, a selected class is never hidden, community terms match, family headings track their rows, no match says so |
-| `TestTheFiltersSheet` | the sheet is modal — focus in, `Tab` trapped, the page behind inert, focus back to the opener on Done, `×`, `Esc` or the scrim — and it is opaque and fits a phone |
+| `TestTheFiltersSheet` | the sheet is modal (focus in, `Tab` trapped, the page behind inert, focus back to the opener on Done, `×`, `Esc` or the scrim) and it is opaque and fits a phone |
 | `TestTheFiltersButtonStatesItsSettings` | More filters names every non-default setting, "no source" included; replaying a saved search rewrites it; the OSV re-download is named and lasts one search |
 | `TestSearch` | no class or no source is refused with a toast and no request; the query on screen is the query sent; rows and the detail render what the record holds, references made safe; missing EPSS is not a measured `0.00%`; a refused search keeps the previous results and a failed one says why in place |
 | `TestMovingThroughResults` | `J`/`K`, the arrows, `Home` and `End` move the selection and the detail follows; `Enter` moves focus into the detail; a re-sort keeps the selected advisory |
@@ -165,17 +165,17 @@ test corresponds to a defect that actually shipped:
 | `TestSignIn` | signing in returns to the page that asked and shows the account; signing out closes the page, and Back does not bring it back (while Back when still signed in keeps it as it was); a session that ends under the page restores the query after sign-in |
 | `TestTheCommandBarArrivesWithTheData` | Classify, Confirmed only and Export are not painted before a search, arrive with the results, and stay disabled on an empty one |
 | `TestThemeAndWidths` | the theme toggle cycles light → dark → system, a stored theme applies before first paint, and no width scrolls sideways in either theme |
-| `TestTopbarLayoutHolds` | nothing in the top bar overlaps at any width, the wordmark is never clipped where it is shown and is announced in full, and the finder stays wide enough to read — asserted on geometry, because every property was right while the old wordmark ran underneath a badge |
+| `TestTopbarLayoutHolds` | nothing in the top bar overlaps at any width, the wordmark is never clipped where it is shown and is announced in full, and the finder stays wide enough to read, asserted on geometry, because every property was right while the old wordmark ran underneath a badge |
 | `TestAccessibility` | exactly one `<h1>`, labelled containers expose their label, the results are a listbox with one selected option, the skip link reaches them, the spend dialog is a labelled modal |
 | `TestNothingLeaksToTheWindow` | the bundle defines nothing on `window`; `BOOT` is the only thing the server sets there |
-| `TestThePageKeepsItsPolicy` | a CSP violation is a console error every test fails on — proven by provoking one — and a whole session raises none |
+| `TestThePageKeepsItsPolicy` | a CSP violation is a console error every test fails on (proven by provoking one, and a whole session raises none |
 
 ### Assert on what is rendered
 
 These tests check `getComputedStyle(el).display`, not `el.hidden`. That is not
 style preference. In an earlier layout a `.cat { display: grid }` rule beat
 the UA stylesheet's `[hidden] { display: none }`, so the class filter set
-`hidden` on every row and **changed nothing on screen** — while a
+`hidden` on every row and **changed nothing on screen**, while a
 property-based assertion stayed green. One declaration in
 `frontend/styles/app.css` does that work -- `[hidden] { display: none
 !important; }` -- because the UA stylesheet's own version loses to any rule
@@ -209,7 +209,7 @@ default `ruff check` immediately. Trust `ruff check .`, not a narrowed run.
 **Types.** `pyrightconfig.json` runs pyright in standard mode over `app.py`,
 `modules/`, `tools/` and `tests/`. Strict mode would mean annotating every
 JSON-shaped dict that crosses an API boundary for little gain. Where a test
-deliberately passes a type the signature forbids — that *is* the test — the
+deliberately passes a type the signature forbids (that *is* the test), the
 call site uses an explicit `cast(Any, ...)` with a comment, never a blanket
 `# type: ignore`.
 
@@ -221,7 +221,7 @@ branch coverage:
 .venv/bin/python -m coverage report
 ```
 
-Pass coverage the *module* name `app`, not the path `app.py` — a path there is
+Pass coverage the *module* name `app`, not the path `app.py`; a path there is
 accepted silently, measures nothing, and in this repo it also perturbed nine
 unrelated tests into failing. `.coveragerc` has it right; the warning is for
 anyone running coverage by hand.
@@ -247,13 +247,13 @@ npm run build:check    # static/ is what a fresh build of frontend/ produces
 **tsc** (`tsconfig.json`) is the only thing that enforces the types: esbuild
 strips them without looking. `strict` plus `noUncheckedIndexedAccess` makes
 every index and record lookup `T | undefined` until proven otherwise, and
-`types.ts` writes down the `window.BOOT` and API shapes the code relies on —
+`types.ts` writes down the `window.BOOT` and API shapes the code relies on:
 the JSDoc version of that contract immediately showed two shapes the code
 assumed that were not the shapes the server sends.
 
 **eslint** (`eslint.config.mjs`) runs typescript-eslint's recommended set over
-`frontend/src` and `tests/frontend`, plus bug-finding rules — unreachable
-code, shadowed bindings, `==` vs `===`, `eval` — and no formatting opinion.
+`frontend/src` and `tests/frontend`, plus bug-finding rules (unreachable
+code, shadowed bindings, `==` vs `===`, `eval`) and no formatting opinion.
 `static/app.js` is generated, so it is not linted; its source is. Its first run, back when the
 code was one hand-written file, found ~79 functions and every piece of state
 living as true globals; the bundle is one IIFE and declares nothing on
@@ -310,7 +310,7 @@ is still asserted at every width by `TestTopbarLayoutHolds`, and the icon by
 ## Proving a fix is actually locked
 
 A green suite says nothing about *which* fixes it defends. This suite was green
-before the fixes in [review dispositions](review-dispositions.md) too — it did
+before the fixes in [review dispositions](review-dispositions.md) too: it did
 not test the broken behaviour.
 
 ```bash
@@ -333,8 +333,8 @@ source files around a destructive run and fails if any of them moved.
 
 The browser runs a build, so a revert of `frontend/` or `templates/` is held
 to two more rules. It must pass what `npm run check` asks of the sources
-besides behaviour — the type-check of the sources and of the unit tests,
-ESLint, Stylelint — so it is caught by a test of what the code does and never
+besides behaviour: the type-check of the sources and of the unit tests,
+ESLint, Stylelint, so it is caught by a test of what the code does and never
 by a linter; and `static/` is rebuilt from it before the module runs, so the
 browser suite measures the reverted code rather than the bundle built before
 it. A revert that fails either is reported `UNCLEAN REVERT` and counts as not
@@ -345,7 +345,7 @@ It earns its keep. Its first run found three uncovered fixes. Two were real
 gaps: GHSA record degradation was never driven through `run_search`, and the
 `Link`-header test had reimplemented the parser instead of calling it, so it
 stayed green while the shipped parser was broken. The third was the harness's
-own limitation — the cooldown fix takes a `max()` in two places, so reverting
+own limitation: the cooldown fix takes a `max()` in two places, so reverting
 either alone leaves the behaviour correct. It reverts whole fixes now, not
 single edits.
 

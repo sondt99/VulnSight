@@ -5,7 +5,7 @@
 Every page and API call requires a signed-in session or a bearer token. Three
 endpoints answer without one: the sign-in page, static files, and
 `/api/v1/meta` (with its `/api/meta` alias), which container healthchecks
-poll. Everything else — including a route added later, and an unknown path —
+poll. Everything else (including a route added later, and an unknown path)
 redirects a browser to `/login` and answers a script `401`.
 
 That changes what publishing the port means: it exposes a sign-in page, not
@@ -24,7 +24,7 @@ Before you widen it:
   proxy does not send that header, set `VULNSIGHT_SECURE_COOKIES=1`.
 - **Set `VULNSIGHT_PUBLIC_HOST`** to the name browsers use. The CSRF check
   accepts loopback and the server's literal IP on its own; any other name is
-  refused as cross-origin — the sign-in form included. On Vercel the
+  refused as cross-origin, the sign-in form included. On Vercel the
   deployment's own domains are accepted without it (see [Vercel](#vercel)).
 - **There are no roles.** Every account can search and spend AI budget.
   Accounts, AI keys and API tokens are managed only from the command line,
@@ -35,9 +35,9 @@ Before you widen it:
 - `--debug` is refused off loopback: Werkzeug's debugger is remote code
   execution.
 
-The bind guards that used to sit here — `VULNSIGHT_BIND`, `VULNSIGHT_EXPOSE`,
+The bind guards that used to sit here (`VULNSIGHT_BIND`, `VULNSIGHT_EXPOSE`,
 the refusal to start on a non-loopback interface, and the API token generated
-into the data directory — are gone. They existed because the API had no
+into the data directory) are gone. They existed because the API had no
 accounts; with mandatory sign-in there is nothing left for them to protect.
 
 Read [SECURITY.md](../SECURITY.md) before publishing the port.
@@ -51,12 +51,12 @@ the app container can be replaced at will.
 | Tables | What | Lifetime |
 |---|---|---|
 | `advisories` | every normalized advisory a search returned; the AI pass reads its input from here | forever; refreshed on each search that returns the row |
-| `ai_classifications` | one AI verdict per (advisory, bug class) | forever — a changed model or prompt retires a row by fingerprint rather than deleting it. **These cost money to rebuild** |
+| `ai_classifications` | one AI verdict per (advisory, bug class) | forever; a changed model or prompt retires a row by fingerprint rather than deleting it. **These cost money to rebuild** |
 | `jobs` | queued and finished background searches | finished ones pruned after `VULNSIGHT_JOB_RETENTION` (24 h) |
 | `osv_ingests`, `osv_records` | the OSV index, one row per record | refreshed when older than 24 h |
 | `ai_providers`, `ai_api_keys` | AI endpoint, model and keys, the keys encrypted under `VULNSIGHT_SECRET_KEY` | until removed with `python -m modules.admin ai` |
 | `ai_key_cooldowns` | which keys are spent, by SHA-256 prefix, until when | expired rows are ignored |
-| `users`, `user_sessions`, `api_tokens` | accounts, signed-in browsers, script tokens — sessions and tokens stored as SHA-256 | sessions deleted after expiry (housekeeping runs on sign-in); revoked tokens kept, marked revoked |
+| `users`, `user_sessions`, `api_tokens` | accounts, signed-in browsers, script tokens (sessions and tokens stored as SHA-256) | sessions deleted after expiry (housekeeping runs on sign-in); revoked tokens kept, marked revoked |
 | `rate_limit_hits` | the shared sliding window, `UNLOGGED` | pruned on every check |
 | `schema_migrations` | which migrations ran, with checksums | forever |
 
@@ -107,12 +107,12 @@ docker compose exec -T db pg_dump -U vulnsight --format=custom \
 pg_restore --no-owner --dbname "$DATABASE_URL" vulnsight-2026-12-10.dump
 ```
 
-Use a `pg_dump` at least as new as the server — compose runs PostgreSQL 18, so
+Use a `pg_dump` at least as new as the server: compose runs PostgreSQL 18, so
 the `db` container's own copy is the safe one.
 
 The secret key: a dump without it restores everything except the AI keys, which
 then fail to decrypt (the AI pass reports itself unconfigured) and have to be
-added again. A dump *with* it is a dump that leaks the keys — which is why it
+added again. A dump *with* it is a dump that leaks the keys, which is why it
 is kept out of the database in the first place. Store it where you store other
 credentials, not next to the dumps.
 
@@ -123,7 +123,7 @@ account.
 ## Hosted PostgreSQL
 
 VulnSight works against any Postgres 14+, and is built to work well against a
-remote one (Neon, Supabase, RDS) — see [Architecture → Designed for a remote
+remote one (Neon, Supabase, RDS); see [Architecture → Designed for a remote
 database](architecture.md#designed-for-a-remote-database).
 
 **Use the pooled endpoint.** On Neon that is the host with `-pooler` in its
@@ -180,8 +180,8 @@ VulnSight runs on Vercel as one Python function. Two files make that work:
 - `wsgi.py` holds the module-level `app` Vercel's runtime looks for. Vercel
   reads app.py, index.py, server.py, main.py, wsgi.py and asgi.py in that
   order and serves the first that binds `app` at the top level. app.py binds
-  none on purpose — building the app connects to the database and applies
-  migrations, and the tests import app.py — so the search reaches wsgi.py.
+  none on purpose: building the app connects to the database and applies
+  migrations, and the tests import app.py, so the search reaches wsgi.py.
 - `vercel.json` runs the function in `sin1` (Singapore), beside a Neon
   database in `ap-southeast-1`, gives it up to 300 seconds, and leaves the
   tests, docs, tools and frontend sources out of the bundle. **Set `regions`
@@ -235,7 +235,7 @@ To keep them off it, refresh from cron more often than the 24-hour check:
 - `osv refresh npm go` names ecosystems, which also ingests one for the first
   time.
 - A refresh always downloads, and then writes only the rows whose content
-  changed — OSV changes a few hundred records a day, and rewriting all 230k of
+  changed: OSV changes a few hundred records a day, and rewriting all 230k of
   npm's would leave as many dead rows for vacuum to reclaim.
 - `--rebuild` also builds a fresh compression dictionary, which rewrites every
   row. The dictionary is otherwise kept across refreshes, so there is rarely a
@@ -244,7 +244,7 @@ To keep them off it, refresh from cron more often than the 24-hour check:
   advisory lock, and each lands in one transaction: a search running meanwhile
   reads the previous rows, never half of each.
 - A refresh that fails leaves the existing index serving, and a search that
-  triggers one falls back to it — unless the keyword list has changed since it
+  triggers one falls back to it, unless the keyword list has changed since it
   was built, in which case the CWE-less path refuses rather than answering from
   tags computed for a different list. Run `osv refresh` after deploying a change
   to the bug-class keywords.
@@ -252,16 +252,16 @@ To keep them off it, refresh from cron more often than the 24-hour check:
 ## AI quota
 
 With several keys, an exhausted key is put in cooldown and skipped rather than
-retried. Cooldowns are rows in `ai_key_cooldowns` — key fingerprints, never the
-keys — so they survive restarts and are shared: a process loads every recorded
+retried. Cooldowns are rows in `ai_key_cooldowns`: key fingerprints, never the
+keys. They survive restarts and are shared: a process loads every recorded
 cooldown for its keys when it first builds its AI configuration. A process
 already running learns of a newly spent key from its own first refusal, so
 expect **one** wasted call per newly-exhausted key per running process. After
 that it costs nothing until its stated reset. Details and the measurements:
 [AI classification → multi-key rotation](ai-classification.md#multi-key-rotation).
 
-To see the state, watch the log when a process starts using AI — restored
-cooldowns are logged as `API key #N still cooling down for Ns` — or query it:
+To see the state, watch the log when a process starts using AI (restored
+cooldowns are logged as `API key #N still cooling down for Ns`), or query it:
 
 ```sql
 SELECT fingerprint, to_timestamp(cooldown_until) AS until
@@ -269,8 +269,8 @@ SELECT fingerprint, to_timestamp(cooldown_until) AS until
 ```
 
 A key refused with 401/403 is parked for 24 hours. Once you have fixed it,
-clear the cooldown by hand — `python -m modules.admin ai key list PROVIDER`
-shows the fingerprints — and restart, since a running process keeps its own
+clear the cooldown by hand (`python -m modules.admin ai key list PROVIDER`
+shows the fingerprints) and restart, since a running process keeps its own
 copy:
 
 ```sql
@@ -282,16 +282,16 @@ DELETE FROM ai_key_cooldowns WHERE fingerprint LIKE '3f9a1c%';
 | Lever | Where |
 |---|---|
 | `max_results` | **Max results** under More filters (25–500 in the UI, 1–500 in the API); caps how many advisories a pass can touch |
-| Number of selected targets | multiplies the pass — `N targets = N calls per advisory` |
+| Number of selected targets | multiplies the pass: `N targets = N calls per advisory` |
 | `MAX_AI_CALLS_PER_REQUEST` (500) | server-side hard cap per request |
 | `VULNSIGHT_AI_RATE` (20/min) | request-rate cap, shared by every process |
 | `NVD_API_KEY` | not money, but ~10× wall-clock on NVD queries |
 
-Every UI action that starts an AI pass — **Classify with AI**, **Confirmed
-only**, **Search and classify with AI** — asks first, with the number: *100
+Every UI action that starts an AI pass (**Classify with AI**, **Confirmed
+only**, **Search and classify with AI**) asks first, with the number: *100
 advisories × 2 bug classes = about 200 AI calls.* Verdicts already stored for
 the question are reused and cost nothing; retrying the rows that failed
-re-sends only those. If you want a dry run, search without the AI pass — that
+re-sends only those. If you want a dry run, search without the AI pass; that
 is always free.
 
 ## Troubleshooting
@@ -303,7 +303,7 @@ is always free.
 | Refuses to start: `migration N (...) was applied with a different body` | a shipped migration in `modules/schema.py` was edited | restore its original text and append a new migration instead |
 | Sign-in answers `{"error": "Cross-origin request blocked."}` | the browser's host name is not loopback, the server's IP, or in `VULNSIGHT_PUBLIC_HOST` | add the name to `VULNSIGHT_PUBLIC_HOST` |
 | Sign-in succeeds and lands back on the sign-in page | the cookie is `Secure` (`VULNSIGHT_SECURE_COOKIES=1`) but the page is plain HTTP, so the browser drops it | serve over TLS, or unset it |
-| `Too many sign-in attempts` | `VULNSIGHT_LOGIN_RATE` per 5 minutes from your address | wait; behind a proxy, check `VULNSIGHT_TRUST_PROXY` — without it every user shares the proxy's bucket |
+| `Too many sign-in attempts` | `VULNSIGHT_LOGIN_RATE` per 5 minutes from your address | wait; behind a proxy, check `VULNSIGHT_TRUST_PROXY`; without it every user shares the proxy's bucket |
 | No account, or a forgotten password | accounts are created only from the command line | `python -m modules.admin user add EMAIL` / `user passwd EMAIL` |
 | A disabled user or revoked token still works for a moment | each process caches a session or token lookup for 30 s | expected; it stops within 30 s everywhere |
 | The top bar shows **GitHub not connected** | `gh` not authenticated, or unavailable | `gh auth login`; in Docker pass `GH_TOKEN` |
@@ -313,10 +313,10 @@ is always free.
 | `GHSA fetch failed.` | `gh` error, network, or rate limit | run `gh api /advisories --paginate` manually to see the real error |
 | Search returns far fewer than `max_results` | per-source truncation then exact re-filtering, most visible with NVD + `affects` | widen `max_results`, or drop the package filter |
 | NVD takes minutes | ~6.5 s per CWE without a key | set `NVD_API_KEY`, or select fewer CWEs |
-| First OSV search for an ecosystem is slow | downloading and ingesting the export (220 MB for npm) | wait once, or ingest ahead of time with `osv refresh <ecosystem>` — see [above](#keeping-the-osv-index-fresh) |
+| First OSV search for an ecosystem is slow | downloading and ingesting the export (220 MB for npm) | wait once, or ingest ahead of time with `osv refresh <ecosystem>`; see [above](#keeping-the-osv-index-fresh) |
 | `429 Too many requests` | VulnSight's own rate limiter, not the upstream | raise `VULNSIGHT_SEARCH_RATE` / `VULNSIGHT_AI_RATE`, or wait |
 | `AI quota exhausted` | all keys in cooldown | add keys, or wait for the stated reset |
-| AI verdicts never come from cache | the fingerprint changed (model, prompt or class description), or old rows have a `NULL` fingerprint | expected — see [the verdict cache](ai-classification.md#the-verdict-cache) |
+| AI verdicts never come from cache | the fingerprint changed (model, prompt or class description), or old rows have a `NULL` fingerprint | expected; see [the verdict cache](ai-classification.md#the-verdict-cache) |
 | Verdicts look wrong after changing the query | they were scored for the previous selection | the banner is telling you exactly that; re-run the pass |
 | Advisories with `No CWE tag` and no verdicts | OSV-native records need the AI pass | run *Classify with AI*, or deselect that source |
 | A cached advisory cannot be classified | it is not in the `advisories` table | run a search first; `missing` in the response lists them |
@@ -324,11 +324,11 @@ is always free.
 ## Upgrading
 
 1. `git pull`
-2. `./run.sh` — re-installs dependencies if they changed and applies migrations
+2. `./run.sh`: re-installs dependencies if they changed and applies migrations
    before starting. In Docker: `docker compose up --build -d`.
 3. Migrations also run whenever the app starts. Each one runs in its own
    transaction under an advisory lock, so several instances booting at once
-   cannot both apply it, and a migration that fails rolls back completely —
+   cannot both apply it, and a migration that fails rolls back completely.
    PostgreSQL DDL is transactional, so there is no half-applied schema to repair.
 4. If MITRE published a new CWE release, refresh the catalog:
    `python tools/generate_cwe_catalog.py && python -m unittest discover -s tests`
@@ -339,7 +339,7 @@ Nothing in the upgrade path deletes data.
 
 Versions before the move to PostgreSQL kept their state in local files:
 `advisories.db` (advisories and AI verdicts), `osv_cache/` (the OSV zips),
-`.ai_key_cooldown.json` and `.vulnsight_api_token` — in the project root, or in
+`.ai_key_cooldown.json` and `.vulnsight_api_token`, in the project root, or in
 the `vulnsight-data` Docker volume at `/data`. The importer copies what is
 worth keeping; the rest is regenerated.
 

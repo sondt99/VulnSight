@@ -1,6 +1,6 @@
 """Keep the documentation honest.
 
-Docs that quote numbers rot silently, and a doc that lies is worse than no doc —
+Docs that quote numbers rot silently, and a doc that lies is worse than no doc,
 especially the ones stating what an operation *costs*. These tests derive the
 figures from the code and fail when a doc drifts, and they check that every
 internal link resolves.
@@ -88,7 +88,7 @@ class TestDocsStructure(unittest.TestCase):
         heading = re.compile(r"^#{1,6}\s+(.*)$", re.M)
 
         def slug(text):
-            text = re.sub(r"[`*\[\]():,./—–’'\"]", "", text.strip().lower())
+            text = re.sub(r"[`*\[\]():,./–’'\"]", "", text.strip().lower())
             return re.sub(r"\s+", "-", text)
 
         anchors = {path: {slug(h) for h in heading.findall(_read(path))}
@@ -121,7 +121,7 @@ class TestDocsMatchTheCode(unittest.TestCase):
     def _assert_claim(self, page, pattern):
         """Assert a number *in the sentence that claims it*.
 
-        Searching a whole page for a bare "944" is worthless — the figure occurs
+        Searching a whole page for a bare "944" is worthless: the figure occurs
         several times, so a wrong one in the summary table still passes. Anchor
         each number to its claim instead.
         """

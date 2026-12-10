@@ -466,7 +466,7 @@ class TestTheRateLimitFunction(PgTestCase, unittest.TestCase):
 
 class TestStorableText(unittest.TestCase):
     def test_what_a_text_column_can_hold(self):
-        for text, expected in (("GHSA-xxxx", True), ("Trần — ü 😀", True),
+        for text, expected in (("GHSA-xxxx", True), ("Trần … ü 😀", True),
                                ("a\x00b", False), ("\ud83d", False), ("", True)):
             with self.subTest(text=text):
                 self.assertEqual(db.storable(text), expected)

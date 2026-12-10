@@ -16,7 +16,7 @@ python -m modules.admin token create "nightly cron"
 TOKEN=$(cat /etc/vulnsight/token)      # or however you inject secrets
 BASE=http://127.0.0.1:5000/api/v1
 
-# Fast query (GHSA only) — answers in seconds, run it synchronously.
+# Fast query (GHSA only): answers in seconds, run it synchronously.
 curl -sS -X POST "$BASE/search" \
   -H 'Content-Type: application/json' \
   -H "X-VulnSight-Token: $TOKEN" \
@@ -24,13 +24,13 @@ curl -sS -X POST "$BASE/search" \
 ```
 
 Everything the UI does is here; it is a client of this API and uses nothing
-private. `curl` is not a second-class caller — the same-origin check has a
+private. `curl` is not a second-class caller: the same-origin check has a
 deliberate escape hatch for requests with no `Origin` header, so a script passes
 it without pretending to be a browser.
 
 ## Authentication
 
-Every endpoint except `/api/v1/meta` needs credentials — `GET`s included, so
+Every endpoint except `/api/v1/meta` needs credentials: `GET`s included, so
 `/cwes`, `/osv/status`, `/openapi.json` and job polls too. A script sends a
 token as `X-VulnSight-Token` or `Authorization: Bearer`.
 
@@ -42,13 +42,13 @@ python -m modules.admin token list                    # label, created, last_use
 python -m modules.admin token revoke 3                # by the id `list` shows
 ```
 
-Only the token's SHA-256 is stored (`api_tokens`), so it cannot be read back —
+Only the token's SHA-256 is stored (`api_tokens`), so it cannot be read back;
 store it when it is printed. One token per script means `last_used_at` tells
 you which script is still running, and a leaked token is revoked without
 touching the others. A revoked token keeps working for up to 30 s on a server
-process that checked it recently — the life of the per-process credential
-cache — and is refused everywhere after that. Where the server runs in a
-container, run the command through it — [Operations](operations.md) has the
+process that checked it recently (the life of the per-process credential
+cache) and is refused everywhere after that. Where the server runs in a
+container, run the command through it; [Operations](operations.md) has the
 exact invocation.
 
 `VULNSIGHT_API_TOKEN` is the alternative: one static value in the server's
@@ -57,7 +57,7 @@ shared by everything that holds it and is only revoked by changing it and
 restarting.
 
 A missing or wrong token is `401 {"error": "Authentication required."}`. A
-script does not sign in at `/login` — that form is for browsers.
+script does not sign in at `/login`; that form is for browsers.
 
 ## Choose sync or async by whether NVD is in the query
 
@@ -70,8 +70,8 @@ This is the single decision that determines whether your script works.
 | anything including `nvd` | **minutes to hours** | `POST /api/v1/jobs` |
 
 NVD without an API key requires ~6.5 s between requests, and the client issues
-one request per CWE — before any HTTP time. With `include_extended` left at its
-default (measured): the median class resolves to 4 CWEs, the widest — `bac` —
+one request per CWE, before any HTTP time. With `include_extended` left at its
+default (measured): the median class resolves to 4 CWEs, the widest (`bac`)
 to 15, and selecting all 29 gives 139.
 
 | Selection | CWEs | Sleep alone, no API key |
@@ -80,7 +80,7 @@ to 15, and selecting all 29 gives 139.
 | `bac` | 15 | ~1.6 min |
 | all 29 classes | 139 | **~15 min** |
 
-Setting `NVD_API_KEY` cuts the gap to 0.7 s — roughly 9× better, and still
+Setting `NVD_API_KEY` cuts the gap to 0.7 s, roughly 9× better, and still
 minutes for a wide sweep. Note this is *only* the mandated sleeping; each CWE
 also costs one or more real requests on top.
 
@@ -106,7 +106,7 @@ while :; do
 done
 ```
 
-Poll every few seconds, not every few milliseconds — polling is cheap but it is
+Poll every few seconds, not every few milliseconds: polling is cheap but it is
 still a request. `result` is byte-identical to a synchronous response, so the
 rest of your script does not care which path produced it.
 
@@ -145,7 +145,7 @@ Three things a script gets wrong if it only looks at `count`.
 **An all-sources failure is a 502, a partial one is a 200.** If every
 selected source fails you get HTTP 502 and the reasons in the error message.
 If *some* fail you get HTTP 200 with whatever the rest returned, the reasons
-in `warnings`, and the names in `stats.failed_sources` — so "nothing
+in `warnings`, and the names in `stats.failed_sources`, so "nothing
 matched" and "two of three sources are down" are no longer the same
 response. Check both:
 
@@ -170,8 +170,8 @@ answered 200 for the same failure, so a script could rely on neither.)
 ```
 
 **`truncated` is about the local pipeline, not the source.** Each source
-truncates to `max_results` on its own *before* the merge — GHSA does it
-server-side — so a single-source query reports `false` even when thousands more
+truncates to `max_results` on its own *before* the merge (GHSA does it
+server-side), so a single-source query reports `false` even when thousands more
 exist upstream. There is no cursor. To widen a sweep, raise `max_results`
 (ceiling 500) or split the query by ecosystem, severity or date window:
 
@@ -187,21 +187,21 @@ Date bounds are UTC, including for records from sources that send no timezone.
 
 ## Rate limits
 
-Default 30 `POST /search` (and `/jobs` — they share one bucket) and 20 AI calls
+Default 30 `POST /search` (and `/jobs`, which share one bucket) and 20 AI calls
 per 60 s, per client address. Over it you get `429` with `Retry-After`. The
 window is kept in the database, so it is one limit across every server process
 and host, not one per worker; only while the database is unreachable does each
 process fall back to counting on its own.
 
 Rate limiting runs *after* authentication, so a script sending a bad token
-cannot exhaust the operator's budget — but it also means your own retries count.
+cannot exhaust the operator's budget, but it also means your own retries count.
 Respect `Retry-After` rather than looping.
 
 Behind a reverse proxy every client shares the proxy's address unless you set
 `VULNSIGHT_TRUST_PROXY=1`, which makes the limiter read `X-Forwarded-For`
 counting from the **right**: `VULNSIGHT_TRUSTED_HOPS` (default 1) entries in,
 which is the address your own proxy observed. The leftmost entry is whatever
-the client sent, so only turn this on behind a proxy you control — see
+the client sent, so only turn this on behind a proxy you control; see
 [Configuration](configuration.md#rate-limiting) for why the right-hand count
 is the only safe one.
 
@@ -221,7 +221,7 @@ confirmed = [a for a, v in verdicts["verdicts"].items() if v.get("is_match")]
 
 Verdicts are cached against a fingerprint of the exact prompt, so re-running the
 same query the next day costs nothing. Changing the model, the class definition,
-or the set of sources changes the fingerprint and re-spends — see
+or the set of sources changes the fingerprint and re-spends; see
 [AI classification](ai-classification.md).
 
 `force: true` bypasses the cache. There is no second guard on it; do not put it
@@ -242,9 +242,9 @@ Every `/api/` failure is JSON, including ones no handler produced:
 | `429` | Rate limited; honour `Retry-After`. |
 | `502` | The only requested source failed. |
 | `503` | The database is unreachable ("Database unavailable. Try again shortly."). Back off and retry. |
-| `500` | Unexpected. The reason is in the server log, not the response. Also, for now, what a `POST /jobs` gets when the job queue is full — see [API](api.md#limits-worth-knowing-before-you-build-on-this). |
+| `500` | Unexpected. The reason is in the server log, not the response. Also, for now, what a `POST /jobs` gets when the job queue is full; see [API](api.md#limits-worth-knowing-before-you-build-on-this). |
 
-Messages are operator-facing by construction — exception strings, stack traces
+Messages are operator-facing by construction: exception strings, stack traces
 and provider responses stay in the log. That is deliberate, and it means your
 script should log the status and the message but not try to parse detail out of
 it.
@@ -279,7 +279,7 @@ jq -r '.results[] | [.advisory_id, .severity, .summary] | @tsv' "$OUT"
 ```
 
 Advisories, AI verdicts and job rows all live in PostgreSQL, so they survive a
-restart or a redeploy as long as the database does — keep the database across
+restart or a redeploy as long as the database does, so keep the database across
 runs (and back it up, see [Operations](operations.md#backups)) and a scheduled
 run that classifies the same advisories again pays nothing for them.
 
@@ -316,7 +316,7 @@ once claimed. `GET /api/docs` renders the same document as a reference page.
 - **A job whose process is gone is failed**, with a message telling you to
   resubmit, rather than left `running` forever. The owner refreshes a
   heartbeat every 20 s; a job with no beat for 90 s is failed by whichever
-  process notices — at startup, or on your next poll — and that works across
+  process notices (at startup, or on your next poll), and that works across
   hosts. Treat `failed` with `error_status` 503 as "resubmit".
 - **The queue is shared.** `VULNSIGHT_MAX_QUEUED_JOBS` (default 50) counts
   queued and running jobs across every process; a cron that submits in a loop
@@ -326,5 +326,5 @@ once claimed. `GET /api/docs` renders the same document as a reference page.
   rate limited per account, not per request, so concurrency spends the same
   GitHub and NVD budget faster without finishing anything sooner.
 - **CWE tagging is imperfect**, which is what the AI pass is for. A sweep that
-  filters on umbrella CWEs alone will contain unrelated bugs — see
+  filters on umbrella CWEs alone will contain unrelated bugs; see
   [Bug classes](bug-classes.md) and [Data sources](data-sources.md).

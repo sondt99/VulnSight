@@ -73,7 +73,7 @@ _MAX_RATE_PAUSE = 120.0
 RETRYABLE_STATUS = set(http_retry.RETRYABLE_STATUS)
 
 # glm-5.3 and similar models "think" for tens of seconds per advisory unless
-# thinking is turned off. Classification is a short JSON verdict — thinking is
+# thinking is turned off. Classification is a short JSON verdict, so thinking is
 # optional (AI_THINKING=on) and off by default.
 def _env_flag(name: str, default: bool) -> bool:
     raw = os.environ.get(name)
@@ -262,7 +262,7 @@ def _classify_http_error(
         return True, True, min(advised if advised is not None else 60, _MAX_RATE_PAUSE)
     # Retry-After is honoured for 429 only, and deliberately not for the other
     # retryable statuses. skip_seconds is spent by marking the key exhausted,
-    # which persists a cooldown to disk and survives a restart — turning a
+    # which persists a cooldown to disk and survives a restart, turning a
     # transient 503 into a key parked for minutes, on a single-key setup with
     # no other key to rotate to. Exponential backoff already handles those.
     return status in RETRYABLE_STATUS, False, 0
@@ -318,8 +318,8 @@ class AIConfig:
         """The next token that is not in cooldown (thread-safe).
 
         Returning the current index blindly meant a key we already knew was
-        exhausted got another real request spent on it — once per call, in front
-        of a user-visible operation — before rotation kicked in. Skip it here so
+        exhausted got another real request spent on it (once per call, in front
+        of a user-visible operation) before rotation kicked in. Skip it here so
         the failure is never paid for twice.
         """
         if not self.tokens:
@@ -515,7 +515,7 @@ def load_config(provider: str | None = None) -> AIConfig:
     tokens = list(dict.fromkeys(t.strip() for t in raw_tokens if t.strip()))
 
     # Reuse the instance for identical credentials. The source is still read
-    # on every call, so a key change is picked up — but a *fresh* object each time
+    # on every call, so a key change is picked up, but a *fresh* object each time
     # threw away which keys are exhausted, and every request then re-discovered
     # them by spending a real call on each. Rotation state has to outlive the
     # request that learned it.
@@ -634,7 +634,7 @@ def _post(cfg: AIConfig, payload: dict, auth: str, timeout: int) -> str:
             key_exhausted=exhausted,
         ) from e
     except urllib.error.URLError as e:
-        # Network-level failure (DNS, connection reset, timeout) — transient.
+        # Network-level failure (DNS, connection reset, timeout): transient.
         raise AIError(
             f"AI request failed: {e.reason}",
             retryable=True,
@@ -1079,7 +1079,7 @@ def _parse_verdict(text: str) -> dict:
     text = text.strip()
     # Extract the outermost JSON object (this also copes with markdown code
     # fences around it). A truncated / empty reasoning reply has no complete
-    # object — that is transient, so mark it retryable.
+    # object: that is transient, so mark it retryable.
     candidate = _last_json_object(text)
     if candidate is None:
         raise AIError(
@@ -1314,7 +1314,7 @@ def classify_many(
     def _job(adv: dict, key_offset: int) -> tuple[str, dict]:
         # Results are keyed by this id. An empty one used to make every such
         # advisory collapse onto results[""], where the last verdict silently
-        # overwrote the others — i.e. a verdict computed for advisory A could be
+        # overwrote the others, i.e. a verdict computed for advisory A could be
         # presented for advisory B. Fall back through the other identifiers, and
         # refuse to classify rather than mislabel if none exists.
         gid = (adv.get("advisory_id") or adv.get("ghsa_id")

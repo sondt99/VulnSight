@@ -9,10 +9,10 @@ Each class carries:
 |---|---|
 | `code` | the short badge in the picker's fixed-width column (`BAC`, `DESER`) |
 | `group` | the heading it is listed under |
-| `label` | the display name — **and the class name given to the AI** |
+| `label` | the display name (**and the class name given to the AI**) |
 | `description` | **the class definition given to the AI**, so it must be precise enough to judge a borderline advisory |
-| `core` | CWEs that almost always mean this class — high precision |
-| `extended` | CWEs that often but not always belong — higher recall, more noise |
+| `core` | CWEs that almost always mean this class, high precision |
+| `extended` | CWEs that often but not always belong: higher recall, more noise |
 | `KEYWORDS` | text prefilter for OSV-native records, which carry no CWE at all; also what the picker's filter matches on |
 
 `core` alone is what you get with **Include extended CWEs** off.
@@ -29,14 +29,14 @@ Each class carries:
 | `csrf` | `CSRF` | Cross-Site Request Forgery (CSRF) | 352 | 1275 |
 | `cors` | `CORS` | CORS / Origin Validation Failure | 942, 346 | 1385 |
 | `session` | `SESS` | Session Management Flaws | 384, 1462, 1463, 1464 | 539, 488, 1465, 1466 |
-| `hardcodedcreds` | `CREDS` | Hard-coded / Default Credentials | 798, 259, 321, 1392 | — |
-| `clickjacking` | `CLICK` | Clickjacking / UI Redressing | 1021 | — |
+| `hardcodedcreds` | `CREDS` | Hard-coded / Default Credentials | 798, 259, 321, 1392 | none |
+| `clickjacking` | `CLICK` | Clickjacking / UI Redressing | 1021 | none |
 
 #### Injection
 
 | Key | Code | Class | Core | Extended |
 |---|---|---|---|---|
-| `sqli` | `SQLI` | SQL Injection | 89, 943, 564 | — |
+| `sqli` | `SQLI` | SQL Injection | 89, 943, 564 | none |
 | `xss` | `XSS` | Cross-Site Scripting (XSS) | 79, 80, 83, 87 | 116 |
 | `ssti` | `SSTI` | Server-Side Template Injection / Code Injection | 1336, 94, 95 | 96, 917, 470 |
 | `cmdi` | `CMDI` | OS / Command Injection | 77, 78 | 88 |
@@ -86,11 +86,11 @@ Each class carries:
 | `inputval` | `INPUT` | Improper Input Validation (umbrella) | 20 | 1284, 129, 704, 74 |
 
 162 distinct CWEs are reachable through these classes; the other ~800 are
-reachable individually — see [CWE catalog](cwe-catalog.md).
+reachable individually; see [CWE catalog](cwe-catalog.md).
 
 ## Reading the tables honestly
 
-**Some `core` entries are umbrella Class-level CWEs** — `CWE-284`, `CWE-200`,
+**Some `core` entries are umbrella Class-level CWEs**: `CWE-284`, `CWE-200`,
 `CWE-400`, `CWE-327`, `CWE-330`, `CWE-362`, `CWE-20`. They are in `core` because
 advisories really are tagged with them, not because they are precise. They are
 also the main reason the AI pass exists.
@@ -101,7 +101,7 @@ description tells the model to name the real root cause.
 
 **Classes overlap, and that is fine.** `CWE-434` is `upload`'s core and
 `pathtraversal`'s extended; `CWE-352` appears in `csrf` and near `cors`. CWE
-resolution de-duplicates, so selecting both costs nothing extra in the query —
+resolution de-duplicates, so selecting both costs nothing extra in the query,
 but it does cost one extra AI pass per advisory.
 
 ## Adding a class
@@ -115,13 +115,13 @@ but it does cost one extra AI pass per advisory.
    from modules.cwe_catalog import NAMES, DEPRECATED, ABSTRACTION
    level = {i: l for l, ids in ABSTRACTION.items() for i in ids}
    for cwe_id in ("352", "1275"):
-       print(cwe_id, level.get(cwe_id, "—"), NAMES.get(cwe_id, "*** NOT A WEAKNESS ***"),
+       print(cwe_id, level.get(cwe_id, "none"), NAMES.get(cwe_id, "*** NOT A WEAKNESS ***"),
              "(deprecated)" if cwe_id in DEPRECATED else "")
    ```
 
    This is not ceremony. A class drafted for "Security Misconfiguration" was cut
    during development precisely because its anchor, `CWE-16`, turned out to be a
-   MITRE *Category* rather than a Weakness — it does not exist in the weakness
+   MITRE *Category* rather than a Weakness, so it does not exist in the weakness
    catalog and would have silently matched nothing.
 3. Run `python -m unittest discover -s tests -p test_cwe_categories.py`.
    The suite enforces:
@@ -146,7 +146,7 @@ but it does cost one extra AI pass per advisory.
 - For OSV-native records the match happens once, when an ecosystem is
   ingested, not per search. Changing any class's keywords changes the
   fingerprint of the keyword list, so every ingested ecosystem is downloaded
-  and re-ingested on its next OSV search — expect that first search to be
+  and re-ingested on its next OSV search; expect that first search to be
   slow, or run `python -m modules.admin osv refresh` after deploying.
 
 ## Ad-hoc single-CWE classes

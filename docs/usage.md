@@ -2,8 +2,8 @@
 
 One page, in three bands:
 
-- **The top bar** holds the finder — one field that searches every bug class
-  and CWE — the GitHub and AI status, the theme toggle and your account.
+- **The top bar** holds the finder (one field that searches every bug class
+  and CWE), the GitHub and AI status, the theme toggle and your account.
 - **The query bar** under it says what you are searching for, holds the
   filters a search usually needs (ecosystem, severity, package), and the two
   search buttons. Everything else is behind **More filters**.
@@ -22,7 +22,7 @@ the page back: a page the browser restores from memory checks the session
 first and goes to the sign-in form if it has ended. While you are still signed
 in, Back restores the page exactly as you left it. If the session ends while
 the page is open, the next action sends you through the sign-in form and back
-to the page — and the query that was on screen is put back, ready to run again
+to the page, and the query that was on screen is put back, ready to run again
 (it is not re-run for you).
 
 ## 1 · The top bar
@@ -32,7 +32,7 @@ to the page — and the query that was on screen is put back, ready to run again
 | **VulnSight** | The wordmark is a link home: it loads the page afresh, back to the register with the default selection. Recent searches survive it |
 | Finder | Find a bug class or CWE (section 2). `/` jumps to it from anywhere outside a text field |
 | **GitHub** connected / not connected | Whether the `gh` CLI is authenticated. Without it, GHSA searches fail |
-| **AI** ready / not configured | Whether an AI provider is configured — not whether it answers. Click it to send one test request: it reads `testing…`, then `reachable` or `test failed`, with a toast carrying the model's reply or the error, and goes back to its configured state after about four seconds |
+| **AI** ready / not configured | Whether an AI provider is configured, not whether it answers. Click it to send one test request: it reads `testing…`, then `reachable` or `test failed`, with a toast carrying the model's reply or the error, and goes back to its configured state after about four seconds |
 | Theme | Cycles light → dark → follow the system. Following the system is the default, and the choice is kept in this browser |
 | Your email · **Sign out** | Who is signed in, and the way out |
 
@@ -52,7 +52,7 @@ The finder in the top bar matches **both** the 29 curated bug classes and all
 | `IDOR`, `BOLA`, `BFLA`, `SSRF`, `XXE`, `SSTI`, `SQLi` | **community aliases** |
 
 Click the field or press `/`, and before you type it says what it covers and
-offers a few examples — click one to search it. Matches come in two groups,
+offers a few examples; click one to search it. Matches come in two groups,
 **Bug classes** and **CWEs**, the group holding the best match first, with the
 letters that matched in bold; the count is at the foot of the list.
 
@@ -66,7 +66,7 @@ its own is a choice rather than an accident.
 Ranking puts an exact CWE id first, then id prefixes, then exact/prefix name or
 alias matches, then "contains every word". A curated class outranks a lone CWE on
 an equal textual match, because the class carries a real definition for the AI
-and a wider CWE set — so typing "prototype pollution" offers the **PROTO** class
+and a wider CWE set, so typing "prototype pollution" offers the **PROTO** class
 above `CWE-1321`, with the CWE right below it. Details:
 [CWE catalog](cwe-catalog.md#ranking).
 
@@ -79,7 +79,7 @@ classes are still searchable and the list says why nothing else matches.
 
 ## 3 · The query bar
 
-**Searching for** lists everything selected, as removable chips — a class by
+**Searching for** lists everything selected, as removable chips: a class by
 its name, a CWE by its code and MITRE name. `×` removes one, and the keyboard
 stays where it was: on the next chip, or back in the finder. The line beside
 the label states what the search covers and what an AI pass over it will cost,
@@ -96,26 +96,26 @@ over 100 advisories is 300 model calls. See
 
 Then the filters a search usually needs:
 
-- **Ecosystem** — `maven` (Java) by default, `go` (Golang), `npm`, `pip` and
+- **Ecosystem**: `maven` (Java) by default, `go` (Golang), `npm`, `pip` and
   the rest, or **Any**.
-- **Severity** — an exact match, not a floor: **High** leaves out advisories
+- **Severity**: an exact match, not a floor: **High** leaves out advisories
   every source calls critical.
-- **Package** — a short list of popular packages for the chosen ecosystem,
+- **Package**: a short list of popular packages for the chosen ecosystem,
   matched by exact name. Changing the ecosystem rebuilds the list. Any other
   package goes through the API's `affects` field
   ([HTTP API](api.md#post-apiv1search)).
-- **More filters** — opens the rest (next section). Whatever it holds that is
-  not the default is written on the button itself — `More filters (GHSA + NVD,
-  last 30 days, 200 results)` — so nothing a search will do is hidden behind it.
+- **More filters**: opens the rest (next section). Whatever it holds that is
+  not the default is written on the button itself: `More filters (GHSA + NVD,
+  last 30 days, 200 results)`, so nothing a search will do is hidden behind it.
 
 And the two ways to run it:
 
-- **Search** — free. Fetch, merge, de-duplicate, show; no AI call. It carries its
+- **Search**: free. Fetch, merge, de-duplicate, show; no AI call. It carries its
   shortcut, `Ctrl ↵` (`⌘ ↵` on a Mac), and the shortcut runs exactly this
   button.
-- **Search and classify with AI** — searches, then classifies the results and
+- **Search and classify with AI**: searches, then classifies the results and
   keeps the confirmed matches. It **costs AI budget**, and asks first with the
-  number — see [Search and classify](#search-and-classify-with-ai).
+  number; see [Search and classify](#search-and-classify-with-ai).
 
 ## 4 · More filters
 
@@ -130,14 +130,14 @@ back to where it was. `Ctrl` + `Enter` inside it closes it and runs the search.
 | **GHSA** (the default) | The GitHub Advisory Database, filtered by CWE at the source |
 | **NVD** | NIST's records, with CVSS, CPE and KEV |
 | **OSV** | The ecosystem's bulk export, filtered here by CWE |
-| **OSV records without a CWE** | The export's untagged records, matched by keyword — only the AI pass can tell which are real matches |
+| **OSV records without a CWE** | The export's untagged records, matched by keyword; only the AI pass can tell which are real matches |
 
 The line under NVD states its cost, because NVD is the one source whose cost
 scales with how many CWEs you picked: `About 20 CWEs × 7 s ≈ 140 s without an
 NVD API key`. What each source actually adds: [Data sources](data-sources.md).
 
 **Re-download the OSV export for the next search** fetches the bulk export
-again — ~10 MB for maven or go, **~220 MB for npm** — and re-ingests it into
+again (~10 MB for maven or go, **~220 MB for npm**) and re-ingests it into
 the database before the search runs. It is for one search: it turns itself off
 when that search finishes, a recent search replayed from the list never turns
 it on, and while it is on the More filters button says `OSV re-download`.
@@ -146,39 +146,39 @@ sources downloads the export once, not twice.
 
 **Result options:**
 
-- **Published** — any time, the last 7, 30 or 90 days, 6 months, 1 or 2 years,
+- **Published**: any time, the last 7, 30 or 90 days, 6 months, 1 or 2 years,
   or since 2020.
-- **Max results** — 25, 50, 100 (the default), 200 or 500.
-- **Sort by** — **Risk** (the default here: exploited first, then severity,
+- **Max results**: 25, 50, 100 (the default), 200 or 500.
+- **Sort by**: **Risk** (the default here: exploited first, then severity,
   then EPSS, then CVSS), Published, Updated, CVE ID, EPSS score or EPSS
   percentile. The API's own default is `published`; a person opening this page
   is triaging, a script calling the API has already chosen.
-- **Order** — its words follow the sort field: *most urgent first* for Risk,
+- **Order**: its words follow the sort field: *most urgent first* for Risk,
   *newest first* for Published, *most likely exploited first* for EPSS score.
-- **Advisory type** — reviewed (the default), unreviewed or malware.
+- **Advisory type**: reviewed (the default), unreviewed or malware.
 
 Two honest caveats about sort, both consequences of merging truncated sources:
 
 - Each source stops at **Max results** *before* the merge. GHSA can order by
   published, updated or CVE ID itself, but not by Risk or EPSS: for those, its
-  candidates are the newest *N* by publication, ranked here — so an older
+  candidates are the newest *N* by publication, ranked here; so an older
   advisory that ranks higher may be missing. When GHSA returned a full *N*
   rows, a warning above the results says exactly that; with fewer, GHSA
   returned everything there was and there is nothing to warn about.
 - OSV and NVD always return newest first, whatever the sort and order. Any
-  other order — Risk, CVE ID, *oldest first* — ranks the newest rows they
+  other order (Risk, CVE ID, *oldest first*) ranks the newest rows they
   returned, so a mixed-source query in ascending order is a mixture.
 
 **Bug classes.** The same 29 classes in 7 groups as the register, as a
 checkbox list under its group headings, for changing the selection once
 results have replaced the register. The **filter box** narrows the list by
-label, description, group name **or** community term — so `toctou`,
+label, description, group name **or** community term; so `toctou`,
 `__proto__`, `md5`, `dll hijack` and `webshell` all find their class. A class
 you have already selected is **never hidden by the filter**: it is part of
 your query, so it stays visible. Each row carries its full description as a
 tooltip; [Bug classes](bug-classes.md) has all 29 at a readable width.
 
-**Include extended CWEs** — on gives higher recall with more noise, off keeps
+**Include extended CWEs**: on gives higher recall with more noise, off keeps
 only the high-precision *core* set. It only affects curated classes; a CWE you
 added yourself is always used exactly as-is.
 
@@ -186,11 +186,11 @@ added yourself is always used exactly as-is.
 
 Before the first search, the workspace is the register: every class under its
 family, with the size of its CWE set, flowing in columns. A click selects or
-deselects a class — it never starts a search, so a stray click spends nothing.
+deselects a class; it never starts a search, so a stray click spends nothing.
 Broken Access Control is selected when the page opens.
 
-After a search the workspace shows results. The selection can still change —
-through the finder, the chips or the list in **More filters** — and the
+After a search the workspace shows results. The selection can still change
+(through the finder, the chips or the list in **More filters**) and the
 wordmark loads the page afresh when you want the register back.
 
 ## 6 · Recent searches
@@ -212,8 +212,8 @@ run it again; `×` forgets one; **Forget all** empties the list.
 - Rows are keyed by a signature of the query, so two tabs cannot delete or
   restore each other's wrong row, and a change made in one tab shows in the
   other.
-- A restored query is re-validated before it is sent — a CWE the catalog does
-  not define is dropped, with a toast naming it — and the OSV re-download is
+- A restored query is re-validated before it is sent (a CWE the catalog does
+  not define is dropped, with a toast naming it), and the OSV re-download is
   deliberately **not** replayed: a click should not trigger a 220 MB download.
 - The confirmed count is written only when the AI pass finished with no row
   failing, so a failed pass is never remembered as "0 confirmed".
@@ -222,14 +222,14 @@ run it again; `×` forgets one; **Forget all** empties the list.
 
 **Search** needs at least one target and one source; without either it says so
 and leaves the page as it was. While it runs, the list says what is taking the
-time — NVD's rate limit costs seconds per CWE, and the first OSV search of an
+time: NVD's rate limit costs seconds per CWE, and the first OSV search of an
 ecosystem downloads its export.
 
 The summary line above the results tracks what is actually on screen:
 
 > **100 advisories**, most urgent first
 
-— or **50 of 100** shown, once something hides rows — followed by the facts
+or **50 of 100** shown, once something hides rows, followed by the facts
 that change how to read it:
 
 | Fact | Meaning |
@@ -247,8 +247,8 @@ that could not be fetched.
 
 ### Search and classify with AI
 
-One button for the whole loop. It chooses the sources for this run only —
-GHSA, plus OSV's untagged records when the ecosystem has an OSV export — and
+One button for the whole loop. It chooses the sources for this run only:
+GHSA, plus OSV's untagged records when the ecosystem has an OSV export, and
 leaves your own source choice as it was; when the two differ, a toast says
 which sources the run used. After the search it asks to confirm the AI pass,
 with the number of calls, then classifies and turns on **Confirmed only**.
@@ -260,7 +260,7 @@ you get them too, with a toast saying why.
 The list on the left, the selected advisory on the right. The first row is
 selected when results arrive; a click selects another, and `J`/`K` or the
 arrow keys move through the list. AI-confirmed rows are pinned to the top,
-most confident first, and the chosen order applies below them — convenient
+most confident first, and the chosen order applies below them, convenient
 during triage, but the visible order is then not purely the sort you picked.
 
 Each row:
@@ -286,7 +286,7 @@ The detail:
 | Verdict | `Not classified yet`, `Confirmed match`, `Not a match`, `Scored in part` or `AI error`, with the type of bug the model named, its confidence as a figure and a bar, and its reason. A verdict read from the database says no AI call was made. An error or a partial score has its own **Retry** |
 | Weakness | Every CWE on the record, with its MITRE name |
 | Affected packages | Each package with its vulnerable version range and the first fixed version (`none yet` when there is none) |
-| Scores | CVSS with its vector; EPSS in words — `12.34% chance of exploitation in 30 days, higher than 97% of CVEs` — or `no data`, never a measured `0.00%`; the severity each source gave; which sources carried it, and NVD's status |
+| Scores | CVSS with its vector; EPSS in words (`12.34% chance of exploitation in 30 days, higher than 97% of CVEs`) or `no data`, never a measured `0.00%`; the severity each source gave; which sources carried it, and NVD's status |
 | Description | The advisory's full text |
 | References | Up to 25, each a link only if it is http or https |
 
@@ -303,7 +303,7 @@ the row you came from.
 
 Sends each advisory to the model, which returns
 `is_match / confidence / vuln_type / reason` per selected target. Verdicts are
-stored in the database, so re-running the same query is free — for every
+stored in the database, so re-running the same query is free, for every
 signed-in user and every server process, not only the one that paid. The
 button names how many rows still need a verdict (`Classify 100 with AI`).
 
@@ -311,7 +311,7 @@ button names how many rows still need a verdict (`Classify 100 with AI`).
 crypto bugs and header issues. A live pass over the 272 newest BAC-tagged
 advisories dropped 25 that were not access control at all.
 
-**Every action that starts a pass asks first** — **Classify with AI**,
+**Every action that starts a pass asks first**: **Classify with AI**,
 **Confirmed only** and **Search and classify with AI** alike:
 
 > 100 advisories × 2 bug classes = about 200 AI calls.
@@ -329,13 +329,13 @@ Three more things protect you:
   your results as if it did. An export made meanwhile warns you, and the file
   records which question each verdict answered.
 - **Confirmed only asks first.** It looks like a local filter but has to score
-  the list, so it states the call count and waits for confirmation — and
+  the list, so it states the call count and waits for confirmation, and
   un-ticks itself if you cancel or the pass fails, rather than leaving you with
   an empty list.
 - **Failures are not reported as zero.** Rows still failing after the pass's
   own automatic retry are counted in the toast and on a **Retry N failed**
   button, and each failed row's detail has its own **Retry** beside a
-  plain-language reason — a quota or rate-limit error is named as such.
+  plain-language reason; a quota or rate-limit error is named as such.
 
 Details: [AI classification](ai-classification.md).
 
@@ -364,7 +364,7 @@ carries no KEV data.
 | `Enter` | In the finder: add the highlighted match (it never starts a search) |
 | `Esc` | Close the finder's list, then leave the field |
 | `Tab` | Leave the finder and dismiss its list |
-| `Ctrl` + `Enter` (`⌘` + `Enter` on a Mac) | Run the free **Search**, from anywhere on the page — never the paid one |
+| `Ctrl` + `Enter` (`⌘` + `Enter` on a Mac) | Run the free **Search**, from anywhere on the page; never the paid one |
 | `J` `K` | Next / previous result |
 | `↑` `↓` `Home` `End` | Move through the result list when it has focus |
 | `Enter` | On a result: open its detail |

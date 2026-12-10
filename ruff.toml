@@ -1,6 +1,6 @@
 # Lint configuration.
 #
-# Ruff's default ruleset is E4/E7/E9 + F — roughly "syntax errors and unused
+# Ruff's default ruleset is E4/E7/E9 + F, roughly "syntax errors and unused
 # names". That is a low bar for a tool that holds an operator's credentials
 # and whose whole value is not silently returning wrong results, and it is
 # why a shadowed import, a bare useless expression and several dead `noqa`
@@ -30,7 +30,7 @@ select = [
     "FLY",      # static str.join that should be an f-string
     "LOG",      # logging misuse
     "ISC",      # implicit string concatenation (usually a missing comma)
-    "DTZ",      # naive datetimes — this codebase compares timestamps across
+    "DTZ",      # naive datetimes: this codebase compares timestamps across
                 # four sources, so an unzoned one is a real defect
     "S",        # bandit: subprocess, SQL, deserialisation, weak crypto
     "TRY004", "TRY300", "TRY401",

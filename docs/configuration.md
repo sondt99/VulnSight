@@ -2,7 +2,7 @@
 
 Everything is read from the environment. `modules/config.py` loads `.env` from
 the project root at import with `os.environ.setdefault`, so **a real
-environment variable always wins over `.env`** — handy for overriding a single
+environment variable always wins over `.env`**, handy for overriding a single
 value on one run without editing the file.
 
 `.env` is git-ignored. `.env.example` is the template; it ships with no
@@ -13,16 +13,16 @@ as soon as an AI key is stored in the database. Everything else has a default.
 
 ## Database
 
-Every piece of state — advisories, AI verdicts, jobs, the OSV index, AI
-provider keys, accounts, sessions, rate-limit hits — lives in PostgreSQL.
+Every piece of state (advisories, AI verdicts, jobs, the OSV index, AI
+provider keys, accounts, sessions, rate-limit hits) lives in PostgreSQL.
 Nothing is written to local disk, so any number of processes on any number of
 hosts share one view. The tables are listed in
 [Architecture → Storage](architecture.md#storage).
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `DATABASE_URL` | — **(required)** | A PostgreSQL connection string, e.g. `postgresql://vulnsight:vulnsight@127.0.0.1:5432/vulnsight`. Any Postgres 14+. Compose defaults it to its own `db` service. For a hosted database use the **pooled** connection string — see [Operations → Hosted PostgreSQL](operations.md#hosted-postgresql). Unset, `python app.py`, gunicorn, `run.sh` and the container entrypoint all refuse to start |
-| `VULNSIGHT_DB_POOL_SIZE` | `10` | Maximum connections per process, clamped to 2–50. Each process (gunicorn worker, container, instance) has its own pool, so the server sees up to *processes × this* — keep that under your provider's connection limit |
+| `DATABASE_URL` | none **(required)** | A PostgreSQL connection string, e.g. `postgresql://vulnsight:vulnsight@127.0.0.1:5432/vulnsight`. Any Postgres 14+. Compose defaults it to its own `db` service. For a hosted database use the **pooled** connection string; see [Operations → Hosted PostgreSQL](operations.md#hosted-postgresql). Unset, `python app.py`, gunicorn, `run.sh` and the container entrypoint all refuse to start |
+| `VULNSIGHT_DB_POOL_SIZE` | `10` | Maximum connections per process, clamped to 2–50. Each process (gunicorn worker, container, instance) has its own pool, so the server sees up to *processes × this*, so keep that under your provider's connection limit |
 
 Migrations run on every start (`create_app()` applies any that are missing)
 and can be run on their own with `python -m modules.admin migrate`. They are
@@ -44,7 +44,7 @@ intervene; the suite uses a throwaway database of its own instead
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `VULNSIGHT_SECRET_KEY` | — | 32 random bytes, URL-safe base64. Encrypts the AI provider keys stored in the database (AES-256-GCM). Generate one with `python -m modules.admin secret-key` |
+| `VULNSIGHT_SECRET_KEY` | none | 32 random bytes, URL-safe base64. Encrypts the AI provider keys stored in the database (AES-256-GCM). Generate one with `python -m modules.admin secret-key` |
 
 It lives in the environment and **never in the database**, so a dump or a
 backup of the database alone does not yield a usable AI key. The flip side:
@@ -52,13 +52,13 @@ backup of the database alone does not yield a usable AI key. The flip side:
 the AI pass reports itself unconfigured (with an error in the log) rather than
 quietly falling back to whatever keys are in `.env`.
 
-It is only needed once a key is stored — `ai key add` and `ai import-env`
+It is only needed once a key is stored: `ai key add` and `ai import-env`
 refuse to run without it. A deployment that keeps its AI keys in `.env` does
 not need one.
 
 There is no re-encryption command. To change the key: set the new one, then
 for each provider `ai key remove` and `ai key add` every key again. Remove
-first — adding a key whose fingerprint is already stored is a no-op, so the old
+first: adding a key whose fingerprint is already stored is a no-op, so the old
 ciphertext would stay.
 
 ## Accounts and sign-in
@@ -93,7 +93,7 @@ that terminates TLS and sends neither, set `VULNSIGHT_SECURE_COOKIES=1`.
 
 Signing out takes effect at once in the process that served it and within
 **30 seconds** everywhere else. Disabling a user or changing a password is done
-from the command line — a separate process — so it reaches running servers
+from the command line (a separate process), so it reaches running servers
 within those 30 seconds. Each process caches a session lookup for that long,
 because every request checks one and a database round trip each time is paid
 on the hot path.
@@ -103,7 +103,7 @@ on the hot path.
 Scripts send a bearer token as `X-VulnSight-Token: <token>` or
 `Authorization: Bearer <token>`. Two kinds are accepted:
 
-- **Database tokens** — `python -m modules.admin token create "nightly cron"`
+- **Database tokens**: `python -m modules.admin token create "nightly cron"`
   prints one, once; only its SHA-256 is stored. One per script, so each can be
   revoked on its own (`token revoke ID`) and `token list` shows when each was
   last used. This is the recommended form.
@@ -111,7 +111,7 @@ Scripts send a bearer token as `X-VulnSight-Token: <token>` or
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `VULNSIGHT_API_TOKEN` | — | Accepted alongside the database tokens, compared in constant time. Cannot be revoked short of a restart, and every script shares it |
+| `VULNSIGHT_API_TOKEN` | none | Accepted alongside the database tokens, compared in constant time. Cannot be revoked short of a restart, and every script shares it |
 
 A revoked database token stops working within 30 seconds in every process
 (the same lookup cache as sessions). Details: [Scripting and
@@ -143,13 +143,13 @@ key) into the database and activates it. After that they can be deleted from
 | Variable | Default | Meaning |
 |---|---|---|
 | `CVE_AI_PROVIDER` | `anthropic` | Which provider the environment describes: `anthropic` (Messages shape) or `glm` (chat-completions shape) |
-| `<PREFIX>_TOKEN` / `AI_TOKEN` | — | API key. **Comma-separated for [multi-key rotation](ai-classification.md#multi-key-rotation)** |
+| `<PREFIX>_TOKEN` / `AI_TOKEN` | none | API key. **Comma-separated for [multi-key rotation](ai-classification.md#multi-key-rotation)** |
 | `<PREFIX>_BASE_URL` / `AI_BASE_URL` | `glm` → BigModel v4; otherwise none | Endpoint root |
-| `<PREFIX>_MODEL` / `AI_MODEL` | — | Model id |
+| `<PREFIX>_MODEL` / `AI_MODEL` | none | Model id |
 
 `<PREFIX>` is `ANTHROPIC` or `GLM`; each provider reads its own prefixed
 variable and falls back to the generic `AI_*` name, so both can live in one
-`.env`. Without a key, a model and a base URL — from either source — the AI
+`.env`. Without a key, a model and a base URL (from either source), the AI
 pass reports itself unconfigured and the top bar shows **AI not configured**.
 
 The active provider is read from the database at most once every 30 seconds
@@ -172,8 +172,8 @@ The first three are read at import, so they need a restart to change;
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `GH_TOKEN` / `GITHUB_TOKEN` | — | Used by `gh`. Required inside Docker, where the host keyring is unreachable |
-| `NVD_API_KEY` | — | Without it NVD sleeps ~6.5 s between requests instead of ~0.7 s. [Free key](https://nvd.nist.gov/developers/request-an-api-key) |
+| `GH_TOKEN` / `GITHUB_TOKEN` | none | Used by `gh`. Required inside Docker, where the host keyring is unreachable |
+| `NVD_API_KEY` | none | Without it NVD sleeps ~6.5 s between requests instead of ~0.7 s. [Free key](https://nvd.nist.gov/developers/request-an-api-key) |
 
 ## Server
 
@@ -181,7 +181,7 @@ The first three are read at import, so they need a restart to change;
 |---|---|---|
 | `HOST` | `127.0.0.1` | Bind address, **for `python app.py` only**. Gunicorn ignores it and binds from `--bind`; the image binds `0.0.0.0` inside the container and compose publishes the port on loopback |
 | `PORT` | `5000` | |
-| `VULNSIGHT_PUBLIC_HOST` | — | Extra hostnames to accept as same-origin for the CSRF check, comma-separated. Needed for any name browsers use other than loopback or the server's literal IP — a reverse proxy, a LAN hostname — or every sign-in and search is refused as cross-origin. On Vercel (`VERCEL=1`) the deployment's own domains, from `VERCEL_PROJECT_PRODUCTION_URL`, `VERCEL_BRANCH_URL` and `VERCEL_URL`, are accepted without it |
+| `VULNSIGHT_PUBLIC_HOST` | none | Extra hostnames to accept as same-origin for the CSRF check, comma-separated. Needed for any name browsers use other than loopback or the server's literal IP (a reverse proxy, a LAN hostname), or every sign-in and search is refused as cross-origin. On Vercel (`VERCEL=1`) the deployment's own domains, from `VERCEL_PROJECT_PRODUCTION_URL`, `VERCEL_BRANCH_URL` and `VERCEL_URL`, are accepted without it |
 | `MAX_REQUEST_BYTES` | `1048576` | Request body cap; floors at 1 KiB |
 
 `--debug` is refused off loopback: Werkzeug's debugger is remote code execution.
@@ -199,8 +199,8 @@ file cannot be read. `docker-compose.yml` has a commented `secrets:` example.
 Only processes started through the entrypoint see those values.
 `docker compose exec vulnsight python -m modules.admin ...` bypasses it, so a
 `DATABASE_URL` or `VULNSIGHT_SECRET_KEY` supplied as a file is missing there;
-run the admin command through the entrypoint instead —
-`docker compose exec vulnsight /entrypoint.sh python -m modules.admin ...` —
+run the admin command through the entrypoint instead:
+`docker compose exec vulnsight /entrypoint.sh python -m modules.admin ...`,
 which resolves the files and then `exec`s the command.
 
 ## Rate limiting
@@ -215,7 +215,7 @@ than either failing open or refusing every request.
 |---|---|---|
 | `VULNSIGHT_RATE_LIMIT` | `on` | `0`/`off`/`false`/`no` disables limiting entirely, sign-in included |
 | `VULNSIGHT_RATE_WINDOW` | `60` s | Window length for the search and AI buckets |
-| `VULNSIGHT_SEARCH_RATE` | `30` | `/api/search` **and** `/api/jobs` calls per window — they share one bucket, since queueing a search costs the same upstream budget as running one |
+| `VULNSIGHT_SEARCH_RATE` | `30` | `/api/search` **and** `/api/jobs` calls per window; they share one bucket, since queueing a search costs the same upstream budget as running one |
 | `VULNSIGHT_AI_RATE` | `20` | `/api/ai/classify` and `/api/ai/test` calls per window |
 | `VULNSIGHT_TRUST_PROXY` | unset | Read the client address from `X-Forwarded-For`, counting from the **right**, and honour `X-Forwarded-Proto` for the cookie's `Secure` flag. Only set this behind a proxy you control. Left unset, everyone behind a proxy shares its address |
 | `VULNSIGHT_TRUSTED_HOPS` | `1` | How many proxies append to `X-Forwarded-For` before the request reaches this process. Only read when `VULNSIGHT_TRUST_PROXY` is set |
@@ -239,11 +239,11 @@ once (threads × processes).
 
 A throttled request gets `429` with `Retry-After`. The limiter runs *after*
 authentication, so a request rejected for a missing session or a bad token
-spends nothing — an unauthenticated caller cannot exhaust the operator's
+spends nothing, so an unauthenticated caller cannot exhaust the operator's
 budget.
 
 **Why the entry is counted from the right.** A proxy does not overwrite
-`X-Forwarded-For`, it appends to it — nginx's own
+`X-Forwarded-For`, it appends to it: nginx's own
 `$proxy_add_x_forwarded_for` is "whatever the client sent, plus the peer
 address I saw". The leftmost entry is therefore still the attacker's string
 even behind a proxy you fully control. Reading it meant anyone could send
@@ -251,7 +251,7 @@ even behind a proxy you fully control. Reading it meant anyone could send
 request, past the limiter that is the only thing metering the operator's
 paid AI calls and GitHub quota; and it ran the other way too, since sending
 a colleague's address spent *their* bucket. Set `VULNSIGHT_TRUSTED_HOPS` to
-the number of proxies in front of this process — with the default of 1, the
+the number of proxies in front of this process; with the default of 1, the
 last entry is the address your single proxy observed. If the chain is
 shorter than that, the peer address is used instead, because a short chain
 means the client supplied all of it.
@@ -264,7 +264,7 @@ means the client supplied all of it.
 | Variable | Default | Meaning |
 |---|---|---|
 | `VULNSIGHT_JOB_WORKERS` | `1` | Jobs run concurrently **per process**, clamped to 1–8. One by default because the sources are rate limited per *account*, not per request, so concurrency spends the same GitHub and NVD budget faster without finishing anything sooner |
-| `VULNSIGHT_MAX_QUEUED_JOBS` | `50` | How many searches may be queued or running — across **every** process sharing the database — before a submission is refused. Past this depth a poll URL would not resolve for hours. The refusal is meant to be a `503`, but `app.py` does not catch it yet, so a client currently gets `500` ([open findings](open-findings.md)) |
+| `VULNSIGHT_MAX_QUEUED_JOBS` | `50` | How many searches may be queued or running (across **every** process sharing the database) before a submission is refused. Past this depth a poll URL would not resolve for hours. The refusal is meant to be a `503`, but `app.py` does not catch it yet, so a client currently gets `500` ([open findings](open-findings.md)) |
 | `VULNSIGHT_JOB_RETENTION` | `86400` s | How long a finished job's row is kept. Unfinished jobs are never pruned |
 
 ## Fixed limits (code, not environment)
@@ -280,7 +280,7 @@ cost, security or correctness rather than convenience:
 | `MAX_CWE_ID_DIGITS` | `7` | `modules/cwe_categories.py` | Bounds the `cwe:<id>` form |
 | `max_results` | `1`–`500` | `modules/search_service.py` | Clamped from the request |
 | `MIN_PASSWORD_LENGTH` | `8` | `modules/accounts.py` | The floor; scrypt makes each guess expensive, length makes there be many |
-| `SCRYPT_N` | `2**17` | `modules/crypto.py` | OWASP's floor for scrypt: 128 MiB and a measurable fraction of a second per guess. Stored in each hash, so it can be raised without invalidating old ones — a sign-in rehashes |
+| `SCRYPT_N` | `2**17` | `modules/crypto.py` | OWASP's floor for scrypt: 128 MiB and a measurable fraction of a second per guess. Stored in each hash, so it can be raised without invalidating old ones; a sign-in rehashes |
 | `HEARTBEAT_SECONDS` / `ORPHAN_AFTER_SECONDS` | `20` / `90` | `modules/cache.py` | A job whose owner has not beaten for 90 s is failed by whichever process notices; several missed beats, so a busy process is not declared dead |
 | `DEFAULT_MAX_AGE` | `24 h` | `modules/osv_client.py` | How old an ecosystem's OSV index may get before a search refreshes it |
 
@@ -295,8 +295,8 @@ an OSV refresh streams the ecosystem's export (up to ~220 MB for npm, capped at
 as it has been ingested. In the container that is `/tmp` in the container
 layer, so leave room for it.
 
-The files the SQLite version wrote — `advisories.db` (with `-wal` / `-shm`),
-`osv_cache/`, `.ai_key_cooldown.json`, `.vulnsight_api_token` — are still
+The files the SQLite version wrote (`advisories.db` (with `-wal` / `-shm`),
+`osv_cache/`, `.ai_key_cooldown.json`, `.vulnsight_api_token`) are still
 git-ignored, because existing checkouts hold them and
 `python -m modules.admin import-legacy` reads them. Nothing writes them any
 more; see [Operations → Upgrading from the SQLite

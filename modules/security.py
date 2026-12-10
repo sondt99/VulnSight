@@ -212,12 +212,12 @@ def client_key(remote_addr: str | None, forwarded_for: str | None) -> str:
     ``X-Forwarded-For`` is honoured only when VULNSIGHT_TRUST_PROXY is set: the
     header is client-controlled, so trusting it by default would let one caller
     mint unlimited buckets. Ignoring it means everyone behind a proxy shares the
-    proxy's address, which is wrong in the other direction — so which failure
+    proxy's address, which is wrong in the other direction, so which failure
     you get has to be the operator's choice, not a default.
 
     The entry is counted from the RIGHT. A proxy does not overwrite this
-    header, it appends to it — nginx's own `$proxy_add_x_forwarded_for` is
-    "whatever the client sent, plus the peer address I saw" — so the leftmost
+    header, it appends to it (nginx's own `$proxy_add_x_forwarded_for` is
+    "whatever the client sent, plus the peer address I saw"), so the leftmost
     entry is still the attacker's string even behind a proxy you fully
     control. Reading it meant anyone could mint a fresh rate-limit bucket per
     request with `X-Forwarded-For: 10.0.0.<n>`, and the limiter is the only

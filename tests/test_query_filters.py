@@ -40,7 +40,7 @@ class TestCommonFilters(unittest.TestCase):
 
         Reading the naive form as host-local time shifted NVD records by the
         machine's UTC offset and silently dropped the ones near a day boundary
-        from every date filter — the same instant matched from GHSA and missed
+        from every date filter: the same instant matched from GHSA and missed
         from NVD on any host that is not itself UTC.
         """
         naive = {"published_at": "2026-01-01T05:30:00.000"}   # NVD shape

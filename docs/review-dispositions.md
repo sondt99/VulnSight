@@ -3,7 +3,7 @@
 Six reviews covered this codebase by dimension: the HTTP layer, the search
 pipeline, the source clients, the AI classifier, the CWE taxonomy, and the
 frontend. This records what happened to each finding, including the ones
-deliberately left alone and why — so "it was reviewed" is checkable rather
+deliberately left alone and why, so "it was reviewed" is checkable rather
 than asserted.
 
 **This page only covers findings that were acted on.** A later whole-tree
@@ -15,9 +15,9 @@ anything from this one.
 `fixed` means the behaviour changed and a test covers it. `kept` means the
 finding was real and the behaviour is unchanged on purpose. `doc` means the
 code was right and the documentation was wrong. **superseded**, after any of
-those, means the code the row describes was later removed or rewritten —
-almost always by the move of every piece of state into PostgreSQL and the
-switch to mandatory sign-in — and says what replaced it; the original
+those, means the code the row describes was later removed or rewritten
+(almost always by the move of every piece of state into PostgreSQL and the
+switch to mandatory sign-in) and says what replaced it; the original
 disposition stays, because it is still the record of what happened.
 
 ## Checking this table instead of believing it
@@ -37,8 +37,8 @@ checkout; the numbers are from the last run.
 
 The `caught` figure is read from `docs/revert-results.json`, which
 `tools/revert_checks.py` writes when it runs the whole battery.
-`tools/sync_check_counts.py` used to write `**N/N caught**` unconditionally
-— the strongest evidence row in this document was generated to read as a
+`tools/sync_check_counts.py` used to write `**N/N caught**` unconditionally.
+The strongest evidence row in this document was generated to read as a
 perfect score, by a tool that runs no checks. It now refuses to write the
 figure at all when no run has published one.
 
@@ -52,7 +52,7 @@ The last row is the one that matters. A green suite says nothing about
 it did not test the broken behaviour. `tools/revert_checks.py` re-introduces
 each of 276 named bugs in the working tree, runs the test module that is
 supposed to notice, and requires it to go **red**. A fix whose revert leaves
-the suite green is not covered, whatever this table says — that check found
+the suite green is not covered, whatever this table says; that check found
 three such gaps on its first run, and they were closed rather than argued
 away. Two were genuine (GHSA record degradation had no test through
 `run_search`; the `Link`-header test had reimplemented the parser instead of
@@ -119,36 +119,36 @@ must report all of them caught.
 
 | Finding | Disposition |
 |---|---|
-| Bind guard read `HOST`, which gunicorn never reads — unauthenticated 200 on a 0.0.0.0 bind | fixed — **superseded**: the bind guards are gone. Signing in is mandatory, so every route except the sign-in page, static assets and `/api/v1/meta` needs a session or a bearer token, whatever interface the server listens on |
-| Failed migrations recorded as applied, never retried | fixed — **superseded**: the SQLite migration chain is gone. PostgreSQL DDL is transactional, so each migration and the row that records it commit together or not at all, and a recorded checksum refuses a shipped migration whose text was edited (`modules/db.py`) |
+| Bind guard read `HOST`, which gunicorn never reads: unauthenticated 200 on a 0.0.0.0 bind | fixed, **superseded**: the bind guards are gone. Signing in is mandatory, so every route except the sign-in page, static assets and `/api/v1/meta` needs a session or a bearer token, whatever interface the server listens on |
+| Failed migrations recorded as applied, never retried | fixed, **superseded**: the SQLite migration chain is gone. PostgreSQL DDL is transactional, so each migration and the row that records it commit together or not at all, and a recorded checksum refuses a shipped migration whose text was edited (`modules/db.py`) |
 | Job terminal transitions unguarded; a job could stay `running` forever | fixed |
-| `fail_orphaned_jobs` ran only at startup; a second worker killed a live job | fixed — **superseded**: liveness is a heartbeat now, not a PID, so it holds across hosts: a job is failed only when its owner has stopped refreshing `heartbeat_at`, at startup or when someone polls it, and a job reconciled while still queued is never run |
+| `fail_orphaned_jobs` ran only at startup; a second worker killed a live job | fixed, **superseded**: liveness is a heartbeat now, not a PID, so it holds across hosts: a job is failed only when its owner has stopped refreshing `heartbeat_at`, at startup or when someone polls it, and a job reconciled while still queued is never run |
 | Retention pruning had one caller, so nothing ever pruned | fixed |
 | Classify with no category billed a pass against `bac` | fixed |
 | `error_status` persisted and never served | fixed |
 | `api_ai_classify` was 115 lines of service logic in a view | fixed |
-| Auth gated on a path prefix, rate limiter on the endpoint | fixed — **superseded**: auth now covers every endpoint except an allowlist of three (`static`, `login`, `api_meta`), so a route added later, or an unknown path, is guarded until someone lists it |
-| 100 SQLite connections per classify request | fixed — **superseded**: one statement on a pooled PostgreSQL connection reads every requested id as a single array parameter |
+| Auth gated on a path prefix, rate limiter on the endpoint | fixed, **superseded**: auth now covers every endpoint except an allowlist of three (`static`, `login`, `api_meta`), so a route added later, or an unknown path, is guarded until someone lists it |
+| 100 SQLite connections per classify request | fixed, **superseded**: one statement on a pooled PostgreSQL connection reads every requested id as a single array parameter |
 | Job poll parsed the stored request and discarded it | fixed |
-| Token file written without `O_EXCL`; workers minted different tokens | fixed — **superseded**: there is no token file. Script tokens are minted with `python -m modules.admin token create` and stored only as SHA-256 in `api_tokens` |
+| Token file written without `O_EXCL`; workers minted different tokens | fixed, **superseded**: there is no token file. Script tokens are minted with `python -m modules.admin token create` and stored only as SHA-256 in `api_tokens` |
 | `build_spec()` rebuilt per unauthenticated request | fixed |
 | Documented guard order (CSRF → rate limit → auth) was the reverse of the code | doc |
 | Module map line counts stale across the board | fixed, now test-enforced |
-| Generated token printed to stderr, into `docker logs` | fixed — **superseded**: nothing generates a token at startup any more; `token create` prints one once, to the operator's own terminal |
+| Generated token printed to stderr, into `docker logs` | fixed, **superseded**: nothing generates a token at startup any more; `token create` prints one once, to the operator's own terminal |
 | CSP nonce hook registered after the guards | fixed |
 | `g` loop variable shadowing the Flask global | fixed |
 | Two different advisory-id length limits | fixed (the unreachable one removed) |
 | `RateLimiter` eviction was O(n) under the lock | fixed |
-| Limiters are per worker; docs did not say so | doc — **superseded**: the limiters are shared through the database now — one `rate_limit_hit()` statement per request — and the in-process window is only the fallback while the database is unreachable |
-| `COOLDOWN_PATH` used `BASE_DIR`, so Docker lost it | fixed — **superseded**: cooldowns live in the `ai_key_cooldowns` table; there is no file to misplace |
+| Limiters are per worker; docs did not say so | doc, **superseded**: the limiters are shared through the database now (one `rate_limit_hit()` statement per request), and the in-process window is only the fallback while the database is unreachable |
+| `COOLDOWN_PATH` used `BASE_DIR`, so Docker lost it | fixed, **superseded**: cooldowns live in the `ai_key_cooldowns` table; there is no file to misplace |
 | `export FOO=bar` in `.env` set a variable named `export FOO` | fixed |
 | `docs/api.md` quoted an error string the server cannot emit | doc |
 | Comment claimed "the one inline bootstrap script"; there are three | doc |
-| `docker-compose` bind-mount ownership caveat | **kept** — a comment about a commented-out line; the container already fails loudly — **superseded**: compose was rewritten around its own `db` service and mounts nothing from the host |
-| `requirements.txt` uses ranges, not pins, with no lockfile | **kept** — changing the dependency policy is the maintainer's call, not a cleanup — **superseded**: exact pins landed later, and `tests/test_deployment.py` fails on a range |
-| `assert` used for type narrowing | **kept** — the branch has already returned; `ruff.toml` records the exemption |
+| `docker-compose` bind-mount ownership caveat | **kept**: a comment about a commented-out line; the container already fails loudly; **superseded**: compose was rewritten around its own `db` service and mounts nothing from the host |
+| `requirements.txt` uses ranges, not pins, with no lockfile | **kept**: changing the dependency policy is the maintainer's call, not a cleanup; **superseded**: exact pins landed later, and `tests/test_deployment.py` fails on a range |
+| `assert` used for type narrowing | **kept**: the branch has already returned; `ruff.toml` records the exemption |
 | Unreachable batch-size check | fixed |
-| `"category"` echoed in the classify response | **kept** — older clients read it; it is documented now |
+| `"category"` echoed in the classify response | **kept**: older clients read it; it is documented now |
 | Index on `advisories(cve_id)` that no query uses | fixed, and not recreated in the PostgreSQL schema |
 
 ## Search pipeline
@@ -162,22 +162,22 @@ must report all of them caught.
 | EPSS failure produced a fabricated ranking | fixed |
 | Descriptive fields taken from an empty base record | fixed |
 | `cvss_vector` never reached a row from NVD | fixed |
-| Date filter kept a row whose displayed date failed the filter | **kept** — documented; "never subtract a row a source vouched for" is the deliberate rule |
+| Date filter kept a row whose displayed date failed the filter | **kept**: documented; "never subtract a row a source vouched for" is the deliberate rule |
 | GHSA/NVD 502 vs OSV 200 for the same failure | fixed |
 | `published_bounds` re-parsed per record | fixed |
-| `_merge_group` deep-copied three times | **kept** — `source_records` is now opt-in, which removes most of the cost; the rest is a snapshot the merge relies on |
+| `_merge_group` deep-copied three times | **kept**: `source_records` is now opt-in, which removes most of the cost; the rest is a snapshot the merge relies on |
 | `_SOURCE_PRIORITY` missing a valid source | fixed |
 | `ghsa_id` filled with a CVE id | fixed |
-| Severity and CVSS can come from different sources | **kept** — worst-of-each is right for triage; now documented, with per-source attribution |
+| Severity and CVSS can come from different sources | **kept**: worst-of-each is right for triage; now documented, with per-source attribution |
 | Unvalidated `max()` inputs | fixed |
-| Sort keys were raw timestamp strings | **kept** — all four sources emit UTC; the filter path already parses properly |
+| Sort keys were raw timestamp strings | **kept**: all four sources emit UTC; the filter path already parses properly |
 | `stats.truncated` cannot express upstream capping | fixed (`failed_sources` added) |
 | `source_records` doubled every response, read by nobody | fixed (opt-in) |
 | Keyless records all collapsed onto `advisory_id == ""` | fixed |
 | EPSS lookup case-sensitive | fixed |
 | `VALID_SORTS` duplicated `_SORT_FIELD` | fixed |
-| `per_source` shipped twice | **kept** — both are documented and a client may read either |
-| Unreachable fallback / near-unreachable handler / two sort branches | **kept** — defensive, and the comments explain them |
+| `per_source` shipped twice | **kept**: both are documented and a client may read either |
+| Unreachable fallback / near-unreachable handler / two sort branches | **kept**: defensive, and the comments explain them |
 
 ## Source clients
 
@@ -187,27 +187,27 @@ must report all of them caught.
 | Partial NVD failure returned a short result set silently | fixed |
 | One malformed record killed the batch | fixed |
 | `actions` ecosystem could never be fetched | fixed |
-| No per-ecosystem load lock; concurrent searches each parsed the export | fixed — **superseded**: the export is ingested into `osv_records` instead of parsed per process; a per-process lock plus a transaction-scoped advisory lock serialise the ingest, and the loser re-checks freshness under the lock and does nothing |
-| Bulk zip buffered twice in memory, no size cap | fixed — **superseded**: the export is streamed to a temporary file under the same 512 MB cap and read once, by the ingest |
+| No per-ecosystem load lock; concurrent searches each parsed the export | fixed, **superseded**: the export is ingested into `osv_records` instead of parsed per process; a per-process lock plus a transaction-scoped advisory lock serialise the ingest, and the loser re-checks freshness under the lock and does nothing |
+| Bulk zip buffered twice in memory, no size cap | fixed, **superseded**: the export is streamed to a temporary file under the same 512 MB cap and read once, by the ingest |
 | Adjacent NVD date windows overlapped by a day | fixed |
-| First page fetched at max size and discarded | **kept** — the tail fetch is what makes "newest first" correct; the cost is one page |
-| Tail-page trick rests on an ordering NVD does not guarantee | **kept** — documented in the code; changing it needs a real API guarantee |
-| A failed refresh discarded a usable stale cache | fixed — **superseded**: the same rule on the new storage: a failed refresh keeps answering from the existing `osv_records` index, unless its keyword tags came from a different keyword list, which would return wrong rows rather than old ones |
+| First page fetched at max size and discarded | **kept**: the tail fetch is what makes "newest first" correct; the cost is one page |
+| Tail-page trick rests on an ordering NVD does not guarantee | **kept**: documented in the code; changing it needs a real API guarantee |
+| A failed refresh discarded a usable stale cache | fixed, **superseded**: the same rule on the new storage: a failed refresh keeps answering from the existing `osv_records` index, unless its keyword tags came from a different keyword list, which would return wrong rows rather than old ones |
 | Filter loop outside the per-record guard | fixed |
 | Pagination stopped on the wrong `Link` header | fixed |
 | GHSA had no retry and discarded partial results | fixed |
 | No decompression budget | fixed (download cap) |
-| NVD cost estimate understated in docs and UI | **kept** — the estimate is a hint shown before spending; the windows count is now in the code comment |
+| NVD cost estimate understated in docs and UI | **kept**: the estimate is a hint shown before spending; the windows count is now in the code comment |
 | `docs/data-sources.md` credited NVD with vectors it dropped | fixed |
 | An empty abstraction level emitted invalid Python | fixed |
 | Three clients, three retry policies | fixed |
 | `_strip_to_path` trusted the `Link` header | fixed |
-| `cache_status` had no `try` around `getsize`/`getmtime` | fixed — **superseded**: `cache_status()` reads `osv_ingests`; there are no files to stat |
-| `_zip_path` did not validate `..` | fixed — **superseded**: no path is built from input any more; the export goes to an anonymous temporary file |
+| `cache_status` had no `try` around `getsize`/`getmtime` | fixed, **superseded**: `cache_status()` reads `osv_ingests`; there are no files to stat |
+| `_zip_path` did not validate `..` | fixed, **superseded**: no path is built from input any more; the export goes to an anonymous temporary file |
 | `gh` invoked by bare name | fixed |
 | NVD 403 reported only as rate limiting | fixed |
-| `ElementTree` on downloaded XML | **kept** — `ruff.toml` records why: operator-run tool, output validated and compiled |
-| Cross-client CWE format inconsistency | **kept** — all three normalise at the boundary now; the defensive `str()` is cheap |
+| `ElementTree` on downloaded XML | **kept**: `ruff.toml` records why: operator-run tool, output validated and compiled |
+| Cross-client CWE format inconsistency | **kept**: all three normalise at the boundary now; the defensive `str()` is cheap |
 | Unreachable severity branch | fixed |
 | `_build_date_params` with no caller | fixed |
 | `resultsPerPage` dead assignment | fixed |
@@ -221,23 +221,23 @@ must report all of them caught.
 | Failing test was a time bomb | fixed |
 | Advisory text injected into the prompt with no delimiter | fixed |
 | One 429 failed the whole batch on a single key | fixed |
-| `_persist_cooldown` overwrote instead of taking the max | fixed — **superseded**: the database takes the max now (`GREATEST` in the upsert), so two processes marking keys at once cannot lose each other's writes either |
-| Cost cap meters logical calls, not HTTP requests | **kept** — the cap is enforced before spending, as documented; retries are bounded and now shared |
+| `_persist_cooldown` overwrote instead of taking the max | fixed, **superseded**: the database takes the max now (`GREATEST` in the upsert), so two processes marking keys at once cannot lose each other's writes either |
+| Cost cap meters logical calls, not HTTP requests | **kept**: the cap is enforced before spending, as documented; retries are bounded and now shared |
 | Raw provider error body logged | fixed (403 body to DEBUG; no token reaches a response) |
 | `AIConfig.__repr__` printed every key | fixed |
-| Cooldown read once; temp file had a fixed name | **kept** — shipped config is one worker; the file is now in `DATA_DIR` and takes the max — **superseded**: there is no file. `ai_key_cooldowns` is read for the configured keys whenever a provider config is built, and written with `GREATEST`, so concurrent workers neither collide nor shorten a cooldown |
+| Cooldown read once; temp file had a fixed name | **kept**: shipped config is one worker; the file is now in `DATA_DIR` and takes the max; **superseded**: there is no file. `ai_key_cooldowns` is read for the configured keys whenever a provider config is built, and written with `GREATEST`, so concurrent workers neither collide nor shorten a cooldown |
 | Fingerprinting cost on the search hot path | fixed (batched reads) |
 | OpenAPI did not cover the AI endpoints | fixed |
 | `__main__` block mid-file hid 30 tests | fixed |
-| `AIConfig.token` is a side-effecting property | **kept** — it is the cooling-aware picker, and the side effect is the cursor it advances |
-| Malformed AI env var crashes at import | **kept** — a malformed cost knob should fail loudly, not silently default |
+| `AIConfig.token` is a side-effecting property | **kept**: it is the cooling-aware picker, and the side effect is the cursor it advances |
+| Malformed AI env var crashes at import | **kept**: a malformed cost knob should fail loudly, not silently default |
 | Fingerprint omitted `base_url` / max tokens / thinking | fixed |
 | `aggregate_category_verdicts` returned three shapes | fixed |
-| 401/403 parks a key for 24h with no escape | **kept** — deleting the file clears it; documented in operations — **superseded**: the parking stands and the escape changed. There is no file: delete the key's row from `ai_key_cooldowns` (`python -m modules.admin ai key list <provider>` shows each key's fingerprint), then restart, because each running process also holds the cooldown in memory. No admin command does this yet |
+| 401/403 parks a key for 24h with no escape | **kept**: deleting the file clears it; documented in operations; **superseded**: the parking stands and the escape changed. There is no file: delete the key's row from `ai_key_cooldowns` (`python -m modules.admin ai key list <provider>` shows each key's fingerprint), then restart, because each running process also holds the cooldown in memory. No admin command does this yet |
 | Unbounded prompt fields | fixed |
 | `ping()` could spend a call on an exhausted key | fixed |
 | Two key-rotation implementations | fixed |
-| `AIError.status` effectively write-only | **kept** — it shapes `public_message`; removing a small public attribute risks a consumer for no gain |
+| `AIError.status` effectively write-only | **kept**: it shapes `public_message`; removing a small public attribute risks a consumer for no gain |
 | Stale docstring claim about an example check | fixed |
 | Hand-copied limits in `openapi.py` | fixed |
 
@@ -255,9 +255,9 @@ must report all of them caught.
 | IDOR ranked below its own CWE | fixed |
 | Catalog is generated and nothing checked it | fixed |
 | Derived keywords included junk short forms | fixed |
-| `CATEGORIES` is untyped with a parallel `KEYWORDS` dict | **kept** — a restructure with no behaviour change; the two re-linking tests already enforce it |
-| Section banners do not match the entries above them | **kept** — the `group` field is authoritative and the doc tables are generated from it |
-| Alias collisions resolve by accident of scoring | **kept** — every collision resolves to the intended weakness; now covered by a test |
+| `CATEGORIES` is untyped with a parallel `KEYWORDS` dict | **kept**: a restructure with no behaviour change; the two re-linking tests already enforce it |
+| Section banners do not match the entries above them | **kept**: the `group` field is authoritative and the doc tables are generated from it |
+| Alias collisions resolve by accident of scoring | **kept**: every collision resolves to the intended weakness; now covered by a test |
 | `CWE_RELEASED` / `cwe_aliases()` / `MAX_CATEGORY_CODE_LENGTH` unused | fixed |
 
 ## Frontend
@@ -270,7 +270,7 @@ must report all of them caught.
 | `[hidden]` worked only via nine bespoke rules | fixed |
 | `refreshPackages` interpolated without escaping | fixed |
 | `renderSummary` wrote server numbers uncoerced | fixed |
-| Auth gate claimed `aria-modal` and trapped nothing | fixed — **superseded**: the auth gate is gone. Signing in happens on its own page, `/login`, before any of the app is served, so there is no modal left to trap focus in |
+| Auth gate claimed `aria-modal` and trapped nothing | fixed, **superseded**: the auth gate is gone. Signing in happens on its own page, `/login`, before any of the app is served, so there is no modal left to trap focus in |
 | Picker re-scored the catalog on every arrow key | fixed |
 | `isPicked()` queried the document per option | fixed |
 | Verdict state held in two places | fixed (documented single source) |
@@ -280,20 +280,20 @@ must report all of them caught.
 | Breakpoint written in three places | fixed (JS reads the CSS token) |
 | Enter committed an option nothing highlighted | fixed |
 | Empty `<li>` inside `role="listbox"` | fixed |
-| Picked options `aria-disabled` but activatable | **kept** — `pickEntry` is idempotent; re-announcing is not a defect |
+| Picked options `aria-disabled` but activatable | **kept**: `pickEntry` is idempotent; re-announcing is not a defect |
 | `role="alert"` on every errored card | fixed |
-| `#summary` re-announces in full on every render | **kept** — it is the status line; partial updates would announce less, not more clearly |
-| apidocs nav has no `aria-current` | **kept** — a separate page with its own small scope |
+| `#summary` re-announces in full on every render | **kept**: it is the status line; partial updates would announce less, not more clearly |
+| apidocs nav has no `aria-current` | **kept**: a separate page with its own small scope |
 | `historyLabel` read the DOM | fixed |
 | No `storage` event listener | fixed |
 | Theme choice was one-way | fixed |
 | Export not blocked on stale verdicts | fixed (warns; the CSV self-describes) |
 | `#export-btn` unfocusable until app.js ran | fixed |
-| `trapPanelTab` forces a reflow per Tab | **kept** — ~45 nodes, once per keypress while a modal panel is open |
-| No per-batch progress during a long AI pass | **kept** — a feature, not a defect |
+| `trapPanelTab` forces a reflow per Tab | **kept**: ~45 nodes, once per keypress while a modal panel is open |
+| No per-batch progress during a long AI pass | **kept**: a feature, not a defect |
 | `.source-list` had no rule | fixed |
 | `detail.scrollTop = 0` was a no-op | fixed |
-| `focusWhenVisible` timer not cleared | **kept** — the `done` flag guards it |
+| `focusWhenVisible` timer not cleared | **kept**: the `done` flag guards it |
 | `esc` implemented twice | fixed |
 | No tests for `esc` / `safeUrl` / XSS end to end | fixed |
 

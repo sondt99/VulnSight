@@ -5,7 +5,7 @@ compute the v3.0/3.1 base score ourselves from the vector's base metrics and
 derive a qualitative severity from it.
 
 CVSS v4.0 needs the ~270-entry MacroVector table from the specification, which
-is not reimplemented here — see ``is_v4_vector`` for why the approximation that
+is not reimplemented here; see ``is_v4_vector`` for why the approximation that
 used to stand in for it was removed rather than improved. A v4-only advisory
 keeps its vector and takes its severity from the publisher's own qualitative
 rating; it gets no numeric score.
@@ -91,7 +91,7 @@ def is_v4_vector(vector: str | None) -> bool:
     Measured rather than argued: every v4-only record in the cached Go and
     Maven exports carries the publisher's own qualitative severity, giving
     1,104 cases to check it against. It agreed on 442 (40%), **overstated 650
-    (59%)** and understated 12 (1%) — 351 of the overstatements taking `high`
+    (59%)** and understated 12 (1%); 351 of the overstatements taking `high`
     to `critical` and 122 taking `medium` to `critical`.
 
     In a tool whose job is deciding which vulnerabilities a person looks at,

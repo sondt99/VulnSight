@@ -23,7 +23,7 @@ _AI_PATHS = """            "/api/v1/ai/classify": {
                         "Costs `len(categories) × len(advisory_ids)` model "
                         "calls, capped at "
                         f"{MAX_AI_CALLS_PER_REQUEST} per request. Advisories must "
-                        "already be in the cache — run a search first; unknown "
+                        "already be in the cache (run a search first); unknown "
                         "ids come back under `missing` rather than failing."
                     ),
                     "security": [{_TOKEN_SCHEME: []}],

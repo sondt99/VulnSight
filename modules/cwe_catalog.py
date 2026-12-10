@@ -1,4 +1,4 @@
-"""Full MITRE CWE weakness catalog — GENERATED FILE, DO NOT EDIT BY HAND.
+"""Full MITRE CWE weakness catalog: GENERATED FILE, DO NOT EDIT BY HAND.
 
 Source: CWE 5.0 (2026-10-28) from https://cwe.mitre.org/data/xml/cwec_latest.xml.zip
 Regenerate with: python tools/generate_cwe_catalog.py

@@ -335,7 +335,7 @@ class TestBugClassesDocSync(unittest.TestCase):
     def test_a_class_with_no_extended_set_renders_a_dash(self):
         row = sync_bug_classes_doc._row(
             "x", {"code": "1", "label": "L", "core": ["79"], "extended": []})
-        self.assertTrue(row.rstrip().endswith("| — |"), row)
+        self.assertTrue(row.rstrip().endswith("| none |"), row)
 
     def test_every_group_gets_its_own_heading_and_header_row(self):
         rendered = sync_bug_classes_doc.render_tables()

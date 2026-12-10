@@ -215,7 +215,7 @@ def render(root: ET.Element) -> str:
         return int(cwe_id)
 
     lines = [
-        '"""Full MITRE CWE weakness catalog — GENERATED FILE, DO NOT EDIT BY HAND.',
+        '"""Full MITRE CWE weakness catalog: GENERATED FILE, DO NOT EDIT BY HAND.',
         "",
         f"Source: CWE {version} ({date}) from https://cwe.mitre.org/data/xml/cwec_latest.xml.zip",
         "Regenerate with: python tools/generate_cwe_catalog.py",

@@ -8,9 +8,9 @@ offer. This page is the opposite: the part of the review that is still
 outstanding, written down so that "the review is finished" cannot quietly
 come to mean "the review stopped".
 
-Every entry was reproduced against the real code — by running the module, by
+Every entry was reproduced against the real code (by running the module, by
 measuring the repo's own cached data, or by reading a value back out of the
-process — not inferred from reading. Where confidence is below certain, the
+process), not inferred from reading. Where confidence is below certain, the
 entry says so.
 
 **This page shrinks.** Everything it listed about the deployment surface,
@@ -20,7 +20,7 @@ check. So has the rest of what it used to carry: `revert_checks.py` now
 re-checks each anchor against the patched text instead of the original, so
 a second edit to one file cannot silently no-op; the design audit opens
 five surfaces it had never opened; `cache.py` split migrations with
-`sqlite3.complete_statement` (that code is gone now — see below);
+`sqlite3.complete_statement` (that code is gone now, see below);
 `fetch_nvd` stops between CWEs when shutdown is requested; `audit_tests.py`'s "must not raise" escape reads the
 docstring and the name rather than the whole function body; and MITRE's
 Groupings are in the catalog.
@@ -28,7 +28,7 @@ Groupings are in the catalog.
 One entry was removed as **wrong rather than fixed.** It claimed the export
 popover was skipped because a closed `<details>` gives its children
 zero-size rects. Measured, its three format buttons and its label are in
-the ordinary results states whether the popover is open or shut — the
+the ordinary results states whether the popover is open or shut: the
 popover is positioned, not `display: none`. A state added for it measured
 223 text nodes and 74 targets, identical to `12-results-light` element for
 element, so it was removed again: a state that measures nothing new is
@@ -55,7 +55,7 @@ which no longer exists:
 The interface defects the end-to-end QA pass found were **closed by the
 frontend rebuild** (TypeScript and Tailwind, a result list beside the advisory
 detail), as this page said they would be. Each was checked against the new
-source in `frontend/` and the templates — by reading it, not by re-running the
+source in `frontend/` and the templates, by reading it rather than by re-running the
 QA pass in a browser:
 
 - *An AI pass with no estimate.* "Run intelligent scan" started up to 100–500
@@ -93,7 +93,7 @@ file list and no shared context:
 
 `modules/cwe_catalog.py` is generated data and was not reviewed as code. The
 frontend was reviewed directly as part of the design pass, including the
-results surface, which `tools/design_audit.py` had never opened — see
+results surface, which `tools/design_audit.py` had never opened; see
 [design](design.md).
 
 Two areas independently reported the same NVD `affects` defect, which is the
@@ -104,13 +104,13 @@ one finding that had two witnesses.
 ### A long OSV download or ingest cannot be interrupted
 
 `shutdown()` raises a process-wide stop signal, and `fetch_nvd` polls it
-between CWEs — which is what the earlier version of this entry asked for,
+between CWEs, which is what the earlier version of this entry asked for,
 and it works. `osv_client` does not. `_download()` streams an ecosystem's
-full archive — ~10 MB for maven or go, ~220 MB for npm — into a temporary
+full archive (~10 MB for maven or go, ~220 MB for npm) into a temporary
 file in a `while True` with no cancellation check, and the ingest that
 follows has none either: building the compression dictionary, compressing
-every record and `COPY`ing them into `osv_records` — about 232k rows for
-npm — runs as one transaction to its end. `docker stop` during a first-use
+every record and `COPY`ing them into `osv_records` (about 232k rows for
+npm) runs as one transaction to its end. `docker stop` during a first-use
 npm search therefore still waits out the stop timeout and turns SIGTERM into
 SIGKILL.
 
@@ -133,7 +133,7 @@ ingest batches, and abandon the transaction when it is set.
   serialised: the advisory-lock re-check turns the second ingest into a
   no-op, but not the second download.
 - A request already holding a connection when the server freezes (not
-  down — frozen, so nothing on the socket ever fails) keeps its thread for
+  down but frozen, so nothing on the socket ever fails) keeps its thread for
   up to the 45 s reply deadline. The deadline cannot go below the 30 s
   statement timeout without cutting off legitimate statements.
 - The sign-in limit checks the budget, then records a failure in a second
@@ -166,7 +166,7 @@ hard-codes `"source": "osv"` and `fetch_osv_native` only adds
 `native=True`, so a row's `sources` says `["osv"]` while `per_source` names
 `osv-native` separately. The entry stays in `_SOURCE_PRIORITY` because the
 alternative is a silent fall to the default rank the day a record *is*
-stamped that way — which is the defect
+stamped that way, which is the defect
 `test_every_valid_source_has_an_explicit_base_priority` exists for.
 
 **`cache.get_advisory` had no production caller.** It was kept as the

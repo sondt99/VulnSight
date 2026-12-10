@@ -176,7 +176,7 @@
       })
       .then((spec) => {
         document.getElementById('tagline').textContent =
-          spec.info.summary + ' — v' + spec.info.version;
+          spec.info.summary + ' (version ' + spec.info.version + ')';
 
         const ops = [];
         Object.keys(spec.paths).sort().forEach((path) => {
