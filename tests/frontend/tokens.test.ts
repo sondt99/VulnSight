@@ -85,6 +85,11 @@ describe('rows', () => {
     assert.match(html, /aria-label="Revoke nightly cron"/);
   });
 
+  test('the notes read as sentences, not a dotted string', () => {
+    const html = tokenRowHtml(token({ last_used_at: null, expires_at: null }));
+    assert.match(html, />Never used\. No expiry</);
+  });
+
   test('a finished token offers no button to press', () => {
     const html = tokenRowHtml(token({ id: 7, state: 'revoked' }));
     assert.ok(!html.includes('data-revoke'), 'a revoked token still offered Revoke');

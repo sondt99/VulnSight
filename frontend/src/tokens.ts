@@ -67,11 +67,11 @@ export function tokenRowHtml(token: ApiToken): string {
   return [
     `<li class="token-row${live ? '' : ' token-row-done'}" data-token="${token.id}">`,
     `<span class="token-label">${esc(token.label)}</span>`,
-    `<span class="token-note">${esc(notes.join(' · '))}</span>`,
+    `<span class="token-note">${esc(notes.join('. '))}</span>`,
     live
       ? `<button class="btn btn-quiet token-revoke" type="button" data-revoke="${token.id}"`
         + ` aria-label="Revoke ${esc(token.label)}">Revoke</button>`
-      : '<span class="token-note token-gone">gone</span>',
+      : '',
     '</li>',
   ].join('');
 }

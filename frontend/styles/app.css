@@ -1343,6 +1343,82 @@
     background: var(--vs-scrim);
   }
 
+  /* API tokens. Wider than the spend dialog: it holds a command line. */
+  .dialog-wide {
+    width: min(44rem, calc(100vw - 2rem));
+    max-height: calc(100dvh - 2rem);
+    overflow-y: auto;
+  }
+
+  .token-copyable {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.5rem;
+  }
+
+  /* A secret and a command are copied, not read, so neither wraps: a line
+     break inside either is one the person might copy. They scroll. */
+  .token-value,
+  .token-snippet {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow-x: auto;
+    padding: 0.5rem 0.65rem;
+    border: 1px solid var(--vs-rule);
+    border-radius: var(--radius-sm);
+    background: var(--vs-raised);
+    font-family: var(--font-mono);
+    font-size: var(--text-meta);
+    white-space: pre;
+  }
+
+  .token-value {
+    display: block;
+    border-color: var(--vs-rule-strong);
+    color: var(--vs-ink);
+    font-weight: 600;
+  }
+
+  .token-list {
+    border-top: 1px solid var(--vs-rule);
+  }
+
+  .token-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 0.15rem 1rem;
+    padding: 0.6rem 0;
+    border-bottom: 1px solid var(--vs-rule);
+  }
+
+  .token-label {
+    overflow-wrap: anywhere;
+    font-weight: 600;
+  }
+
+  .token-note {
+    grid-column: 1;
+    color: var(--vs-muted);
+    font-size: var(--text-meta);
+  }
+
+  .token-revoke {
+    grid-row: 1 / span 2;
+    grid-column: 2;
+  }
+
+  .token-row-done .token-label {
+    color: var(--vs-muted);
+    font-weight: 400;
+  }
+
+  .token-empty {
+    padding: 0.75rem 0;
+    color: var(--vs-muted);
+    font-size: var(--text-meta);
+  }
+
   /* The detail panel: beside the list on a wide screen, held in view while
      the list scrolls; a full-screen sheet over the list on a narrow one. */
   .detail-pane {

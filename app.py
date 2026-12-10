@@ -752,14 +752,19 @@ def create_app():
                 f'  -H "X-VulnSight-Token: {token}" \\\n'
                 f'  -H "Content-Type: application/json" \\\n'
                 f"  -d '{query}'")
+        # The URL and the token get lines of their own: they are the two
+        # values a person edits, and the rest then fits a terminal without
+        # scrolling sideways.
         python = (
             "import json, urllib.request\n"
             "\n"
-            f'body = json.dumps({{"categories": ["sqli"], "ecosystem": "maven",\n'
-            f'                    "max_results": 20}}).encode()\n'
-            f'request = urllib.request.Request("{origin}/api/v1/search", data=body,\n'
-            f'                                 headers={{"X-VulnSight-Token": "{token}",\n'
-            f'                                          "Content-Type": "application/json"}})\n'
+            f'URL = "{origin}/api/v1/search"\n'
+            f'TOKEN = "{token}"\n'
+            "\n"
+            'body = json.dumps({"categories": ["sqli"], "ecosystem": "maven",\n'
+            '                   "max_results": 20}).encode()\n'
+            "request = urllib.request.Request(URL, data=body, headers={\n"
+            '    "X-VulnSight-Token": TOKEN, "Content-Type": "application/json"})\n'
             "with urllib.request.urlopen(request) as response:\n"
             "    found = json.load(response)\n"
             'print(found["count"], "advisories")')
