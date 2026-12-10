@@ -51,7 +51,7 @@ frontend/
   src/main.ts             1194   the page controller: query, finder, register, list, detail, AI pass
   src/render.ts            260   HTML for rows, detail, finder options, register, chips, history
   src/queue.ts             155   result order, verdict staleness, AI call estimate, CSV rows
-  src/dom.ts               137   element lookup, toasts, apiPost, the session-ended redirect
+  src/dom.ts               137   element lookup, toasts, apiGet and apiPost, the session-ended redirect
   src/finder.ts            138   the class + CWE catalog and the finder's ranking
   src/types.ts             111   the shapes of window.BOOT and the API responses
   src/history.ts           102   recent searches: per-account key, signature dedupe, sanitising
