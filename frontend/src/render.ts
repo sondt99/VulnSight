@@ -5,6 +5,7 @@
 
 import type { Advisory, BugClass, CatalogEntry, HistoryEntry, Verdict } from './types.ts';
 import { classCwes } from './finder.ts';
+import { proseHtml } from './prose.ts';
 import { esc, finiteOrNull, highlightHtml, relativeTime, safeSeverity, safeUrl, shortClassLabel } from './text.ts';
 
 const AI_QUOTA = /429|quota|rate.?limit|too many/i;
@@ -155,7 +156,7 @@ export function detailHtml(a: Advisory, v: Verdict | undefined, origin: string):
       ${bySource ? `<dt>Severity by source</dt><dd>${bySource}</dd>` : ''}
       ${sources ? `<dt>Sources</dt><dd>${sources}${a.nvd_status ? `, NVD ${esc(a.nvd_status)}` : ''}</dd>` : ''}
     </dl></section>
-    ${a.description ? `<section class="detail-section"><h3>Description</h3><p class="detail-prose">${esc(a.description)}</p></section>` : ''}
+    ${a.description ? `<section class="detail-section"><h3>Description</h3><div class="detail-prose">${proseHtml(a.description)}</div></section>` : ''}
     ${refs ? `<section class="detail-section"><h3>References</h3><ul class="refs">${refs}</ul></section>` : ''}
   </article>`;
 }
