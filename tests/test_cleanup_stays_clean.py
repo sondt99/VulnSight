@@ -23,6 +23,7 @@ import os
 import subprocess
 import pathlib
 import re
+import secrets
 import shutil
 import sys
 import tempfile
@@ -217,9 +218,26 @@ class TestThePerformanceFixesAreStillInPlace(unittest.TestCase):
 
     def test_the_osv_export_is_parsed_once_per_ecosystem(self):
         """Eight concurrent searches each parsed the whole export, which is
-        where the out-of-memory kills came from."""
-        src = _source("modules/osv_client.py")
-        self.assertIn("_load_lock", src)
+        where the out-of-memory kills came from.
+
+        The export is ingested into PostgreSQL now, and the rule holds one
+        level up: one ingest per ecosystem at a time. Inside a process that
+        is a per-ecosystem lock with a re-read of the ingest state under
+        it; across processes, a transaction-scoped advisory lock with a
+        freshness re-check under it, so whichever ingest waited writes
+        nothing."""
+        from modules import osv_client
+
+        ensure = inspect.getsource(osv_client._ensure_ingested)
+        self.assertIn("with _ingest_lock(ghsa_ecosystem):", ensure,
+                      "concurrent cold searches each download the export")
+        self.assertIn("ingest_state(ghsa_ecosystem, cached=False)", ensure,
+                      "the search that waited on the lock does not look again")
+        write = inspect.getsource(osv_client._write_ingest)
+        self.assertIn("pg_advisory_xact_lock", write,
+                      "two processes ingest one ecosystem at once")
+        self.assertIn("current.fresh(max_age)", write,
+                      "the process that waited rewrites the index anyway")
 
 
 class TestNoTestCanSilentlyStopChecking(unittest.TestCase):
@@ -410,7 +428,8 @@ class TestTheTestAuditorsDetectorsCanFire(unittest.TestCase):
         fn = next(node for node in ast.walk(tree)
                   if isinstance(node, ast.FunctionDef)
                   and node.name.startswith("test_"))
-        return audit_tests.audit_function(source, fn, imported, helpers)
+        methods = audit_tests.methods_by_function(tree).get(id(fn))
+        return audit_tests.audit_function(source, fn, imported, helpers, methods)
 
     SELF_FULFILLING = (
         "import unittest\n"
@@ -453,8 +472,46 @@ class TestTheTestAuditorsDetectorsCanFire(unittest.TestCase):
         "        self.assertEqual(nvd_client._page_size(200), 200)\n"
     )
 
+    CUSTOM_ASSERTION_REACHES = (
+        "import unittest\n"
+        "from modules import osv_client\n"
+        "class Base(unittest.TestCase):\n"
+        "    def assertTagsLikeNaive(self, universe, text):\n"
+        "        tagger = osv_client._KeywordTagger(universe)\n"
+        "        self.assertEqual(tagger.tags(text),\n"
+        "                         sorted(k for k in universe if k in text))\n"
+        "class T(Base):\n"
+        "    def test_tags(self):\n"
+        "        self.assertTagsLikeNaive(('a', 'ab'), 'xab')\n"
+    )
+    CUSTOM_ASSERTION_INVENTS = (
+        "import unittest\n"
+        "class T(unittest.TestCase):\n"
+        "    def assertAddsUp(self, rows, total):\n"
+        "        self.assertAddsUp(rows, total) if not rows else None\n"
+        "        self.assertEqual(sum(rows), total)\n"
+        "    def test_sum(self):\n"
+        "        self.assertAddsUp([1, 2], 3)\n"
+    )
+
     def test_a_test_that_never_touches_the_product_is_flagged(self):
         self.assertIn("self-fulfilling", self._flags(self.SELF_FULFILLING))
+
+    def test_a_custom_assertion_that_reaches_the_product_is_read(self):
+        """`self.assertSameAsNaive(...)` builds the product's keyword
+        tagger and compares it with a naive one. Reading every `self.assert*`
+        as unittest's flagged that test as unable to fail -- the only test
+        pinning what the stored OSV tags mean. The helper is on a base class
+        here, so following it has to resolve inheritance in the file too."""
+        self.assertNotIn("self-fulfilling",
+                         self._flags(self.CUSTOM_ASSERTION_REACHES))
+
+    def test_a_custom_assertion_over_invented_values_is_still_flagged(self):
+        """Following a helper must not become an escape hatch: one that only
+        does arithmetic on its arguments reaches nothing. It also calls
+        itself, which the walk has to survive."""
+        self.assertIn("self-fulfilling",
+                      self._flags(self.CUSTOM_ASSERTION_INVENTS))
 
     def test_a_test_that_calls_the_product_is_not_flagged(self):
         self.assertNotIn("self-fulfilling", self._flags(self.CALLS_THE_PRODUCT))
@@ -564,6 +621,43 @@ class TestTheHarnessCannotReportAnUnmeasuredPass(unittest.TestCase):
         # And the exclusions that were already right stay right.
         self.assertIn("advisories.db", skipped)
         self.assertEqual({"app.py", "modules"}, set(names) - skipped)
+
+    def test_the_sandboxed_suite_is_not_handed_database_url(self):
+        """Several checks deliberately break the guard that keeps a test
+        runner off DATABASE_URL. `.env` is left behind, but a DATABASE_URL
+        exported in the operator's shell would still reach those broken
+        suites -- which truncate every table between tests -- pointed at
+        production."""
+        from tools import revert_checks
+
+        handed: list[dict[str, str] | None] = []
+
+        def fake_run(*args, **kwargs):
+            handed.append(kwargs.get("env"))
+            return subprocess.CompletedProcess(args, 0, "", "\nOK\n")
+
+        with mock.patch.dict(os.environ, {"DATABASE_URL": "postgresql://prod.invalid/x"}), \
+             mock.patch("tools.revert_checks.subprocess.run", fake_run):
+            self.assertTrue(revert_checks.suite_is_green("test_x", pathlib.Path(ROOT)))
+        self.assertEqual(len(handed), 1)
+        env = handed[0]
+        self.assertIsNotNone(env, "the suite inherits the whole environment")
+        assert env is not None
+        self.assertNotIn("DATABASE_URL", env)
+        self.assertEqual(env.get("PATH"), os.environ.get("PATH"),
+                         "the rest of the environment must still get through")
+
+    def test_a_suite_that_never_finishes_is_red_not_the_end_of_the_run(self):
+        """An uncaught timeout ended the battery and discarded every result
+        measured before it."""
+        from tools import revert_checks
+
+        def hang(*args, **kwargs):
+            raise subprocess.TimeoutExpired(args[0], 900)
+
+        with mock.patch("tools.revert_checks.subprocess.run", hang), \
+             mock.patch("sys.stderr"):
+            self.assertFalse(revert_checks.suite_is_green("test_x", pathlib.Path(ROOT)))
 
     def test_the_caught_figure_is_a_measurement_and_not_a_literal(self):
         """sync_check_counts.py must refuse to write a figure when no run
@@ -692,44 +786,96 @@ class TestTheSuiteLeavesNothingBehind(unittest.TestCase):
 
     None of that is visible from a green suite, which is why it survived
     this long. These tests make the residue itself the assertion.
+
+    Those files are gone. Advisories, verdicts, jobs and key cooldowns all
+    live in the PostgreSQL database DATABASE_URL names -- which in a
+    developer's `.env` is production, loaded into os.environ at import.
+    What keeps the suite out of it is modules/db.py ignoring DATABASE_URL
+    under a test runner, and tests/pgtest.py giving each process a
+    throwaway database. So the suites that write the most run here with
+    DATABASE_URL naming a sentinel database, and the sentinel has to come
+    back exactly as it went in.
     """
 
-    REPO_STATE = ("advisories.db", ".ai_key_cooldown.json",
-                  ".vulnsight_api_token")
+    def _sentinel(self) -> str:
+        """A migrated, empty database for DATABASE_URL to name.
 
-    def _snapshot(self):
-        state = {}
-        for name in self.REPO_STATE:
-            path = os.path.join(ROOT, name)
-            if os.path.exists(path):
-                with open(path, "rb") as handle:
-                    state[name] = hashlib.sha256(handle.read()).hexdigest()
-        return state
+        Migrated, not merely created: run_search() treats a failed cache
+        write as best-effort, so against an empty schema a stray write
+        would fail quietly and leave nothing to find. On the throwaway
+        server the suite already uses -- never the one in `.env`.
+        """
+        sys.path.insert(0, os.path.join(ROOT, "tests"))
+        import pgtest
+        from psycopg import sql
 
-    def _run_subset(self, pattern):
+        from modules import db
+
+        server = pgtest._server_dsn()
+        name = f"vulnsight_sentinel_{os.getpid()}_{secrets.token_hex(4)}"
+        with pgtest._connect_admin(server) as admin:
+            admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+
+        def drop() -> None:
+            with pgtest._connect_admin(server, timeout=10) as admin:
+                admin.execute(sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)")
+                              .format(sql.Identifier(name)))
+
+        self.addCleanup(drop)
+        dsn = pgtest._with_dbname(server, name)
+        db.use_database(dsn)
+        try:
+            db.migrate()
+        finally:
+            db.use_database(None)
+        return dsn
+
+    @staticmethod
+    def _contents(dsn: str) -> dict[str, int]:
+        """Rows per table, schema_migrations included."""
+        import psycopg
+        from psycopg import sql
+
+        from modules.schema import TABLES
+
+        counts: dict[str, int] = {}
+        with psycopg.connect(dsn) as conn:
+            for table in (*TABLES, "schema_migrations"):
+                row = conn.execute(sql.SQL("SELECT count(*) FROM {}")
+                                   .format(sql.Identifier(table))).fetchone()
+                counts[table] = row[0] if row else -1
+        return counts
+
+    def _run_subset(self, pattern: str, database_url: str):
         return subprocess.run(
             [sys.executable, "-m", "unittest", "discover", "-s", "tests",
              "-p", pattern],
-            cwd=ROOT, capture_output=True, text=True, timeout=900)
+            cwd=ROOT, capture_output=True, text=True, timeout=900,
+            env={**os.environ, "DATABASE_URL": database_url})
 
-    def test_running_the_search_and_app_tests_touches_no_repo_state(self):
-        before = self._snapshot()
-        proc = self._run_subset("test_search_service.py")
-        self.assertIn("OK", proc.stderr, proc.stderr[-2000:])
-        proc = self._run_subset("test_app.py")
-        self.assertIn("OK", proc.stderr, proc.stderr[-2000:])
-        self.assertEqual(self._snapshot(), before,
-                         "a test wrote into the repo's own state files")
+    def _assert_untouched(self, *patterns: str) -> None:
+        from modules.schema import MIGRATIONS, TABLES
 
-    def test_the_classifier_tests_write_no_cooldown_file(self):
-        marker = os.path.join(ROOT, ".ai_key_cooldown.json")
-        existed = os.path.exists(marker)
-        proc = self._run_subset("test_ai_classifier.py")
-        self.assertIn("OK", proc.stderr, proc.stderr[-2000:])
-        self.assertEqual(
-            os.path.exists(marker), existed,
-            "the classifier tests wrote the real AI key-cooldown file; in "
-            "Docker that is the operator's live key state")
+        sentinel = self._sentinel()
+        before = self._contents(sentinel)
+        # Not vacuous: an empty, migrated database is what "untouched" means.
+        self.assertEqual(before, {**dict.fromkeys(TABLES, 0),
+                                  "schema_migrations": len(MIGRATIONS)})
+        for pattern in patterns:
+            proc = self._run_subset(pattern, sentinel)
+            self.assertIn("\nOK", proc.stderr, f"{pattern}:\n{proc.stderr[-2000:]}")
+        self.assertEqual(self._contents(sentinel), before,
+                         "a test wrote into the database DATABASE_URL names; "
+                         "from a developer's .env that is production")
+
+    def test_the_search_and_app_tests_never_reach_database_url(self):
+        self._assert_untouched("test_search_service.py", "test_app.py")
+
+    def test_the_classifier_tests_record_no_cooldown_in_database_url(self):
+        """Cooldowns were a JSON file that in Docker was the mounted volume
+        holding live key state; they are rows in ai_key_cooldowns now, and
+        the classifier tests write plenty of them."""
+        self._assert_untouched("test_ai_classifier.py")
 
     def test_the_job_tests_do_not_shell_out_to_gh(self):
         """A job is run by a worker thread after the request returns, so a

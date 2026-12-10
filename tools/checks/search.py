@@ -51,13 +51,6 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
           "            results[cve] = {")],
         "test_epss_client",
     ),
-    (
-        "the advisory batch is sent in one oversized statement",
-        [("modules/cache.py",
-          "_IN_CLAUSE_CHUNK = 500",
-          "_IN_CLAUSE_CHUNK = 100000")],
-        "test_cache",
-    ),
     # ---------------------------------------------------------------- merge
     (
         "an empty base record erases another source's description",
@@ -195,68 +188,41 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
     (
         "one malformed OSV record kills the whole export",
         [("modules/osv_client.py",
-          "                    records.append(normalize_osv(rec))\n"
-          "                except Exception:",
-          "                    records.append(normalize_osv(rec))\n"
-          "                except (ValueError, UnicodeDecodeError):")],
+          "        return normalize_osv(json.loads(zf.read(name)))\n"
+          "    except Exception:",
+          "        return normalize_osv(json.loads(zf.read(name)))\n"
+          "    except (ValueError, UnicodeDecodeError):")],
         "test_osv_client",
     ),
     (
-        "the OSV bulk download is buffered whole with no size cap",
+        # The read loop stays: what came back is the missing cap, which no
+        # Content-Length check replaces. The test's stream is endless only
+        # as far as the cap matters, so this fails in milliseconds rather
+        # than reading until the runner dies.
+        "the OSV bulk download has no size cap",
         [("modules/osv_client.py",
-          "            written = 0\n"
-          "            with urllib.request.urlopen(req, timeout=timeout) as resp, \\\n"
-          '                    open(tmp, "wb") as handle:\n'
-          "                while True:\n"
-          "                    chunk = resp.read(1 << 20)\n"
-          "                    if not chunk:\n"
-          "                        break\n"
-          "                    written += len(chunk)\n"
-          "                    if written > MAX_BULK_BYTES:\n"
-          "                        raise OsvError(\n"
-          '                            f"OSV bulk for {osv_eco} exceeded "\n'
-          '                            f"{MAX_BULK_BYTES // (1 << 20)} MB; refusing it")\n'
-          "                    handle.write(chunk)",
-          "            with urllib.request.urlopen(req, timeout=timeout) as resp:\n"
-          "                data = resp.read()\n"
-          '            with open(tmp, "wb") as handle:\n'
-          "                handle.write(data)")],
+          "                written += len(chunk)\n"
+          "                if written > MAX_BULK_BYTES:\n"
+          "                    raise OsvError(\n"
+          '                        f"OSV bulk for {osv_eco} exceeded "\n'
+          '                        f"{MAX_BULK_BYTES // (1 << 20)} MB; refusing it")\n'
+          "                dest.write(chunk)",
+          "                written += len(chunk)\n"
+          "                dest.write(chunk)")],
         "test_osv_client",
     ),
     (
-        "a failed OSV refresh throws away a usable cached export",
+        "a failed OSV refresh throws away a usable index",
         [("modules/osv_client.py",
-          "            if not force and os.path.exists(path) and os.path.getsize(path) > 0:\n"
-          "                age_hours = (time.time() - os.path.getmtime(path)) / 3600\n"
-          "                logger.warning(\n"
-          '                    "OSV refresh for %s failed (%s); using the cached copy, "\n'
-          '                    "which is %.1f hours old", osv_eco, e, age_hours)\n'
-          "                return path",
-          "            pass")],
+          "            usable = (state is not None and not force",
+          "            usable = False and (state is not None and not force")],
         "test_osv_client",
     ),
     (
         "an OSV ecosystem whose name has a space can never be fetched",
         [("modules/osv_client.py",
-          '        url = f"{OSV_BASE}/{urllib.parse.quote(osv_eco)}/all.zip"',
-          '        url = f"{OSV_BASE}/{osv_eco}/all.zip"')],
-        "test_osv_client",
-    ),
-    (
-        "a cache file that vanishes mid-read crashes the healthcheck",
-        [("modules/osv_client.py",
-          "        try:\n"
-          "            size = os.path.getsize(p)\n"
-          "            mtime = os.path.getmtime(p)\n"
-          "        except OSError:\n"
-          "            # Deleted between the check and the read, or never there.\n"
-          "            # These caches are documented as safe to delete at any time,\n"
-          "            # and this renders on every healthcheck.\n"
-          "            continue",
-          "        if not os.path.exists(p):\n"
-          "            continue\n"
-          "        size = os.path.getsize(p)\n"
-          "        mtime = os.path.getmtime(p)")],
+          '    url = f"{OSV_BASE}/{urllib.parse.quote(osv_eco)}/all.zip"',
+          '    url = f"{OSV_BASE}/{osv_eco}/all.zip"')],
         "test_osv_client",
     ),
     (

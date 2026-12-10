@@ -145,8 +145,13 @@ def _depth_guarded(fn: ast.AST, node: ast.AST, *,
     return False
 
 
+Methods = dict[str, ast.FunctionDef | ast.AsyncFunctionDef]
+
+
 def _references_anything_outside(fn: ast.AST, imported: set[str],
-                                 helpers: set[str]) -> bool:
+                                 helpers: set[str],
+                                 methods: Methods | None = None,
+                                 _followed: frozenset[str] = frozenset()) -> bool:
     """True when the test reaches anything defined outside its own body.
 
     The stated defect is "the only values asserted on are literals defined
@@ -160,6 +165,15 @@ def _references_anything_outside(fn: ast.AST, imported: set[str],
     So: does any imported name, or any module-level helper from the same
     file, appear anywhere in this function? If nothing does, the test can
     only be examining values it made up.
+
+    `self.assert...` is unittest's and reaches nothing -- unless the class
+    defines it. A custom assertion helper (`self.assertSameAsNaive(...)`,
+    which builds the product's tagger and compares it with a naive one) is
+    where such a test does its reaching, so *methods* -- the test class's
+    own methods, base classes in the same file included -- are followed
+    into, once each. Treating every `self.assert*` as unittest's flagged
+    that test as unable to fail when it was the only thing pinning the
+    tagger's semantics.
     """
     for node in ast.walk(fn):
         if isinstance(node, ast.Name) and (node.id in imported
@@ -172,10 +186,50 @@ def _references_anything_outside(fn: ast.AST, imported: set[str],
             if isinstance(root, ast.Name):
                 if root.id in imported or root.id in helpers:
                     return True
+                if root.id != "self":
+                    continue
                 # self.<x> where x is not an assertion reaches a fixture.
-                if root.id == "self" and not node.attr.startswith(("assert", "fail")):
+                if not node.attr.startswith(("assert", "fail")):
+                    return True
+                helper = (methods or {}).get(node.attr)
+                if (helper is not None and node.attr not in _followed
+                        and _references_anything_outside(
+                            helper, imported, helpers, methods,
+                            _followed | {node.attr})):
                     return True
     return False
+
+
+def methods_by_function(tree: ast.Module) -> dict[int, Methods]:
+    """For each method in the file, the methods its `self` can reach.
+
+    Keyed by id() of the FunctionDef node. A class's methods include those
+    of any base class defined in the same file, its own overriding them; a
+    base imported from elsewhere contributes nothing, which errs towards
+    flagging rather than towards trusting a helper nobody can read here.
+    """
+    classes = {node.name: node for node in ast.walk(tree)
+               if isinstance(node, ast.ClassDef)}
+
+    def resolve(name: str, seen: frozenset[str]) -> Methods:
+        cls = classes.get(name)
+        if cls is None or name in seen:
+            return {}
+        merged: Methods = {}
+        for base in cls.bases:
+            if isinstance(base, ast.Name):
+                merged.update(resolve(base.id, seen | {name}))
+        merged.update({item.name: item for item in cls.body
+                       if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))})
+        return merged
+
+    out: dict[int, Methods] = {}
+    for name, cls in classes.items():
+        methods = resolve(name, frozenset())
+        for item in cls.body:
+            if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                out[id(item)] = methods
+    return out
 
 
 # Operators that a test re-applying the code's own arithmetic will use. A
@@ -216,8 +270,12 @@ def _is_computed(side: ast.AST) -> bool:
 def audit_function(source: str,
                    fn: ast.FunctionDef | ast.AsyncFunctionDef,
                    imported: set[str] | None = None,
-                   helpers: set[str] | None = None) -> list[str]:
+                   helpers: set[str] | None = None,
+                   methods: Methods | None = None) -> list[str]:
     """Flags for one test function.
+
+    *methods* are the test class's own methods (see methods_by_function),
+    so a custom assertion helper is read rather than taken for unittest's.
 
     *source* is the file's text. It replaced a per-function re-read of the
     file from disk -- a 1,400-line test module was read ninety times -- and
@@ -284,7 +342,7 @@ def audit_function(source: str,
 
     # self-fulfilling: asserts, but never reaches the product.
     if (asserts and imported is not None and helpers is not None
-            and not _references_anything_outside(fn, imported, helpers)):
+            and not _references_anything_outside(fn, imported, helpers, methods)):
         flags.append("self-fulfilling")
 
     # reimplements: both sides of a comparison are computed the same way.
@@ -326,6 +384,7 @@ def main(argv: list[str]) -> int:
         helpers |= {target.id for node in tree.body
                     if isinstance(node, ast.Assign)
                     for target in node.targets if isinstance(target, ast.Name)}
+        scopes = methods_by_function(tree)
         for node in ast.walk(tree):
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
@@ -333,7 +392,8 @@ def main(argv: list[str]) -> int:
                 continue
             counted += 1
             findings += [(path.name, node.name, flag)
-                         for flag in audit_function(source, node, imported, helpers)]
+                         for flag in audit_function(source, node, imported, helpers,
+                                                    scopes.get(id(node)))]
 
     by_flag: dict[str, list[tuple[str, str]]] = {}
     for file, name, flag in findings:

@@ -17,8 +17,9 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
     (
         "the image makes its own source writable by the runtime user",
         [("Dockerfile",
-          "    && chown -R vulnsight:vulnsight /data",
-          "    && chown -R vulnsight:vulnsight /app /data")],
+          "    && chown -R root:root /app \\\n"
+          "    && chmod -R go-w /app",
+          "    && chown -R vulnsight:vulnsight /app")],
         "test_deployment",
     ),
     (
@@ -89,7 +90,7 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
     (
         "the test auditor stops detecting a self-fulfilling test",
         [("tools/audit_tests.py",
-          "            and not _references_anything_outside(fn, imported, helpers)):",
+          "            and not _references_anything_outside(fn, imported, helpers, methods)):",
           "            and False):")],
         "test_cleanup_stays_clean",
     ),
@@ -98,6 +99,15 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
         [("tools/audit_tests.py",
           "        if _is_computed(node.args[0]) and _is_computed(node.args[1]):",
           "        if False:")],
+        "test_cleanup_stays_clean",
+    ),
+    (
+        # The opposite failure: a custom assertion helper read as unittest's
+        # flags an honest test, and a gate that cries wolf gets switched off.
+        "the test auditor takes a custom assertion helper for unittest's",
+        [("tools/audit_tests.py",
+          "                helper = (methods or {}).get(node.attr)",
+          "                helper = None")],
         "test_cleanup_stays_clean",
     ),
     (

@@ -59,24 +59,32 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
         "test_epss_client",
     ),
     (
+        # A warm index answers without touching the ingest lock, so a query
+        # never queues behind another ecosystem's -- or its own -- download.
         "the OSV freshness check goes back behind the download lock",
         [("modules/osv_client.py",
-          "    if _is_fresh(path, force, max_age):\n        return path\n\n    with _DOWNLOAD_LOCK:",
-          "    if False:\n        return path\n\n    with _DOWNLOAD_LOCK:")],
+          "    if not force and state is not None and state.fresh():\n"
+          "        return state\n"
+          "    with _ingest_lock(ghsa_ecosystem):",
+          "    if False:\n"
+          "        return state\n"
+          "    with _ingest_lock(ghsa_ecosystem):")],
         "test_osv_client",
     ),
     (
         "a zip member inflates without a bound again",
         [("modules/osv_client.py",
-          "                    if info.file_size > MAX_MEMBER_BYTES:",
-          "                    if False:")],
+          "    if info.file_size > MAX_MEMBER_BYTES:",
+          "    if False:")],
         "test_osv_client",
     ),
     (
+        # The depth is checked inside the insert now (cache.create_job), so
+        # the revert is a depth test that always passes.
         "jobs queue without backpressure again",
-        [("modules/jobs.py",
-          "    if depth >= MAX_UNFINISHED_JOBS:",
-          "    if False:")],
+        [("modules/cache.py",
+          "FROM depth WHERE n < %s",
+          "FROM depth WHERE n < %s OR true")],
         "test_jobs",
     ),
     (
@@ -153,14 +161,6 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
         "test_ai_classifier",
     ),
     (
-        "two workers share one cooldown temp path again",
-        [("modules/ai_classifier.py",
-          '    fd, tmp = tempfile.mkstemp(dir=directory, prefix=".cooldown-", suffix=".tmp")',
-          '    tmp = COOLDOWN_PATH + ".tmp"\n'
-          "    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)")],
-        "test_ai_classifier",
-    ),
-    (
         "an impossible AI request is retried on every key again",
         [("modules/ai_classifier.py",
           "            if not e.retryable and not e.key_exhausted:\n                raise\n",
@@ -213,17 +213,5 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
           "    return response",
           "    return response")],
         "test_app",
-    ),
-
-    # --- startup ---------------------------------------------------------
-    (
-        "an empty token file crashes startup with the wrong reason",
-        [("modules/security.py",
-          "        raise SystemExit(\n"
-          '            f"{path} exists but is empty, so there is no API token to use. "\n'
-          '            f"Delete it and start again; a new token will be generated."\n'
-          "        ) from None",
-          "        raise")],
-        "test_security",
     ),
 ]

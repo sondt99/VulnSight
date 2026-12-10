@@ -22,10 +22,12 @@ from . import declutter
 from . import frontend
 from . import hardening
 from . import hardening2
+from . import qa
 from . import redesign
 from . import runtime
 from . import search
 from . import simplify
+from . import storage
 
 Edit = tuple[str, str, str]
 Check = tuple[str, list[Edit], str]
@@ -41,6 +43,8 @@ GROUPS: dict[str, list[Check]] = {
     "redesign": redesign.CHECKS,
     "simplify": simplify.CHECKS,
     "declutter": declutter.CHECKS,
+    "storage": storage.CHECKS,
+    "qa": qa.CHECKS,
 }
 
 
