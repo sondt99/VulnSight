@@ -1,377 +1,290 @@
-"""Tests for cache: SQLite persistence, upserts, classification storage and
-the connection-lifecycle fix (no leaked WAL/SHM sidecar files)."""
+"""Tests for cache: advisories and AI verdicts in PostgreSQL.
+
+The jobs half of modules/cache.py is tested in test_jobs.py, next to the
+runner that writes those rows.
+"""
 
 import contextlib
 import os
-import sqlite3
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import json
-import tempfile
 import unittest
+from typing import Any
 from unittest import mock
 
-from modules import cache
+import psycopg
+
+from modules import cache, db
 from modules import ghsa_client as ghsa
+from pgtest import PgTestCase
 from samples import SAMPLE
 
 
-class TestAdvisoryIdBackfill(unittest.TestCase):
-    """v3 renamed the column but left the stored JSON without an advisory_id.
+@contextlib.contextmanager
+def _statements_touching(table: str):
+    """Collect every statement sent to the server that mentions *table*.
 
-    A record read back without one gives the AI batch nothing to key its verdict
-    by, so verdicts were dropped — or worse, attributed to whichever advisory
-    finished last.
+    Cursor.execute is where conn.execute ends up too, so this counts what
+    actually crosses the wire rather than how many connections were taken.
     """
+    seen: list[str] = []
+    # Any: execute is overloaded (str, sql.Composable, Template), and this
+    # passes through whatever the caller sent.
+    real_execute: Any = psycopg.Cursor.execute
 
-    def setUp(self):
-        self.tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
-        self.tmp.close()
-        self.path = self.tmp.name
+    def recording(cur, query, *args, **kwargs):
+        text = query if isinstance(query, str) else str(query)
+        if table in text:
+            seen.append(text)
+        return real_execute(cur, query, *args, **kwargs)
 
-    def tearDown(self):
-        # The -wal/-shm sidecars too: `with sqlite3.connect(...)` commits but
-        # does not close, so SQLite leaves them behind. Every other class in
-        # this file already removed them; this one leaked four per run.
-        for suffix in ("", "-wal", "-shm"):
-            try:
-                os.unlink(self.path + suffix)
-            except OSError:
-                pass
-
-    def _rows_missing_id(self):
-        with sqlite3.connect(self.path) as conn:
-            return [
-                r[0] for r in conn.execute(
-                    "SELECT advisory_id FROM advisories "
-                    "WHERE COALESCE(json_extract(data, '$.advisory_id'), '') = ''"
-                )
-            ]
-
-    def test_migration_backfills_ids_written_before_v3(self):
-        cache.init_db(self.path)
-        # Simulate a pre-v3 row: the column is set, the JSON is not.
-        with sqlite3.connect(self.path) as conn:
-            conn.execute(
-                "INSERT INTO advisories (advisory_id, cve_id, severity, data, fetched_at)"
-                " VALUES (?,?,?,?,?)",
-                ("GHSA-old-row", "CVE-2026-1", "high",
-                 json.dumps({"ghsa_id": "GHSA-old-row", "summary": "s"}), 0),
-            )
-            conn.execute("DELETE FROM schema_version WHERE version >= 4")
-        self.assertEqual(self._rows_missing_id(), ["GHSA-old-row"])
-
-        cache.init_db(self.path)          # re-run migrations
-        self.assertEqual(self._rows_missing_id(), [])
-        record = cache.get_advisory("GHSA-old-row", self.path)
-        self.assertIsNotNone(record)
-        assert record is not None
-        self.assertEqual(record["advisory_id"], "GHSA-old-row")
-        self.assertEqual(record["summary"], "s")   # nothing else was disturbed
-
-    def test_migration_is_idempotent_and_leaves_good_rows_alone(self):
-        cache.init_db(self.path)
-        cache.upsert_advisories(
-            [{"advisory_id": "GHSA-good", "cve_id": "CVE-2026-2",
-              "severity": "low", "summary": "keep"}], self.path)
-        for _ in range(3):
-            cache.init_db(self.path)
-        self.assertEqual(self._rows_missing_id(), [])
-        kept = cache.get_advisory("GHSA-good", self.path)
-        assert kept is not None
-        self.assertEqual(kept["summary"], "keep")
+    with mock.patch.object(psycopg.Cursor, "execute", recording):
+        yield seen
 
 
-class TestCache(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
-        self.tmp.close()
-        self.db = self.tmp.name
-        cache.init_db(self.db)
+VERDICT = {"is_match": True, "confidence": 0.9, "vuln_type": "BOLA", "reason": "r"}
 
-    def tearDown(self):
-        for ext in ["", "-wal", "-shm"]:
-            try:
-                os.unlink(self.db + ext)
-            except OSError:
-                pass
 
-    def test_upsert_and_get(self):
+class TestAdvisories(PgTestCase, unittest.TestCase):
+    def test_upsert_and_read_back(self):
         n = ghsa.normalize(SAMPLE)
-        cache.upsert_advisories([n], self.db)
-        self.assertEqual(cache.count_advisories(self.db), 1)
-        got = cache.get_advisory(n["advisory_id"], self.db)
-        assert got is not None, "the advisory just upserted must read back"
-        self.assertEqual(got["cve_id"], "CVE-2026-57168")
-        # upsert again -> still 1
-        cache.upsert_advisories([n], self.db)
-        self.assertEqual(cache.count_advisories(self.db), 1)
+        cache.upsert_advisories([n])
+        self.assertEqual(cache.count_advisories(), 1)
+        self.assertEqual(cache.get_advisories([n["advisory_id"]]), {n["advisory_id"]: n})
 
-    def test_classification_roundtrip(self):
-        gid = "GHSA-xxxx"
-        verdict = {"is_match": True, "confidence": 0.9, "vuln_type": "BOLA", "reason": "r"}
-        cache.save_classification(gid, "bac", verdict, "PRO", self.db)
-        got = cache.get_classifications([gid], "bac", self.db)
-        self.assertTrue(got[gid]["is_match"])
-        self.assertEqual(got[gid]["confidence"], 0.9)
-        self.assertTrue(got[gid]["cached"])
-        # different category -> not returned
-        self.assertEqual(cache.get_classifications([gid], "sqli", self.db), {})
+    def test_a_second_upsert_replaces_the_row_and_its_columns(self):
+        """cve_id and severity are columns operators query by hand; an upsert
+        that refreshed only the JSON would leave them describing the old record."""
+        n = ghsa.normalize(SAMPLE)
+        cache.upsert_advisories([n])
+        cache.upsert_advisories([{**n, "severity": "critical"}])
+        self.assertEqual(cache.count_advisories(), 1)
+        with db.connection() as conn:
+            row = conn.execute("SELECT severity, data FROM advisories").fetchone()
+        assert row is not None
+        self.assertEqual(row["severity"], "critical")
+        self.assertEqual(row["data"]["severity"], "critical")
 
-    def test_classification_fingerprint_invalidates_stale_verdict(self):
-        gid = "GHSA-fingerprint"
-        verdict = {"is_match": True, "confidence": 0.9, "vuln_type": "BOLA", "reason": "r"}
-        cache.save_classification(
-            gid, "bac", verdict, "PRO", self.db, fingerprint="fingerprint-v1"
-        )
-        fresh = cache.get_classifications(
-            [gid], "bac", self.db,
-            expected_fingerprints={gid: "fingerprint-v1"},
-        )
-        stale = cache.get_classifications(
-            [gid], "bac", self.db,
-            expected_fingerprints={gid: "fingerprint-v2"},
-        )
-        self.assertIn(gid, fresh)
-        self.assertEqual(stale, {})
-
-    def test_upsert_skips_bad_records_and_empty_list(self):
-        cache.upsert_advisories([], self.db)  # early return, no error
-        self.assertEqual(cache.count_advisories(self.db), 0)
-        # A record without advisory_id must be silently skipped.
+    def test_records_without_an_id_are_skipped(self):
         cache.upsert_advisories(
             [{"cve_id": "CVE-2026-1", "severity": "high"},
-             {"advisory_id": "GHSA-okok", "ghsa_id": "GHSA-okok", "cve_id": "CVE-2026-2", "severity": "low"}],
-            self.db,
-        )
-        self.assertEqual(cache.count_advisories(self.db), 1)
-        self.assertIsNotNone(cache.get_advisory("GHSA-okok", self.db))
+             {"advisory_id": "GHSA-okok", "cve_id": "CVE-2026-2", "severity": "low"}])
+        self.assertEqual(cache.count_advisories(), 1)
+        self.assertEqual(set(cache.get_advisories(["GHSA-okok"])), {"GHSA-okok"})
 
-    def test_get_classifications_empty_ids(self):
-        self.assertEqual(cache.get_classifications([], "bac", self.db), {})
+    def test_an_empty_upsert_does_not_touch_the_database(self):
+        with mock.patch.object(db, "pool") as pool:
+            cache.upsert_advisories([])
+            cache.upsert_advisories([{"cve_id": "CVE-2026-1"}])   # nothing keyable
+        pool.assert_not_called()
 
-    def test_init_db_migrates_legacy_classification_table(self):
-        legacy = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
-        legacy.close()
-        try:
-            connection = sqlite3.connect(legacy.name)
-            connection.execute(
-                """CREATE TABLE ai_classification (
-                    ghsa_id TEXT NOT NULL, category TEXT NOT NULL,
-                    is_match INTEGER NOT NULL, confidence REAL NOT NULL,
-                    vuln_type TEXT, reason TEXT, model TEXT, created_at REAL NOT NULL,
-                    PRIMARY KEY (ghsa_id, category)
-                )"""
-            )
-            connection.commit()
-            connection.close()
-            cache.init_db(legacy.name)
-            connection = sqlite3.connect(legacy.name)
-            columns = {
-                row[1]
-                for row in connection.execute("PRAGMA table_info(ai_classification)")
-            }
-            connection.close()
-            self.assertIn("fingerprint", columns)
-        finally:
-            for ext in ("", "-wal", "-shm"):
-                try:
-                    os.unlink(legacy.name + ext)
-                except OSError:
-                    pass
+    def test_a_record_reads_back_exactly_as_it_was_written(self):
+        """The column is json, not jsonb. jsonb stores keys shortest-first and
+        normalises whitespace; the AI verdict fingerprint and several exports
+        are built from records read back out of this table, so a reordered
+        record is a different record to them."""
+        record = {"advisory_id": "GHSA-order", "zeta": 1, "summary": "Trần — ü",
+                  "alpha": {"b": 2, "a": 1}, "mid": [3, 1, 2]}
+        cache.upsert_advisories([record])
+        got = cache.get_advisories(["GHSA-order"])["GHSA-order"]
+        self.assertEqual(list(got), list(record))
+        self.assertEqual(list(got["alpha"]), ["b", "a"])
+        with db.connection() as conn:
+            stored = conn.execute(
+                "SELECT data::text AS text FROM advisories WHERE advisory_id = %s",
+                ("GHSA-order",)).fetchone()
+        assert stored is not None
+        self.assertEqual(stored["text"], json.dumps(record, ensure_ascii=False))
 
-    def test_no_wal_shm_leftover_after_operations(self):
-        """Regression: every cache function must really close its connection.
-        With WAL mode, SQLite deletes the -wal/-shm sidecars when the last
-        connection closes; leaked connections leave them behind."""
-        rec = {"advisory_id": "GHSA-wal-test", "ghsa_id": "GHSA-wal-test", "cve_id": "CVE-2026-3", "severity": "low"}
-        cache.upsert_advisories([rec], self.db)
-        cache.get_advisory("GHSA-wal-test", self.db)
-        cache.count_advisories(self.db)
-        cache.save_classification(
-            "GHSA-wal-test", "bac",
-            {"is_match": True, "confidence": 1.0, "vuln_type": "t", "reason": "r"},
-            "PRO", self.db)
-        cache.get_classifications(["GHSA-wal-test"], "bac", self.db)
-        for ext in ["-wal", "-shm"]:
-            self.assertFalse(os.path.exists(self.db + ext),
-                             msg=f"leaked SQLite sidecar file: {self.db + ext}")
+    def test_an_unchanged_record_is_not_rewritten(self):
+        """Every search upserts every record it returns, and most come back
+        unchanged. An unconditional update wrote a new row version -- and
+        left a dead one for vacuum -- per record per search."""
+        n = ghsa.normalize(SAMPLE)
+        cache.upsert_advisories([n])
+        first = self._xmin(n["advisory_id"])
+        cache.upsert_advisories([dict(n)])
+        self.assertEqual(self._xmin(n["advisory_id"]), first, "an unchanged record was rewritten")
+        cache.upsert_advisories([{**n, "summary": "changed upstream"}])
+        self.assertNotEqual(self._xmin(n["advisory_id"]), first)
+        self.assertEqual(cache.get_advisories([n["advisory_id"]])[n["advisory_id"]]["summary"],
+                         "changed upstream")
+
+    @staticmethod
+    def _xmin(advisory_id: str) -> str:
+        """The transaction that wrote the row's current version."""
+        with db.connection() as conn:
+            row = conn.execute("SELECT xmin::text AS xmin FROM advisories "
+                               "WHERE advisory_id = %s", (advisory_id,)).fetchone()
+        assert row is not None
+        return row["xmin"]
+
+    def test_a_record_the_database_cannot_key_does_not_sink_the_batch(self):
+        """A NUL or a lone surrogate in an id failed the whole executemany,
+        so one odd upstream record cost every record of the search its copy.
+        In the body of a record either is fine, and reads back intact."""
+        records = [
+            {"advisory_id": "GHSA-good"},
+            {"advisory_id": "GHSA-nul\x00"},
+            {"advisory_id": "GHSA-half-\ud83d"},
+            {"advisory_id": "GHSA-cve", "cve_id": "CVE-2026-1\x00"},
+            {"advisory_id": "GHSA-body", "summary": "half \ud83d an emoji", "details": "a\x00b"},
+        ]
+        with self.assertLogs("modules.cache", level="WARNING") as logs:
+            cache.upsert_advisories(records)
+        self.assertTrue(any("3 advisory record(s)" in line for line in logs.output), logs.output)
+        got = cache.get_advisories(["GHSA-good", "GHSA-body"])
+        self.assertEqual(set(got), {"GHSA-good", "GHSA-body"})
+        self.assertEqual(got["GHSA-body"], records[-1])
+        self.assertEqual(cache.count_advisories(), 2)
+
+    def test_no_index_is_kept_on_a_column_no_query_uses(self):
+        """Every read of advisories is by advisory_id (the primary key) or
+        count(*). An index on cve_id served none of them and cost a write on
+        every upsert."""
+        with db.connection() as conn:
+            rows = conn.execute(
+                "SELECT indexdef FROM pg_indexes WHERE tablename = 'advisories'").fetchall()
+        self.assertTrue(rows, "precondition: the primary key index exists")
+        for row in rows:
+            self.assertNotIn("cve_id", row["indexdef"])
 
 
-
-class TestBatchedAdvisoryReads(unittest.TestCase):
-    """The classify endpoint looped over get_advisory, which opens a
-    connection and issues PRAGMA journal_mode=WAL per id -- 100 connects for
-    one request, before a single model call."""
+class TestBatchedAdvisoryReads(PgTestCase, unittest.TestCase):
+    """The classify endpoint reads up to a few hundred records back by id.
+    Against a remote database each statement is a round trip paid before the
+    first model call, so the batch has to be one statement however large."""
 
     def setUp(self):
-        self.tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
-        self.tmp.close()
-        self.db = self.tmp.name
-        cache.init_db(self.db)
+        super().setUp()
         self.records = [
             {"advisory_id": f"GHSA-{i:05d}", "cve_id": f"CVE-2026-{i}",
              "severity": "high", "summary": "s", "description": "d"}
             for i in range(120)
         ]
-        cache.upsert_advisories(self.records, path=self.db)
+        cache.upsert_advisories(self.records)
 
-    def tearDown(self):
-        for suffix in ("", "-wal", "-shm"):
-            if os.path.exists(self.db + suffix):
-                os.unlink(self.db + suffix)
-
-    def test_it_returns_the_same_rows_as_reading_one_at_a_time(self):
+    def test_it_returns_every_known_record(self):
         ids = [r["advisory_id"] for r in self.records]
-        one_by_one = {i: cache.get_advisory(i, path=self.db) for i in ids}
-        self.assertEqual(cache.get_advisories(ids, path=self.db),
-                         {k: v for k, v in one_by_one.items() if v})
+        self.assertEqual(cache.get_advisories(ids), {r["advisory_id"]: r for r in self.records})
 
-    def test_a_whole_batch_costs_one_connection_not_one_per_id(self):
-        """The loop opened a connection and issued PRAGMA journal_mode=WAL
-        per id -- 100 connects for one classify request, before a single
-        model call."""
-        ids = [r["advisory_id"] for r in self.records]
-        with mock.patch.object(cache, "_connect", wraps=cache._connect) as connect:
-            found = cache.get_advisories(ids, path=self.db)
-        self.assertEqual(len(found), len(ids))
-        self.assertEqual(connect.call_count, 1)
+    def test_a_large_batch_is_one_statement(self):
+        """The SQLite version chunked ids under a bind-parameter ceiling. The
+        ids now travel as one array parameter, so 1,620 of them -- past the
+        old 999 limit -- must still be a single SELECT."""
+        ids = [r["advisory_id"] for r in self.records] + [f"missing-{i}" for i in range(1500)]
+        with _statements_touching("FROM advisories") as statements:
+            found = cache.get_advisories(ids)
+        self.assertEqual(len(found), 120)
+        self.assertEqual(len(statements), 1, statements)
 
     def test_unknown_ids_are_simply_absent(self):
-        found = cache.get_advisories(
-            ["GHSA-00001", "GHSA-does-not-exist"], path=self.db)
+        found = cache.get_advisories(["GHSA-00001", "GHSA-does-not-exist"])
         self.assertEqual(set(found), {"GHSA-00001"})
 
     def test_an_empty_request_does_not_touch_the_database(self):
-        self.assertEqual(cache.get_advisories([], path=self.db), {})
+        with mock.patch.object(db, "pool") as pool:
+            self.assertEqual(cache.get_advisories([]), {})
+        pool.assert_not_called()
 
     def test_duplicate_ids_are_collapsed(self):
-        found = cache.get_advisories(["GHSA-00001"] * 5, path=self.db)
+        found = cache.get_advisories(["GHSA-00001"] * 5)
         self.assertEqual(list(found), ["GHSA-00001"])
 
-    def test_a_batch_larger_than_the_sqlite_parameter_limit_works(self):
-        """The chunking itself, not just that a big batch returns.
-
-        The old version used 1,620 ids and asserted only the result. That
-        limit was 999 until SQLite 3.32 (2020) and is 32766 here, so the
-        whole batch fit in one statement and removing the chunk loop left
-        this green -- a test named for a limit it never reached.
-        """
-        ids = [f"GHSA-{i:05d}" for i in range(120)] + [f"missing-{i}" for i in range(1500)]
-
-        selects = []
-        real_db = cache._db
-
-        # set_trace_callback, not a patched Connection.execute:
-        # sqlite3.Connection is an immutable type and its methods cannot be
-        # replaced.
-        @contextlib.contextmanager
-        def tracing_db(path):
-            with real_db(path) as conn:
-                conn.set_trace_callback(
-                    lambda sql: selects.append(sql.count("?"))
-                    if "FROM advisories" in sql and " IN (" in sql else None)
-                try:
-                    yield conn
-                finally:
-                    conn.set_trace_callback(None)
-
-        with mock.patch.object(cache, "_db", tracing_db):
-            found = cache.get_advisories(ids, path=self.db)
-
-        self.assertEqual(len(found), 120)
-        self.assertGreater(len(selects), 1,
-                           "1620 ids were sent in one statement; the chunking is gone")
-        self.assertTrue(all(n <= 999 for n in selects),
-                        f"a chunk exceeded the oldest supported limit: {selects}")
-
     def test_one_unreadable_row_does_not_sink_the_batch(self):
-        with sqlite3.connect(self.db) as conn:
-            conn.execute("UPDATE advisories SET data='{not json' "
-                         "WHERE advisory_id='GHSA-00002'")
-        found = cache.get_advisories(
-            ["GHSA-00001", "GHSA-00002", "GHSA-00003"], path=self.db)
+        """json NOT NULL still admits a value that is not an object -- a JSON
+        string, an array, a JSON null -- and nothing downstream can use one."""
+        with db.connection() as conn:
+            conn.execute("UPDATE advisories SET data = '\"not a record\"' "
+                         "WHERE advisory_id = 'GHSA-00002'")
+            conn.execute("UPDATE advisories SET data = 'null' "
+                         "WHERE advisory_id = 'GHSA-00004'")
+        found = cache.get_advisories(["GHSA-00001", "GHSA-00002", "GHSA-00003", "GHSA-00004"])
         self.assertEqual(set(found), {"GHSA-00001", "GHSA-00003"})
 
 
-class TestMigrationsFailLoudly(unittest.TestCase):
-    """A migration that fails must not be recorded as applied.
+class TestClassifications(PgTestCase, unittest.TestCase):
+    def test_roundtrip(self):
+        cache.save_classification("GHSA-xxxx", "bac", VERDICT, "PRO")
+        got = cache.get_classifications(["GHSA-xxxx"], "bac")
+        self.assertEqual(got, {"GHSA-xxxx": {**VERDICT, "model": "PRO", "cached": True}})
+        self.assertEqual(cache.get_classifications(["GHSA-xxxx"], "sqli"), {})
 
-    Every OperationalError was swallowed and the version stamped anyway, so a
-    migration that failed for a real reason -- v4's json_set() on a SQLite
-    build without JSON1, say -- was marked done and never retried. The defect
-    it exists to repair then persisted forever, silently.
-    """
+    def test_saving_again_replaces_the_verdict(self):
+        cache.save_classification("GHSA-xxxx", "bac", VERDICT, "PRO", fingerprint="v1")
+        cache.save_classification("GHSA-xxxx", "bac",
+                                  {**VERDICT, "is_match": False, "confidence": 0.2},
+                                  "PRO-2", fingerprint="v2")
+        got = cache.get_classifications(["GHSA-xxxx"], "bac",
+                                        expected_fingerprints={"GHSA-xxxx": "v2"})
+        self.assertFalse(got["GHSA-xxxx"]["is_match"])
+        self.assertEqual(got["GHSA-xxxx"]["model"], "PRO-2")
+
+    def test_fingerprint_invalidates_a_stale_verdict(self):
+        """A verdict computed for a different prompt, model or record is not
+        an answer to this question, and re-using it is a wrong answer for free."""
+        gid = "GHSA-fingerprint"
+        cache.save_classification(gid, "bac", VERDICT, "PRO", fingerprint="fingerprint-v1")
+        cache.save_classification("GHSA-unprinted", "bac", VERDICT, "PRO")
+        self.assertIn(gid, cache.get_classifications(
+            [gid], "bac", expected_fingerprints={gid: "fingerprint-v1"}))
+        self.assertEqual(cache.get_classifications(
+            [gid], "bac", expected_fingerprints={gid: "fingerprint-v2"}), {})
+        # An id the caller has no expectation for is a miss, not a free pass;
+        # nor does a row saved without a fingerprint match anything.
+        self.assertEqual(cache.get_classifications(
+            [gid, "GHSA-unprinted"], "bac",
+            expected_fingerprints={"GHSA-unprinted": "fingerprint-v1"}), {})
+
+    def test_an_empty_request_does_not_touch_the_database(self):
+        with mock.patch.object(db, "pool") as pool:
+            self.assertEqual(cache.get_classifications([], "bac"), {})
+            self.assertEqual(cache.get_cached_verdicts(["GHSA-x"], []), {})
+        pool.assert_not_called()
+
+
+class TestCachedVerdictsAcrossCategories(PgTestCase, unittest.TestCase):
+    """A search over every bug class asks about 29 categories. One query per
+    category was 29 round trips to a remote database before results render."""
+
+    CATEGORIES = ("bac", "sqli", "xss", "ssrf", "rce")
 
     def setUp(self):
-        self.tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
-        self.tmp.close()
-        self.db = self.tmp.name
+        super().setUp()
+        for category in self.CATEGORIES[:-1]:      # rce has no rows on purpose
+            for gid in ("GHSA-1", "GHSA-2"):
+                cache.save_classification(gid, category, VERDICT, "PRO",
+                                          fingerprint=f"{category}:{gid}")
 
-    def tearDown(self):
-        for suffix in ("", "-wal", "-shm"):
-            if os.path.exists(self.db + suffix):
-                os.unlink(self.db + suffix)
+    def test_every_category_is_one_statement(self):
+        with _statements_touching("FROM ai_classifications") as statements:
+            got = cache.get_cached_verdicts(["GHSA-1", "GHSA-2"], list(self.CATEGORIES))
+        self.assertEqual(len(statements), 1, statements)
+        self.assertEqual(set(got["bac"]), {"GHSA-1", "GHSA-2"})
+        # Every requested category has an entry, so callers can index it.
+        self.assertEqual(got["rce"], {})
 
-    def _versions(self):
-        with sqlite3.connect(self.db) as conn:
-            return [r[0] for r in conn.execute("SELECT version FROM schema_version")]
+    def test_fingerprints_are_checked_per_category(self):
+        """The same advisory has a different fingerprint per category: the
+        prompt differs. One category's fingerprint must not validate another's."""
+        got = cache.get_cached_verdicts(
+            ["GHSA-1"], ["bac", "sqli"],
+            expected_fingerprints={"bac": {"GHSA-1": "bac:GHSA-1"},
+                                   "sqli": {"GHSA-1": "bac:GHSA-1"}})
+        self.assertEqual(set(got["bac"]), {"GHSA-1"})
+        self.assertEqual(got["sqli"], {})
 
-    def test_a_clean_run_records_every_migration(self):
-        cache.init_db(self.db)
-        self.assertEqual(sorted(self._versions()),
-                         [v for v, _ in cache._MIGRATIONS])
-
-    def test_no_index_is_created_for_a_column_no_query_uses(self):
-        """Every read of advisories is `WHERE advisory_id = ?` (the primary
-        key) or COUNT(*). An index on cve_id served none of them and cost a
-        write on every upsert."""
-        cache.init_db(self.db)
-        indexed = set()
-        with sqlite3.connect(self.db) as conn:
-            for row in conn.execute("PRAGMA index_list('advisories')").fetchall():
-                for info in conn.execute(f"PRAGMA index_info('{row[1]}')"):
-                    indexed.add(info[2])
-        self.assertNotIn("cve_id", indexed)
-
-    def test_rerunning_is_idempotent(self):
-        cache.init_db(self.db)
-        before = sorted(self._versions())
-        cache.init_db(self.db)
-        self.assertEqual(sorted(self._versions()), before)
-
-    def test_a_real_failure_is_raised_and_the_version_is_not_stamped(self):
-        broken = [*cache._MIGRATIONS,
-                  (99, "UPDATE advisories SET data = no_such_function(data)")]
-        with mock.patch.object(cache, "_MIGRATIONS", broken):
-            with self.assertRaises(sqlite3.OperationalError):
-                cache.init_db(self.db)
-        self.assertNotIn(99, self._versions())
-
-    def test_a_failed_migration_is_retried_on_the_next_start(self):
-        """The whole point: the version must stay un-stamped so a fixed
-        environment re-runs it."""
-        broken = [*cache._MIGRATIONS,
-                  (99, "UPDATE advisories SET data = no_such_function(data)")]
-        with mock.patch.object(cache, "_MIGRATIONS", broken):
-            with self.assertRaises(sqlite3.OperationalError):
-                cache.init_db(self.db)
-        repaired = [*cache._MIGRATIONS,
-                    (99, "ALTER TABLE advisories ADD COLUMN repaired INTEGER")]
-        with mock.patch.object(cache, "_MIGRATIONS", repaired):
-            cache.init_db(self.db)
-        self.assertIn(99, self._versions())
-
-    def test_benign_rerun_errors_are_still_tolerated(self):
-        for message in ("duplicate column name: fingerprint",
-                        "table jobs already exists",
-                        "no such column: ghsa_id"):
-            self.assertTrue(cache._is_benign_migration_error(message), message)
-        self.assertFalse(
-            cache._is_benign_migration_error("no such function: json_set"))
+    def test_the_single_category_wrapper_agrees(self):
+        expected = {"GHSA-1": "xss:GHSA-1", "GHSA-2": "stale"}
+        self.assertEqual(
+            cache.get_classifications(["GHSA-1", "GHSA-2"], "xss",
+                                      expected_fingerprints=expected),
+            cache.get_cached_verdicts(["GHSA-1", "GHSA-2"], ["xss"],
+                                      expected_fingerprints={"xss": expected})["xss"])
 
 
 if __name__ == "__main__":

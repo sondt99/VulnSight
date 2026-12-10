@@ -30,6 +30,9 @@ class TestDotenvIsLoadedBeforeConstants(unittest.TestCase):
     not exist.
     """
 
+    # A placeholder host that cannot resolve: nothing here may connect.
+    DSN = "postgresql://vs:pw@db.example.invalid:5432/vulnsight"
+
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
@@ -39,13 +42,12 @@ class TestDotenvIsLoadedBeforeConstants(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def _probe(self, dotenv: str, expression: str) -> str:
+    def _probe(self, dotenv: str, expression: str,
+               prelude: str = "from modules import ai_classifier, cache, config") -> str:
         with open(os.path.join(self.tmp, ".env"), "w", encoding="utf-8") as fh:
             fh.write(dotenv)
         result = subprocess.run(
-            [sys.executable, "-c",
-             "from modules import ai_classifier, cache, config\n"
-             f"print({expression})"],
+            [sys.executable, "-c", f"{prelude}\nprint({expression})"],
             cwd=self.tmp, capture_output=True, text=True,
             # A clean environment, so only the .env can be responsible.
             env={"PATH": os.environ.get("PATH", ""), "PYTHONPATH": self.tmp},
@@ -64,27 +66,36 @@ class TestDotenvIsLoadedBeforeConstants(unittest.TestCase):
             with self.subTest(setting=dotenv.strip()):
                 self.assertEqual(self._probe(dotenv, expression), expected)
 
-    def test_data_dir_and_db_path_follow_the_dotenv(self):
-        target = os.path.join(self.tmp, "elsewhere")
+    def test_the_database_url_comes_from_the_dotenv(self):
+        """DATABASE_URL usually exists only in .env. db.py imports config so
+        the file is loaded before anything asks which database to use, even
+        when db is the first module imported."""
         self.assertEqual(
-            self._probe(f"VULNSIGHT_DATA_DIR={target}\n", "config.DATA_DIR"),
-            target,
-        )
-        self.assertEqual(
-            self._probe(f"VULNSIGHT_DATA_DIR={target}\n", "cache.DB_PATH"),
-            os.path.join(target, "advisories.db"),
+            self._probe(f"DATABASE_URL={self.DSN}\n", "db.database_url()",
+                        prelude="from modules import db"),
+            self.DSN,
         )
 
-    def test_the_cooldown_file_follows_the_dotenv_too(self):
-        """COOLDOWN_PATH was derived from BASE_DIR, the one piece of state
-        VULNSIGHT_DATA_DIR did not relocate: in Docker it was written to /app
-        and lost on every container replacement, re-learning which keys are
-        spent by paying for a request on each one."""
-        target = os.path.join(self.tmp, "elsewhere")
+    def test_a_test_run_never_sees_the_dotenv_database(self):
+        """The .env DATABASE_URL is usually production, and load_dotenv runs
+        at import, before any test can intervene. Under a runner db.py must
+        ignore it, or one suite run truncates the production tables."""
         self.assertEqual(
-            self._probe(f"VULNSIGHT_DATA_DIR={target}\n",
-                        "ai_classifier.COOLDOWN_PATH"),
-            os.path.join(target, ".ai_key_cooldown.json"),
+            self._probe(f"DATABASE_URL={self.DSN}\n", "repr(db.database_url())",
+                        prelude="import unittest\nfrom modules import db"),
+            "''",
+        )
+
+    def test_the_app_import_chain_does_not_look_like_a_test_run(self):
+        """The guard above keys off `unittest` being imported. A dependency
+        that imports it at module load would make production silently ignore
+        DATABASE_URL and refuse to start with "not set"."""
+        shutil.copy(os.path.join(ROOT, "app.py"), self.tmp)
+        self.assertEqual(
+            self._probe(f"DATABASE_URL={self.DSN}\n",
+                        "'unittest' in sys.modules or 'pytest' in sys.modules",
+                        prelude="import sys\nimport app\nfrom modules import admin"),
+            "False",
         )
 
     def test_a_real_environment_variable_still_wins(self):
@@ -121,7 +132,6 @@ class TestLoadDotenvParsing(unittest.TestCase):
     def test_a_missing_file_is_not_an_error(self):
         """Running without a .env is the normal case, not a failure."""
         config.load_dotenv("/nonexistent/.env")   # must not raise
-
 
 
 class TestDotenvQuirks(unittest.TestCase):

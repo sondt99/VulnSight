@@ -5,8 +5,6 @@ from __future__ import annotations
 import os
 
 # Project root (one level above the modules/ package): .env lives here.
-# advisories.db and osv_cache/ default to the same directory; Docker sets
-# VULNSIGHT_DATA_DIR so they persist on a volume instead.
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -38,8 +36,7 @@ def load_dotenv(path: str | None = None) -> None:
 # Loaded here, at import, rather than left to the application entry point.
 #
 # Several modules derive a constant from the environment while *they* are being
-# imported — cache.DB_PATH, osv_client.CACHE_DIR, ai_classifier's timeout,
-# max-tokens and thinking flags. app.py imported those modules and only then
+# imported — ai_classifier's timeout, max-tokens and thinking flags. app.py imported those modules and only then
 # called load_dotenv(), so every one of those constants was computed against an
 # environment the .env had not reached yet. Verified before this change, with
 # `AI_THINKING=on` and `AI_CLASSIFY_TIMEOUT=999` in .env: the variables were set
@@ -53,8 +50,6 @@ def load_dotenv(path: str | None = None) -> None:
 # load_dotenv uses setdefault, so a real environment variable still wins and
 # calling it again later is harmless.
 load_dotenv()
-
-DATA_DIR = os.path.abspath(os.environ.get("VULNSIGHT_DATA_DIR") or BASE_DIR)
 
 
 # --- AI cost limits -------------------------------------------------------
