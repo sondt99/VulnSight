@@ -180,14 +180,16 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
         "test_frontend_unit",
     ),
     (
-        # Both halves: either one alone still hides the secret on reopen.
+        # The forgetting itself, not its two call sites: deleting both
+        # calls left the helper unused, and eslint refused the build before
+        # any test ran, so the revert was never measured.
         "reopening the tokens dialog shows the last secret again",
         [("frontend/src/access.ts",
-          "    forgetSecret();\n    dialog.showModal();",
-          "    dialog.showModal();"),
-         ("frontend/src/access.ts",
-          "  dialog.addEventListener('close', forgetSecret);\n",
-          "")],
+          "  const forgetSecret = (): void => {\n"
+          "    minted.hidden = true;\n"
+          "    for (const element of shown) element.textContent = '';\n"
+          "  };",
+          "  const forgetSecret = (): void => {};")],
         "test_ui_e2e",
     ),
 ]
