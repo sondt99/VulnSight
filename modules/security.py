@@ -56,12 +56,24 @@ def configured_host(value: str) -> str:
     return host if ok else ""
 
 
+#: Vercel sets these on every function to the deployment's own domains: the
+#: project's production domain, the branch's, and the one this deployment was
+#: built under. They come from the platform, not from a request, so they are
+#: as trustworthy as VULNSIGHT_PUBLIC_HOST -- and without them a fresh Vercel
+#: deploy refused its own sign-in form as cross-origin.
+VERCEL_HOST_VARS = ("VERCEL_PROJECT_PRODUCTION_URL", "VERCEL_BRANCH_URL", "VERCEL_URL")
+
+
 def public_hosts_from_env() -> list[str]:
-    raw = os.environ.get("VULNSIGHT_PUBLIC_HOST", "")
+    """Host names the CSRF check accepts besides loopback and the server's
+    literal IP: VULNSIGHT_PUBLIC_HOST, and on Vercel the deployment's own."""
+    parts = os.environ.get("VULNSIGHT_PUBLIC_HOST", "").split(",")
+    if os.environ.get("VERCEL") == "1":
+        parts += [os.environ.get(name, "") for name in VERCEL_HOST_VARS]
     hosts: list[str] = []
-    for part in raw.split(","):
+    for part in parts:
         host = configured_host(part)
-        if host:
+        if host and host not in hosts:
             hosts.append(host)
     return hosts
 

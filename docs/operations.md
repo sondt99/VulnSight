@@ -24,7 +24,8 @@ Before you widen it:
   proxy does not send that header, set `VULNSIGHT_SECURE_COOKIES=1`.
 - **Set `VULNSIGHT_PUBLIC_HOST`** to the name browsers use. The CSRF check
   accepts loopback and the server's literal IP on its own; any other name is
-  refused as cross-origin — the sign-in form included.
+  refused as cross-origin — the sign-in form included. On Vercel the
+  deployment's own domains are accepted without it (see [Vercel](#vercel)).
 - **There are no roles.** Every account can search and spend AI budget.
   Accounts, AI keys and API tokens are managed only from the command line,
   by someone who can reach the database.
@@ -196,7 +197,7 @@ Set these in the project's Environment Variables, then redeploy:
 | `VULNSIGHT_SECRET_KEY` | the key the AI keys in the database were stored under |
 | `VULNSIGHT_TRUST_PROXY` | `1`. Vercel replaces `X-Forwarded-For` with the visitor's address; without this every visitor shares one rate-limit bucket, and ten mistyped passwords lock everyone out for five minutes |
 | `VULNSIGHT_SECURE_COOKIES` | `1`. Vercel serves only HTTPS |
-| `VULNSIGHT_PUBLIC_HOST` | your own domain, if you add one |
+| `VULNSIGHT_PUBLIC_HOST` | only for a domain of your own. The deployment's own `.vercel.app` names are accepted without it: the app reads them from `VERCEL_PROJECT_PRODUCTION_URL`, `VERCEL_BRANCH_URL` and `VERCEL_URL`, which Vercel sets while **Automatically expose System Environment Variables** is on (the default). With neither, the sign-in form is refused as cross-origin |
 
 The first request after a deploy applies any pending migration, as every
 start does.

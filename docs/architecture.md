@@ -43,7 +43,7 @@ modules/
   jobs.py                  459   submit/poll queue for slow searches; in-flight heartbeat
   ai_classifier.py        1352   provider client, prompt, verdict cache, key rotation
   openapi.py               666   the OpenAPI description of /api/v1
-  security.py              357   CSRF origin check, bearer-token parsing, shared rate limiter
+  security.py              369   CSRF origin check, bearer-token parsing, shared rate limiter
 templates/index.html       307   page shell -- HTML and Jinja; server data arrives in window.BOOT
 templates/login.html        45   the sign-in form
 frontend/
