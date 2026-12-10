@@ -150,10 +150,11 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
         "the picker goes back to asking the DOM per option",
         [("frontend/src/main.ts",
           "    const classKeys = new Set(selectedClassKeys());\n"
-          "    list.innerHTML = comboMatches.map((entry, i) => comboOptionHtml(\n"
-          "      entry, i, i === comboActive, isPicked(entry, classKeys),",
-          "    list.innerHTML = comboMatches.map((entry, i) => comboOptionHtml(\n"
-          "      entry, i, i === comboActive, isPicked(entry, new Set(selectedClassKeys())),")],
+          "    let index = 0;\n",
+          "    let index = 0;\n"),
+         ("frontend/src/main.ts",
+          "isPicked(entry, classKeys),",
+          "isPicked(entry, new Set(selectedClassKeys())),")],
         "test_cleanup_stays_clean",
     ),
     (

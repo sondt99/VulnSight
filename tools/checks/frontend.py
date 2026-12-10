@@ -158,10 +158,10 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
     ),
     (
         "an empty listbox row stops being presentational",
-        [("frontend/src/main.ts",
-          'list.innerHTML = `<li class="combo-empty" role="presentation">',
-          'list.innerHTML = `<li class="combo-empty">')],
-        "test_ui_e2e",
+        [("frontend/src/render.ts",
+          '  return `<li class="combo-empty" role="presentation">',
+          '  return `<li class="combo-empty">')],
+        "test_frontend_unit",
     ),
     (
         "toasts stop sharing one live region",

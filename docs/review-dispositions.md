@@ -438,7 +438,7 @@ codebase and the test module that now refuses to let it back in.
 | two spellings of the same pill radius come back | `tests/test_frontend_js.py` |
 | esc stops coercing its argument | `tests/test_frontend_unit.py` |
 | Enter commits an option nothing highlighted | `tests/test_ui_e2e.py` |
-| an empty listbox row stops being presentational | `tests/test_ui_e2e.py` |
+| an empty listbox row stops being presentational | `tests/test_frontend_unit.py` |
 | toasts stop sharing one live region | `tests/test_ui_e2e.py` |
 
 ### Removals, extractions and caches (property-asserted) (16)
