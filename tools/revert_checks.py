@@ -29,7 +29,15 @@ back to the old behaviour.
 
     python3 tools/revert_checks.py              # all checks
     python3 tools/revert_checks.py cooldown     # only matching labels
+    python3 tools/revert_checks.py --jobs=8     # eight checks at a time
     python3 tools/revert_checks.py --in-place   # edit the checkout (unsafe)
+
+A pass is one test-module run per check -- 257 of them -- so run serially it
+takes about an hour. --jobs=N gives each of N workers its own copy of the
+tree and a share of the queue, and runs the per-module baselines N at a time
+first. Every suite already brings its own database (tests/pgtest.py makes
+one per process), so nothing is shared between workers but the checks list.
+--in-place always runs one at a time: there is only one checkout to edit.
 
 Exit status is 0 only when every revert is caught.
 
@@ -52,7 +60,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 # The interpreter already running this harness, not one resolved inside the
@@ -174,7 +184,60 @@ def suite_is_green(module: str, cwd: pathlib.Path) -> bool:
     return "\nOK" in proc.stderr
 
 
-def run_checks(checks, tree: pathlib.Path):
+def _baselines(modules: list[str], tree: pathlib.Path, jobs: int) -> dict[str, bool]:
+    """Each module run once unpatched, up to *jobs* at a time.
+
+    In parallel, each run gets its own copy of the tree. A suite is not
+    read-only on the tree it runs in: test_cleanup_stays_clean runs this
+    harness and edits files in its cwd while it does, so a test_jobs
+    baseline sharing that tree was measured against a half-edited checkout
+    and came back red -- and every check routed to it was scored BASELINE
+    RED by a run that measured nothing.
+    """
+    if jobs <= 1 or len(modules) <= 1:
+        return {module: suite_is_green(module, tree) for module in modules}
+
+    def measure(module: str) -> bool:
+        own = sandbox(tree)
+        try:
+            return suite_is_green(module, own)
+        finally:
+            shutil.rmtree(own.parent, ignore_errors=True)
+
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        return dict(zip(modules, pool.map(measure, modules)))
+
+
+def _run_one(check, tree: pathlib.Path, baseline: dict[str, bool],
+             unrestored: list[str]) -> tuple[str, str, str]:
+    """Apply one revert in *tree*, run its module, restore, and score it."""
+    label, edits, module = check
+    if not baseline[module]:
+        return (label, "BASELINE RED", module)
+    originals = {path: (tree / path).read_text(encoding="utf-8")
+                 for path, _, _ in edits}
+    if any(find not in originals[path] for path, find, _ in edits):
+        return (label, "ANCHOR MISSING", module)
+    try:
+        # Each anchor is re-checked against the text as it now stands, not
+        # against the original: if edit 1 consumed or altered edit 2's
+        # anchor, `str.replace` returned the string unchanged and nothing
+        # said so -- a half-applied revert scored as a pass.
+        patched, stale = apply_edits(originals, edits)
+        if stale is not None:
+            return (label, "ANCHOR MISSING", module)
+        for path, text in patched.items():
+            (tree / path).write_text(text, encoding="utf-8")
+        green = suite_is_green(module, tree)
+    finally:
+        for path, text in originals.items():
+            (tree / path).write_text(text, encoding="utf-8")
+            if (tree / path).read_text(encoding="utf-8") != text:
+                unrestored.append(f"{path} (after: {label})")
+    return (label, "NOT CAUGHT" if green else "caught", module)
+
+
+def run_checks(checks, tree: pathlib.Path, jobs: int = 1):
     """Apply each revert in *tree*, run its module, restore, record.
 
     Each module is run once *unpatched* first. Without that the harness
@@ -185,53 +248,59 @@ def run_checks(checks, tree: pathlib.Path):
     replacement text breaks an import does the same thing: every test in the
     module errors, the suite is red, and the harness calls it a pass.
     """
-    results: list[tuple[str, str, str]] = []
     unrestored: list[str] = []
-    baseline: dict[str, bool] = {}
+    modules = list(dict.fromkeys(module for _, _, module in checks))
+    baseline = _baselines(modules, tree, jobs)
 
-    for label, edits, module in checks:
-        if module not in baseline:
-            baseline[module] = suite_is_green(module, tree)
-        if not baseline[module]:
-            results.append((label, "BASELINE RED", module))
-            continue
-        originals = {path: (tree / path).read_text(encoding="utf-8")
-                     for path, _, _ in edits}
-        if any(find not in originals[path] for path, find, _ in edits):
-            results.append((label, "ANCHOR MISSING", module))
-            continue
+    if jobs <= 1 or len(checks) <= 1:
+        return [_run_one(c, tree, baseline, unrestored) for c in checks], unrestored
 
+    # One private copy of *tree* per worker: a revert edits files, and two
+    # reverts in one tree would each be measured with the other applied.
+    # Results are kept by index, so the report reads in the checks' order.
+    results: list[tuple[str, str, str] | None] = [None] * len(checks)
+    queue = iter(range(len(checks)))
+    lock = threading.Lock()
+
+    def worker() -> None:
+        own = sandbox(tree)
         try:
-            # Each anchor is re-checked against the text as it now stands,
-            # not against the original.
-            #
-            # The pre-check above reads `originals` while the replacements
-            # below apply cumulatively, so if edit 1 consumed or altered
-            # edit 2's anchor, `str.replace` returned the string unchanged
-            # and nothing said so -- a half-applied revert scored as a
-            # pass. tools/checks/__init__.py warns about exactly that
-            # consequence ("reverting either alone leaves the behaviour
-            # correct and the check reports a false pass") and nothing
-            # enforced it. Several checks have two edits on one file.
-            patched, stale = apply_edits(originals, edits)
-            if stale is not None:
-                results.append((label, "ANCHOR MISSING", module))
-                continue
-            for path, text in patched.items():
-                (tree / path).write_text(text, encoding="utf-8")
-            green = suite_is_green(module, tree)
+            while True:
+                with lock:
+                    index = next(queue, None)
+                if index is None:
+                    return
+                results[index] = _run_one(checks[index], own, baseline, unrestored)
         finally:
-            for path, text in originals.items():
-                (tree / path).write_text(text, encoding="utf-8")
-                if (tree / path).read_text(encoding="utf-8") != text:
-                    unrestored.append(f"{path} (after: {label})")
-        results.append((label, "NOT CAUGHT" if green else "caught", module))
+            shutil.rmtree(own.parent, ignore_errors=True)
 
-    return results, unrestored
+    threads = [threading.Thread(target=worker, name=f"revert-{n}")
+               for n in range(min(jobs, len(checks)))]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    missing = [checks[i][0] for i, r in enumerate(results) if r is None]
+    if missing:
+        raise RuntimeError(f"no result recorded for: {', '.join(missing)}")
+    return [r for r in results if r is not None], unrestored
+
+
+def _jobs(argv: list[str]) -> int:
+    for arg in argv:
+        if arg.startswith("--jobs="):
+            value = arg.split("=", 1)[1]
+            if value == "auto":
+                return max(1, min(8, (os.cpu_count() or 2) // 2))
+            if value.isdigit() and int(value) >= 1:
+                return int(value)
+            raise SystemExit(f"--jobs takes a positive integer or 'auto', not {value!r}")
+    return 1
 
 
 def main(argv: list[str]) -> int:
     in_place = "--in-place" in argv
+    jobs = 1 if in_place else _jobs(argv)
     wanted = [a.lower() for a in argv[1:] if not a.startswith("--")]
     checks = [c for c in CHECKS
               if not wanted or any(w in c[0].lower() for w in wanted)]
@@ -250,8 +319,9 @@ def main(argv: list[str]) -> int:
         print(f"running in {tree}")
 
     results_are_partial = len(checks) != len(CHECKS)
+    started = time.monotonic()
     try:
-        results, unrestored = run_checks(checks, tree)
+        results, unrestored = run_checks(checks, tree, jobs=jobs)
     finally:
         if throwaway is not None:
             shutil.rmtree(throwaway, ignore_errors=True)
@@ -261,7 +331,8 @@ def main(argv: list[str]) -> int:
     for label, status, module in results:
         tail = "" if status == "caught" else f"   <-- {module}"
         print(f"  {label:<{width}}  {status}{tail}")
-    print(f"\n{caught}/{len(results)} reverts caught by the suite")
+    print(f"\n{caught}/{len(results)} reverts caught by the suite"
+          f" ({time.monotonic() - started:.0f}s, {jobs} at a time)")
 
     # Published so docs/review-dispositions.md can quote a measurement
     # instead of an assertion. sync_check_counts.py used to write

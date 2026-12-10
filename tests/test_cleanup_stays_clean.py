@@ -27,6 +27,7 @@ import secrets
 import shutil
 import sys
 import tempfile
+import threading
 import textwrap
 import unittest
 from unittest import mock
@@ -601,6 +602,58 @@ class TestTheHarnessCannotReportAnUnmeasuredPass(unittest.TestCase):
         self.assertEqual([s for _, s, _ in results], ["caught"] * 3)
         self.assertEqual(seen.count("test_subject"), 4,
                          "expected 1 baseline run plus 3 patched runs")
+
+    def test_parallel_workers_never_see_each_others_reverts(self):
+        """--jobs gives each worker a private copy of the tree. Sharing one,
+        two reverts would each be measured with the other applied, and a
+        check could be scored by the wrong edit."""
+        from tools import revert_checks
+
+        tree = self._toy_tree()
+        seen_values: dict[str, str] = {}
+
+        def green(module, run_tree):
+            text = (run_tree / "subject.py").read_text(encoding="utf-8")
+            if text == "VALUE = 1\n":
+                return True                         # a baseline, or restored
+            seen_values[module] = text
+            return False                            # the revert is caught
+
+        checks = [(f"check {n}", [("subject.py", "VALUE = 1", f"VALUE = {n + 2}")],
+                   f"test_subject_{n}") for n in range(6)]
+        with mock.patch.object(revert_checks, "suite_is_green", green):
+            results, unrestored = revert_checks.run_checks(checks, tree, jobs=3)
+        self.assertEqual([label for label, _, _ in results], [c[0] for c in checks],
+                         "results must come back in the checks' order")
+        self.assertEqual([s for _, s, _ in results], ["caught"] * 6)
+        # Each module saw exactly its own revert, never another check's.
+        self.assertEqual(seen_values, {f"test_subject_{n}": f"VALUE = {n + 2}\n"
+                                       for n in range(6)})
+        self.assertEqual(unrestored, [])
+        self.assertEqual((tree / "subject.py").read_text(encoding="utf-8"), "VALUE = 1\n",
+                         "the caller's tree must be untouched in parallel mode")
+
+    def test_parallel_baselines_each_get_their_own_tree(self):
+        """A suite can edit the tree it runs in (test_cleanup_stays_clean
+        runs this harness inside its cwd). Baselines sharing one tree were
+        measured against each other's half-edited files and came back red."""
+        from tools import revert_checks
+
+        tree = self._toy_tree()
+        trees: list[pathlib.Path] = []
+        lock = threading.Lock()
+
+        def green(module, run_tree):
+            with lock:
+                trees.append(run_tree)
+            return True
+
+        modules = [f"test_m{n}" for n in range(4)]
+        with mock.patch.object(revert_checks, "suite_is_green", green):
+            baseline = revert_checks._baselines(modules, tree, jobs=4)
+        self.assertEqual(baseline, dict.fromkeys(modules, True))
+        self.assertEqual(len(set(trees)), 4, "every parallel baseline needs its own copy")
+        self.assertNotIn(tree, trees)
 
     def test_the_sandbox_copy_leaves_the_operators_credentials_behind(self):
         """copytree preserved the 0600 mode, so this was never a
