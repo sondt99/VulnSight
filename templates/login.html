@@ -3,45 +3,43 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#15181d">
+  <meta name="theme-color" content="#f3f5f7">
   <meta name="robots" content="noindex">
   <title>Sign in — VulnSight</title>
   <link rel="icon" href="{{ url_for('static', filename='favicon.svg') }}" type="image/svg+xml">
+  <link rel="preload" href="{{ url_for('static', filename='fonts/source-serif-4-latin-opsz-normal.woff2') }}" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
   <script nonce="{{ csp_nonce }}">
-    (function() {
+    (function () {
       var saved = null;
       try { saved = localStorage.getItem('theme'); } catch (_) { saved = null; }
-      if (saved === 'light' || saved === 'dark') {
-        document.documentElement.dataset.theme = saved;
-      }
+      if (saved === 'light' || saved === 'dark') document.documentElement.dataset.theme = saved;
     })();
   </script>
 </head>
-<body class="login-page">
-  <main class="login-shell">
-    <form class="login-card" method="post" action="{{ url_for('login') }}" novalidate>
-      <div class="login-brand">
-        <span class="logo" aria-hidden="true">VS</span>
-        <span class="brand-copy">
-          <span class="brand-name">VulnSight</span>
-          <span class="brand-sub">Advisory search by CWE</span>
-        </span>
-      </div>
-      <h1 class="login-title">Sign in</h1>
-      {% if error %}
-      <p class="login-error" role="alert">{{ error }}</p>
-      {% endif %}
-      <input type="hidden" name="next" value="{{ next_url }}">
-      <label for="login-email">Email</label>
-      <input id="login-email" name="email" type="email" autocomplete="username"
-             autocapitalize="none" spellcheck="false" required value="{{ email }}"
-             {% if not email %}autofocus{% endif %}>
-      <label for="login-password">Password</label>
-      <input id="login-password" name="password" type="password"
-             autocomplete="current-password" required {% if email %}autofocus{% endif %}>
-      <button type="submit">Sign in</button>
-    </form>
+<body>
+  <main class="grid min-h-dvh place-items-center px-4 py-10">
+    <div class="w-full max-w-sm">
+      <p class="font-serif text-display tracking-tight">VulnSight</p>
+      <p class="mt-1 text-muted">Advisories, searched by bug class.</p>
+
+      <form class="mt-8 rounded-md border border-rule bg-panel p-6" method="post" action="{{ url_for('login') }}" novalidate>
+        <h1 class="font-serif text-heading">Sign in</h1>
+        {% if error %}
+        <p class="notice mt-4" role="alert">{{ error }}</p>
+        {% endif %}
+        <input type="hidden" name="next" value="{{ next_url }}">
+        <label class="field-label mt-5" for="login-email">Email</label>
+        <input class="input" id="login-email" name="email" type="email" autocomplete="username"
+               autocapitalize="none" spellcheck="false" required value="{{ email }}"
+               {% if not email %}autofocus{% endif %}>
+        <label class="field-label mt-4" for="login-password">Password</label>
+        <input class="input" id="login-password" name="password" type="password"
+               autocomplete="current-password" required {% if email %}autofocus{% endif %}>
+        <button class="btn btn-primary mt-6 w-full" type="submit">Sign in</button>
+      </form>
+      <p class="mt-4 text-meta text-muted">No account? An operator creates one with <code>python -m modules.admin user add</code>.</p>
+    </div>
   </main>
 </body>
 </html>

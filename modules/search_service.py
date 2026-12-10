@@ -783,16 +783,6 @@ def run_search(q: SearchQuery) -> SearchOutcome:
         # throwing that away meant the pool was cut to max_results by
         # *published* and only then re-sorted by the field asked for.
         ghsa_sort = q.sort if q.sort in ("published", "updated", "cve_id") else "published"
-        if ghsa_sort != q.sort:
-            # The remaining case is the EPSS sorts, which no source can
-            # order upstream. The candidate set is therefore the newest N by
-            # publication, re-ranked locally -- so a 2021 CVE with EPSS 0.97
-            # is never a candidate. Saying so is the honest minimum; the
-            # alternative is fetching the whole corpus.
-            warnings.append(
-                f"GHSA cannot sort by {q.sort}, so these results are the "
-                f"newest {q.max_results} by publication, re-ranked locally. "
-                f"An older advisory with a higher score may be missing.")
         params = ghsa.SearchParams(
             ecosystem=q.ecosystem, cwes=q.cwes, affects=q.affects, severity=q.severity,
             type=q.adv_type, published=q.published, sort=ghsa_sort, direction=q.direction,
@@ -800,6 +790,17 @@ def run_search(q: SearchQuery) -> SearchOutcome:
         )
         try:
             raw = ghsa.fetch_advisories(params)
+            if ghsa_sort != q.sort and len(raw) >= q.max_results:
+                # Risk and the EPSS sorts cannot be ordered upstream, so the
+                # candidates are the newest N by publication, re-ranked here:
+                # a 2021 CVE with EPSS 0.97 is never one of them. Only worth
+                # saying when the cut happened -- below max_results GHSA
+                # returned everything, and the warning on every default
+                # search taught people to ignore warnings.
+                warnings.append(
+                    f"GHSA cannot rank by {q.sort.replace('_', ' ')}, so these are the "
+                    f"newest {q.max_results} by publication, ranked here. An older "
+                    f"advisory that ranks higher may be missing.")
             # Per record: ghsa.normalize dereferences identifiers[].value,
             # cwes[].cwe_id and severity.lower(), none of which the API
             # guarantees. One advisory with "identifiers": [None] used to

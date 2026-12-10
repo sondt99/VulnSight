@@ -1,0 +1,1107 @@
+/* VulnSight — "Field register".
+ *
+ * A triage console read like a classification register: advisory titles are
+ * entries set in a serif, the tool around them is a quiet grotesk, and ids
+ * the reader copies are mono. Structure is monochrome -- the one filled
+ * control is ink on ground -- so the only colour on screen means something:
+ * severity, or the AI saying "confirmed".
+ *
+ * Built by `npm run build` (Tailwind v4) into static/style.css. Tailwind's
+ * default palette, type scale, radii and shadows are cleared below, so a
+ * utility can only use a value this file defines.
+ */
+
+@import "tailwindcss";
+
+@source "../src";
+@source "../../templates";
+
+/* --- Fonts (self-hosted: the CSP is default-src 'self') ------------------ */
+
+@font-face {
+  font-family: "Schibsted Grotesk";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 400 900;
+  src: url("/static/fonts/schibsted-grotesk-latin-wght-normal.woff2") format("woff2-variations");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC,
+    U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215,
+    U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "Schibsted Grotesk";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 400 900;
+  src: url("/static/fonts/schibsted-grotesk-latin-ext-wght-normal.woff2") format("woff2-variations");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304,
+    U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0,
+    U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+  font-family: "Source Serif 4";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 200 900;
+  src: url("/static/fonts/source-serif-4-latin-opsz-normal.woff2") format("woff2-variations");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC,
+    U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215,
+    U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "Source Serif 4";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 200 900;
+  src: url("/static/fonts/source-serif-4-latin-ext-opsz-normal.woff2") format("woff2-variations");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304,
+    U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0,
+    U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 800;
+  src: url("/static/fonts/jetbrains-mono-latin-wght-normal.woff2") format("woff2-variations");
+}
+
+/* --- Colour ---------------------------------------------------------------
+ * Six roles carry the interface (ground, panel, ink, muted, rule, select);
+ * the four severities and the AI verdict are the only hues. Severity values
+ * are fills -- a bar, a square -- always beside a word, so colour is never
+ * the only carrier of the fact.
+ */
+
+:root {
+  color-scheme: light;
+  --vs-ground: #f3f5f7;
+  --vs-panel: #ffffff;
+  --vs-raised: #f8f9fb;
+  --vs-select: #e7ebf0;
+  --vs-ink: #1c222a;
+  --vs-muted: #56616d;
+  --vs-faint: #7a8591;
+  --vs-rule: #d5dbe2;
+  --vs-rule-strong: #b5bec8;
+  --vs-on-ink: #f6f8fa;
+  --vs-sev-critical: #c8102e;
+  --vs-sev-high: #d2600f;
+  --vs-sev-medium: #c99a06;
+  --vs-sev-low: #4a79a8;
+  --vs-sev-unknown: #9aa4af;
+  --vs-match: #1a6b4a;
+  --vs-bad: #b4232f;
+  --vs-scrim: rgb(20 24 30 / 0.38);
+  --vs-shadow: 0 1px 2px rgb(20 24 30 / 0.06), 0 8px 24px rgb(20 24 30 / 0.1);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --vs-ground: #12161b;
+    --vs-panel: #181d24;
+    --vs-raised: #1d232b;
+    --vs-select: #252c35;
+    --vs-ink: #e6eaef;
+    --vs-muted: #9aa5b1;
+    --vs-faint: #6f7a86;
+    --vs-rule: #2a323c;
+    --vs-rule-strong: #3b4552;
+    --vs-on-ink: #12161b;
+    --vs-sev-critical: #ff6b80;
+    --vs-sev-high: #ff9a55;
+    --vs-sev-medium: #e8bc4f;
+    --vs-sev-low: #86aedc;
+    --vs-sev-unknown: #6f7a86;
+    --vs-match: #55c795;
+    --vs-bad: #ff7b86;
+    --vs-scrim: rgb(0 0 0 / 0.55);
+    --vs-shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 10px 30px rgb(0 0 0 / 0.45);
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --vs-ground: #12161b;
+  --vs-panel: #181d24;
+  --vs-raised: #1d232b;
+  --vs-select: #252c35;
+  --vs-ink: #e6eaef;
+  --vs-muted: #9aa5b1;
+  --vs-faint: #6f7a86;
+  --vs-rule: #2a323c;
+  --vs-rule-strong: #3b4552;
+  --vs-on-ink: #12161b;
+  --vs-sev-critical: #ff6b80;
+  --vs-sev-high: #ff9a55;
+  --vs-sev-medium: #e8bc4f;
+  --vs-sev-low: #86aedc;
+  --vs-sev-unknown: #6f7a86;
+  --vs-match: #55c795;
+  --vs-bad: #ff7b86;
+  --vs-scrim: rgb(0 0 0 / 0.55);
+  --vs-shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 10px 30px rgb(0 0 0 / 0.45);
+}
+
+/* --- Tokens Tailwind may use, and nothing else ----------------------------
+ * Type: a minor third from 14px. Body copy is 14px and nothing a reader must
+ * read is smaller than 12px. Titles step up in the serif, which carries rank
+ * by face as well as size.
+ */
+
+@theme {
+  --color-*: initial;
+  --font-*: initial;
+  --text-*: initial;
+  --radius-*: initial;
+  --shadow-*: initial;
+
+  --font-sans: "Schibsted Grotesk", ui-sans-serif, system-ui, sans-serif;
+  --font-serif: "Source Serif 4", ui-serif, Georgia, serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+
+  --text-meta: 0.75rem;
+  --text-meta--line-height: 1.1rem;
+  --text-body: 0.875rem;
+  --text-body--line-height: 1.35rem;
+  --text-title: 1.0625rem;
+  --text-title--line-height: 1.45rem;
+  --text-heading: 1.25rem;
+  --text-heading--line-height: 1.6rem;
+  --text-detail: 1.625rem;
+  --text-detail--line-height: 2.05rem;
+  --text-display: 2.25rem;
+  --text-display--line-height: 2.6rem;
+
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-full: 9999px;
+
+  --shadow-pop: var(--vs-shadow);
+
+  --breakpoint-split: 72rem;
+}
+
+@theme inline {
+  --color-ground: var(--vs-ground);
+  --color-panel: var(--vs-panel);
+  --color-raised: var(--vs-raised);
+  --color-select: var(--vs-select);
+  --color-ink: var(--vs-ink);
+  --color-muted: var(--vs-muted);
+  --color-faint: var(--vs-faint);
+  --color-rule: var(--vs-rule);
+  --color-rule-strong: var(--vs-rule-strong);
+  --color-on-ink: var(--vs-on-ink);
+  --color-sev-critical: var(--vs-sev-critical);
+  --color-sev-high: var(--vs-sev-high);
+  --color-sev-medium: var(--vs-sev-medium);
+  --color-sev-low: var(--vs-sev-low);
+  --color-sev-unknown: var(--vs-sev-unknown);
+  --color-match: var(--vs-match);
+  --color-bad: var(--vs-bad);
+  --color-scrim: var(--vs-scrim);
+}
+
+/* --- Base ----------------------------------------------------------------- */
+
+@layer base {
+  html {
+    background: var(--vs-ground);
+    color: var(--vs-ink);
+    font-family: var(--font-sans);
+    font-size: 100%;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    min-height: 100dvh;
+    font-size: var(--text-body);
+    line-height: var(--text-body--line-height);
+  }
+
+  /* One focus treatment everywhere: an ink ring, offset so it never sits
+     on top of the text it marks. */
+  :focus-visible {
+    outline: 2px solid var(--vs-ink);
+    outline-offset: 2px;
+    border-radius: var(--radius-xs);
+  }
+
+  [hidden] {
+    display: none !important;
+  }
+
+  ::selection {
+    background: var(--vs-select);
+  }
+
+  a {
+    color: inherit;
+    text-decoration-line: underline;
+    text-decoration-color: var(--vs-rule-strong);
+    text-underline-offset: 3px;
+  }
+
+  a:hover {
+    text-decoration-color: currentcolor;
+  }
+
+  code {
+    font-family: var(--font-mono);
+    font-size: 0.92em;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      transition-duration: 0.01ms !important;
+      animation-duration: 0.01ms !important;
+    }
+  }
+}
+
+/* --- Components: the pieces the TypeScript renders ------------------------ */
+
+@layer components {
+  .skip-link {
+    position: absolute;
+    left: 1rem;
+    top: -3rem;
+    z-index: 60;
+    padding: 0.5rem 0.75rem;
+    background: var(--vs-ink);
+    color: var(--vs-on-ink);
+    border-radius: var(--radius-sm);
+  }
+
+  .skip-link:focus {
+    top: 0.75rem;
+  }
+
+  /* Buttons. One filled (ink) per surface; the rest are outlined or bare. */
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    min-height: 2.25rem;
+    padding: 0 0.875rem;
+    border: 1px solid var(--vs-rule-strong);
+    border-radius: var(--radius-sm);
+    background: var(--vs-panel);
+    color: var(--vs-ink);
+    font-weight: 600;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color 120ms, border-color 120ms;
+  }
+
+  .btn:hover {
+    border-color: var(--vs-ink);
+  }
+
+  .btn:disabled,
+  .btn[aria-disabled="true"] {
+    cursor: not-allowed;
+    opacity: 0.45;
+    border-color: var(--vs-rule-strong);
+  }
+
+  .btn-primary {
+    background: var(--vs-ink);
+    border-color: var(--vs-ink);
+    color: var(--vs-on-ink);
+  }
+
+  .btn-primary:hover {
+    background: color-mix(in oklab, var(--vs-ink) 88%, var(--vs-ground));
+  }
+
+  .btn-quiet {
+    border-color: transparent;
+    background: transparent;
+    font-weight: 500;
+  }
+
+  .btn-quiet:hover {
+    background: var(--vs-select);
+    border-color: transparent;
+  }
+
+  .btn kbd,
+  .kbd {
+    padding: 0 0.3rem;
+    border: 1px solid currentcolor;
+    border-radius: var(--radius-xs);
+    font-family: var(--font-sans);
+    font-size: var(--text-meta);
+    font-weight: 500;
+    line-height: 1.1rem;
+    opacity: 0.7;
+  }
+
+  .spinner {
+    width: 0.875rem;
+    height: 0.875rem;
+    border: 2px solid currentcolor;
+    border-right-color: transparent;
+    border-radius: var(--radius-full);
+    animation: vs-spin 700ms linear infinite;
+  }
+
+  @keyframes vs-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  /* Form controls */
+  .select,
+  .input {
+    min-height: 2.25rem;
+    width: 100%;
+    padding: 0 0.625rem;
+    border: 1px solid var(--vs-rule-strong);
+    border-radius: var(--radius-sm);
+    background-color: var(--vs-panel);
+    color: var(--vs-ink);
+  }
+
+  .select {
+    appearance: none;
+    padding-right: 1.75rem;
+    background-image: linear-gradient(45deg, transparent 50%, currentcolor 50%),
+      linear-gradient(135deg, currentcolor 50%, transparent 50%);
+    background-position: calc(100% - 0.95rem) 52%, calc(100% - 0.65rem) 52%;
+    background-size: 0.3rem 0.3rem;
+    background-repeat: no-repeat;
+  }
+
+  .field-label {
+    display: block;
+    margin-bottom: 0.3rem;
+    color: var(--vs-muted);
+    font-size: var(--text-meta);
+    font-weight: 600;
+  }
+
+  .check {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.6rem;
+    cursor: pointer;
+  }
+
+  .check input {
+    margin-top: 0.2rem;
+    accent-color: var(--vs-ink);
+    width: 1rem;
+    height: 1rem;
+    flex: none;
+  }
+
+  /* Status dots: filled when reachable, a ring when not, so the state is
+     shape as well as colour. */
+  .dot {
+    width: 0.5rem;
+    height: 0.5rem;
+    border-radius: var(--radius-full);
+    flex: none;
+  }
+
+  .dot-ok {
+    background: var(--vs-match);
+  }
+
+  .dot-bad {
+    border: 2px solid var(--vs-bad);
+  }
+
+  /* Severity: a word, with a fill beside it. */
+  .sev {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    font-size: var(--text-meta);
+    font-weight: 600;
+    text-transform: capitalize;
+    white-space: nowrap;
+  }
+
+  .sev::before {
+    content: "";
+    width: 0.55rem;
+    height: 0.55rem;
+    border-radius: 2px;
+    background: var(--sev, var(--vs-sev-unknown));
+  }
+
+  [data-sev="critical"] { --sev: var(--vs-sev-critical); }
+  [data-sev="high"] { --sev: var(--vs-sev-high); }
+  [data-sev="medium"] { --sev: var(--vs-sev-medium); }
+  [data-sev="low"] { --sev: var(--vs-sev-low); }
+  [data-sev="unknown"] { --sev: var(--vs-sev-unknown); }
+
+  /* Query targets */
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    max-width: 22rem;
+    min-height: 1.85rem;
+    padding: 0 0.25rem 0 0.7rem;
+    border: 1px solid var(--vs-rule-strong);
+    border-radius: var(--radius-full);
+    background: var(--vs-panel);
+  }
+
+  .chip-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 500;
+  }
+
+  .chip-code {
+    font-family: var(--font-mono);
+    font-size: var(--text-meta);
+    color: var(--vs-muted);
+  }
+
+  .chip-x {
+    display: grid;
+    place-items: center;
+    width: 1.4rem;
+    height: 1.4rem;
+    border-radius: var(--radius-full);
+    color: var(--vs-muted);
+    cursor: pointer;
+  }
+
+  .chip-x:hover {
+    background: var(--vs-select);
+    color: var(--vs-ink);
+  }
+
+  /* Finder (command field) results */
+  .combo-list {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: calc(100% + 0.4rem);
+    z-index: 40;
+    max-height: min(28rem, 70dvh);
+    overflow-y: auto;
+    padding: 0.35rem;
+    border: 1px solid var(--vs-rule);
+    border-radius: var(--radius-md);
+    background: var(--vs-panel);
+    box-shadow: var(--vs-shadow);
+  }
+
+  .combo-option {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.1rem;
+    padding: 0.5rem 0.65rem;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+  }
+
+  .combo-option[aria-selected="true"] {
+    background: var(--vs-select);
+  }
+
+  .combo-option[aria-disabled="true"] {
+    opacity: 0.55;
+  }
+
+  .combo-head {
+    display: flex;
+    align-items: baseline;
+    gap: 0.6rem;
+    min-width: 0;
+  }
+
+  .combo-code {
+    flex: none;
+    min-width: 4.75rem;
+    font-family: var(--font-mono);
+    font-size: var(--text-meta);
+    color: var(--vs-muted);
+  }
+
+  .combo-option.class .combo-code {
+    font-family: var(--font-sans);
+    font-weight: 700;
+    color: var(--vs-ink);
+  }
+
+  .combo-label {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 500;
+  }
+
+  .combo-option.class .combo-label {
+    font-family: var(--font-serif);
+    font-size: var(--text-title);
+  }
+
+  .combo-note {
+    flex: none;
+    color: var(--vs-faint);
+    font-size: var(--text-meta);
+  }
+
+  .combo-sub {
+    display: flex;
+    gap: 0.75rem;
+    padding-left: 5.35rem;
+    color: var(--vs-muted);
+    font-size: var(--text-meta);
+  }
+
+  .combo-alias {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .combo-in {
+    flex: none;
+    font-weight: 600;
+  }
+
+  .combo-empty {
+    padding: 0.75rem;
+    color: var(--vs-muted);
+  }
+
+  /* The register: every bug class, by family, on the opening screen. */
+  .register-family {
+    break-inside: avoid;
+    margin-bottom: 2rem;
+  }
+
+  .register-entry {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 1rem;
+    width: 100%;
+    padding: 0.6rem 0.75rem 0.6rem 0.9rem;
+    border-left: 3px solid transparent;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 120ms;
+  }
+
+  .register-entry:hover {
+    background: var(--vs-panel);
+  }
+
+  .register-entry[aria-pressed="true"] {
+    border-left-color: var(--vs-ink);
+    background: var(--vs-panel);
+  }
+
+  .register-entry[aria-pressed="true"] .register-label {
+    font-weight: 600;
+  }
+
+  .register-label {
+    font-family: var(--font-serif);
+    font-size: var(--text-title);
+    line-height: var(--text-title--line-height);
+  }
+
+  .register-count {
+    flex: none;
+    color: var(--vs-muted);
+    font-size: var(--text-meta);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Recent searches */
+  .history-item {
+    display: flex;
+    align-items: stretch;
+    border-bottom: 1px solid var(--vs-rule);
+  }
+
+  .history-run {
+    flex: 1;
+    min-width: 0;
+    display: grid;
+    gap: 0.15rem;
+    padding: 0.6rem 0.25rem;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .history-run:hover .history-label {
+    text-decoration: underline;
+    text-decoration-color: var(--vs-rule-strong);
+  }
+
+  .history-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+  }
+
+  .history-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 0.85rem;
+    color: var(--vs-muted);
+    font-size: var(--text-meta);
+  }
+
+  .history-matches {
+    color: var(--vs-match);
+    font-weight: 600;
+  }
+
+  .history-drop {
+    padding: 0 0.6rem;
+    color: var(--vs-faint);
+    cursor: pointer;
+  }
+
+  .history-drop:hover {
+    color: var(--vs-ink);
+  }
+
+  /* Result rows */
+  .row {
+    position: relative;
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 0.3rem 1rem;
+    padding: 0.8rem 1rem 0.8rem 1.1rem;
+    border-bottom: 1px solid var(--vs-rule);
+    cursor: pointer;
+    outline: none;
+  }
+
+  .row::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 0.7rem;
+    bottom: 0.7rem;
+    width: 3px;
+    border-radius: 0 2px 2px 0;
+    background: var(--sev, var(--vs-sev-unknown));
+  }
+
+  .row:hover {
+    background: var(--vs-raised);
+  }
+
+  .row[aria-selected="true"] {
+    background: var(--vs-select);
+  }
+
+  .row:focus-visible {
+    box-shadow: inset 0 0 0 2px var(--vs-ink);
+  }
+
+  .row.is-dim .row-title {
+    color: var(--vs-muted);
+    text-decoration: line-through;
+    text-decoration-color: var(--vs-rule-strong);
+  }
+
+  .row-title {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    font-family: var(--font-serif);
+    font-size: var(--text-title);
+    line-height: var(--text-title--line-height);
+  }
+
+  .row-score {
+    align-self: start;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .row-score b {
+    display: block;
+    font-size: var(--text-title);
+    font-weight: 650;
+  }
+
+  .row-meta {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem 0.9rem;
+    color: var(--vs-muted);
+    font-size: var(--text-meta);
+  }
+
+  .row-id {
+    font-family: var(--font-mono);
+    color: var(--vs-ink);
+  }
+
+  .flag {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    padding: 0 0.4rem;
+    border: 1px solid currentcolor;
+    border-radius: var(--radius-xs);
+    font-size: var(--text-meta);
+    font-weight: 600;
+    line-height: 1.1rem;
+  }
+
+  .flag-kev {
+    color: var(--vs-ink);
+  }
+
+  .verdict-mark {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    font-weight: 600;
+  }
+
+  .verdict-mark.is-match {
+    color: var(--vs-match);
+  }
+
+  .verdict-mark.is-error {
+    color: var(--vs-bad);
+  }
+
+  /* Detail panel */
+  .detail-section {
+    padding: 1.1rem 0;
+    border-top: 1px solid var(--vs-rule);
+  }
+
+  .detail-section > h3 {
+    margin-bottom: 0.6rem;
+    font-size: var(--text-body);
+    font-weight: 650;
+  }
+
+  .detail-prose {
+    max-width: 68ch;
+    color: var(--vs-ink);
+    white-space: pre-line;
+    overflow-wrap: anywhere;
+  }
+
+  .facts {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 0.4rem 1.25rem;
+  }
+
+  .facts dt {
+    color: var(--vs-muted);
+  }
+
+  .facts dd {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .verdict {
+    padding: 0.9rem 1rem;
+    border: 1px solid var(--vs-rule);
+    border-left-width: 3px;
+    border-radius: var(--radius-sm);
+    background: var(--vs-panel);
+  }
+
+  .verdict.is-match {
+    border-left-color: var(--vs-match);
+  }
+
+  .verdict.is-nomatch {
+    border-left-color: var(--vs-rule-strong);
+  }
+
+  .verdict.is-partial,
+  .verdict.is-error {
+    border-left-color: var(--vs-bad);
+  }
+
+  .verdict-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.25rem 0.75rem;
+  }
+
+  .verdict-state {
+    font-weight: 700;
+  }
+
+  .verdict.is-match .verdict-state {
+    color: var(--vs-match);
+  }
+
+  .verdict.is-error .verdict-state,
+  .verdict.is-partial .verdict-state {
+    color: var(--vs-bad);
+  }
+
+  .verdict-reason {
+    max-width: 68ch;
+    margin-top: 0.5rem;
+  }
+
+  /* A <progress>: the value is an attribute, because the CSP refuses inline
+     style="width: …" in rendered markup. */
+  .meter {
+    --meter: var(--vs-ink);
+    display: block;
+    width: 100%;
+    height: 0.3rem;
+    margin-top: 0.5rem;
+    border: 0;
+    border-radius: var(--radius-full);
+    background: var(--vs-select);
+    overflow: hidden;
+    appearance: none;
+  }
+
+  .meter::-webkit-progress-bar {
+    background: var(--vs-select);
+  }
+
+  .meter::-webkit-progress-value {
+    background: var(--meter);
+  }
+
+  .meter::-moz-progress-bar {
+    background: var(--meter);
+  }
+
+  .verdict.is-match .meter {
+    --meter: var(--vs-match);
+  }
+
+  .pkg-table {
+    width: 100%;
+    border-collapse: collapse;
+  }
+
+  .pkg-table th {
+    padding: 0 0.75rem 0.35rem 0;
+    color: var(--vs-muted);
+    font-size: var(--text-meta);
+    font-weight: 600;
+    text-align: left;
+  }
+
+  .pkg-table td {
+    padding: 0.4rem 0.75rem 0.4rem 0;
+    border-top: 1px solid var(--vs-rule);
+    vertical-align: top;
+    overflow-wrap: anywhere;
+  }
+
+  .refs li + li {
+    margin-top: 0.3rem;
+  }
+
+  .refs a {
+    overflow-wrap: anywhere;
+  }
+
+  /* Summary and warnings */
+  .summary-facts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.2rem 1rem;
+    margin-top: 0.15rem;
+    color: var(--vs-muted);
+    font-size: var(--text-meta);
+  }
+
+  .summary-fact.is-warn {
+    color: var(--vs-bad);
+    font-weight: 600;
+  }
+
+  /* A search warning is information about the result set, not an error:
+     a quiet line with a marker, so several of them do not bury the list. */
+  .warning {
+    max-width: 68ch;
+    padding-left: 0.6rem;
+    border-left: 2px solid var(--vs-sev-medium);
+    color: var(--vs-muted);
+    font-size: var(--text-meta);
+    line-height: var(--text-meta--line-height);
+  }
+
+  .notice {
+    padding: 0.6rem 0.85rem;
+    border: 1px solid var(--vs-rule-strong);
+    border-left: 3px solid var(--vs-bad);
+    border-radius: var(--radius-sm);
+    background: var(--vs-panel);
+  }
+
+  /* Filters sheet, detail sheet on narrow screens, and the spend dialog. */
+  .scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 45;
+    background: var(--vs-scrim);
+  }
+
+  .sheet {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 50;
+    display: flex;
+    flex-direction: column;
+    width: min(26rem, 100vw);
+    background: var(--vs-ground);
+    border-left: 1px solid var(--vs-rule);
+    box-shadow: var(--vs-shadow);
+  }
+
+  .sheet-section {
+    padding: 1.1rem 1.25rem;
+    border-top: 1px solid var(--vs-rule);
+  }
+
+  .sheet-section > h3 {
+    margin-bottom: 0.75rem;
+    font-weight: 650;
+  }
+
+  .class-toggle {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.6rem;
+    padding: 0.3rem 0;
+    cursor: pointer;
+  }
+
+  .class-toggle input {
+    margin-top: 0.25rem;
+    accent-color: var(--vs-ink);
+  }
+
+  .class-toggle span {
+    font-family: var(--font-serif);
+  }
+
+  /* Preflight zeroes every margin, including the auto margin a browser
+     uses to centre a modal dialog. */
+  .dialog {
+    margin: auto;
+    width: min(30rem, calc(100vw - 2rem));
+    padding: 1.5rem;
+    border: 1px solid var(--vs-rule);
+    border-radius: var(--radius-md);
+    background: var(--vs-panel);
+    color: var(--vs-ink);
+    box-shadow: var(--vs-shadow);
+  }
+
+  .dialog::backdrop {
+    background: var(--vs-scrim);
+  }
+
+  /* The detail panel: beside the list on a wide screen, held in view while
+     the list scrolls; a full-screen sheet over the list on a narrow one. */
+  .detail-pane {
+    display: none;
+  }
+
+  .detail-pane[data-open="true"] {
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    display: block;
+    overflow-y: auto;
+    background: var(--vs-ground);
+  }
+
+  @media (width >= 72rem) {
+    .detail-pane,
+    .detail-pane[data-open="true"] {
+      position: sticky;
+      inset: auto;
+      top: 3.5rem;
+      z-index: auto;
+      display: block;
+      max-height: calc(100dvh - 3.5rem);
+      overflow-y: auto;
+      background: transparent;
+    }
+  }
+
+  /* Toasts */
+  .toast-region {
+    position: fixed;
+    right: 1rem;
+    bottom: 1rem;
+    z-index: 70;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    max-width: min(26rem, calc(100vw - 2rem));
+  }
+
+  .toast {
+    padding: 0.65rem 0.9rem;
+    border: 1px solid var(--vs-rule);
+    border-left: 3px solid var(--vs-ink);
+    border-radius: var(--radius-sm);
+    background: var(--vs-panel);
+    box-shadow: var(--vs-shadow);
+  }
+
+  .toast.is-error {
+    border-left-color: var(--vs-bad);
+  }
+
+  .toast.is-ok {
+    border-left-color: var(--vs-match);
+  }
+
+  /* The theme toggle draws its own icon: a disc in light, a crescent in dark. */
+  .theme-icon {
+    width: 0.95rem;
+    height: 0.95rem;
+    border-radius: var(--radius-full);
+    background: var(--vs-ink);
+    box-shadow: inset -0.3rem -0.15rem 0 0 var(--vs-panel);
+  }
+}

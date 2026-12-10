@@ -1,19 +1,29 @@
 {
-  "name": "vulnsight-frontend-checks",
+  "name": "vulnsight-frontend",
   "private": true,
-  "description": "Dev-only tooling for static/. VulnSight ships no bundler and no build step: static/app.js and static/style.css are served exactly as they are written. These are checkers, not a pipeline.",
+  "description": "The browser half of VulnSight: TypeScript in frontend/src and Tailwind in frontend/styles, built by `npm run build` into static/app.js, static/style.css and static/fonts/, which are committed so the Python service never needs Node to run.",
   "scripts": {
+    "build": "node frontend/build.mjs",
+    "build:check": "node frontend/build.mjs --check",
     "lint": "eslint .",
-    "lint:css": "stylelint \"static/*.css\"",
-    "typecheck": "tsc -p jsconfig.json",
-    "test": "node tests/test_frontend_security.js && node tests/test_frontend_finder.js",
-    "check": "npm run lint && npm run lint:css && npm run typecheck && npm test"
+    "lint:css": "stylelint \"frontend/styles/*.css\" \"static/apidocs.css\"",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test tests/frontend/",
+    "check": "npm run typecheck && npm run lint && npm run lint:css && npm test && npm run build:check"
   },
   "devDependencies": {
+    "@fontsource-variable/jetbrains-mono": "5.3.1",
+    "@fontsource-variable/schibsted-grotesk": "5.3.0",
+    "@fontsource-variable/source-serif-4": "5.3.2",
+    "@tailwindcss/cli": "4.3.5",
+    "@types/node": "22.15.21",
+    "esbuild": "0.28.2",
     "eslint": "9.17.0",
     "globals": "15.14.0",
     "stylelint": "16.12.0",
     "stylelint-config-standard": "36.0.1",
-    "typescript": "5.7.2"
+    "tailwindcss": "4.3.5",
+    "typescript": "5.7.2",
+    "typescript-eslint": "8.75.0"
   }
 }
