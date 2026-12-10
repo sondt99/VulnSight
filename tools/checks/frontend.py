@@ -171,4 +171,23 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
           "")],
         "test_ui_e2e",
     ),
+    # --- API tokens dialog ------------------------------------------------
+    (
+        "a revoked token still offers Revoke",
+        [("frontend/src/tokens.ts",
+          "const live = token.state === 'live';",
+          "const live = true;")],
+        "test_frontend_unit",
+    ),
+    (
+        # Both halves: either one alone still hides the secret on reopen.
+        "reopening the tokens dialog shows the last secret again",
+        [("frontend/src/access.ts",
+          "    forgetSecret();\n    dialog.showModal();",
+          "    dialog.showModal();"),
+         ("frontend/src/access.ts",
+          "  dialog.addEventListener('close', forgetSecret);\n",
+          "")],
+        "test_ui_e2e",
+    ),
 ]
