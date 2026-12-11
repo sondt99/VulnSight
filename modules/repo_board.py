@@ -19,7 +19,7 @@ import json
 import logging
 import time
 
-from . import cache, db, ghsa_client as ghsa, ranking, records as records_mod
+from . import cache, db, ghsa_client as ghsa, ranking, records as records_mod, repo_kind
 from .cwe_categories import ECOSYSTEMS, resolve_cwes
 
 logger = logging.getLogger(__name__)
@@ -54,6 +54,36 @@ def query_key(categories: list[str], ecosystem: str, years: int) -> str:
     return hashlib.sha256(payload.encode()).hexdigest()[:32]
 
 
+#: How many rows are classified when a board is built. One GitHub call
+#: each, against a 5,000/hour budget, and a reader acts on the top of a
+#: board rather than its tail.
+CLASSIFY_ROWS = 60
+
+
+def classify_rows(rows: list[dict], packages_by_repo: dict[str, list[str]],
+                  limit: int = CLASSIFY_ROWS) -> None:
+    """Give each of the first *limit* rows a kind, in place.
+
+    Rows past the limit are marked `unknown` with a reason that says so,
+    rather than left without the field: a row whose kind is missing and a
+    row whose kind could not be decided look identical to a filter, and
+    only one of them is a fact about the project.
+    """
+    for index, row in enumerate(rows):
+        if index >= limit:
+            row.update({"kind": repo_kind.UNKNOWN,
+                        "kind_reason": "too far down the board to have been looked up"})
+            continue
+        facts = ghsa.fetch_repo_facts(row["repo"]) or {}
+        verdict = repo_kind.classify(
+            row["repo"],
+            description=facts.get("description", ""),
+            topics=facts.get("topics", []),
+            packages=packages_by_repo.get(row["repo"], []),
+        )
+        row.update(verdict.as_dict())
+
+
 def parse_board_query(body: dict) -> tuple[list[str], str, int, int]:
     """Read and bound a board request. Shares the search vocabulary: a bug
     class here means what it means there, so what the board counts is what
@@ -84,7 +114,16 @@ def parse_board_query(body: dict) -> tuple[list[str], str, int, int]:
         limit = int(limit)
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_LIMIT:
         raise BoardError(f"The row count is 1 to {MAX_LIMIT}.")
-    return categories, ecosystem, years, limit
+
+    # The kinds are not part of the key: one board holds every row with its
+    # kind on it, and asking for libraries only filters what is served.
+    # Keyed, "libraries only" and "everything" would be two walks of GHSA
+    # for one question.
+    try:
+        kinds = repo_kind.valid_kinds(body.get("kinds"))
+    except (TypeError, ValueError) as e:
+        raise BoardError(str(e)) from e
+    return categories, ecosystem, years, limit, kinds
 
 
 def read_board(key: str) -> dict | None:
@@ -144,7 +183,7 @@ def build_board(body: dict, *, force: bool = False) -> dict:
     `force` is an operator asking for today's numbers; it is the only thing
     that spends a walk on a question already answered.
     """
-    categories, ecosystem, years, limit = parse_board_query(body)
+    categories, ecosystem, years, limit, kinds = parse_board_query(body)
     key = query_key(categories, ecosystem, years)
     query = {"categories": sorted(categories), "ecosystem": ecosystem, "years": years}
 
@@ -155,7 +194,7 @@ def build_board(body: dict, *, force: bool = False) -> dict:
     kept = read_board(key)
     if not force and kept is not None and time.time() - kept["built_at"] < MAX_AGE_SECONDS:
         return _payload(query, kept["repos"], kept["advisories"], kept["built_at"],
-                        limit, cached=True)
+                        limit, kinds, cached=True)
 
     try:
         found = fetch_for_board(categories, ecosystem)
@@ -165,7 +204,7 @@ def build_board(body: dict, *, force: bool = False) -> dict:
         # about everything up to the day it was built.
         if kept is not None:
             return _payload(query, kept["repos"], kept["advisories"], kept["built_at"],
-                            limit, cached=True, warning="GHSA could not be reached, "
+                            limit, kinds, cached=True, warning="GHSA could not be reached, "
                             "so this is the board as it was last built.")
         raise BoardError("GHSA fetch failed.", 502) from e
 
@@ -173,8 +212,25 @@ def build_board(body: dict, *, force: bool = False) -> dict:
     verdicts = aggregate_verdicts(
         cache.get_cached_verdicts([r["advisory_id"] for r in found], categories))
     rows = ranking.rank_repos(found, years=years, verdicts=verdicts)
+    classify_rows(rows, packages_by_repo(found, rows))
     built_at = write_board(key, query, rows, len(found))
-    return _payload(query, rows, len(found), built_at, limit, cached=False)
+    return _payload(query, rows, len(found), built_at, limit, kinds, cached=False)
+
+
+def packages_by_repo(records: list[dict], rows: list[dict]) -> dict[str, list[str]]:
+    """The package names each repository's advisories name, for the rules
+    that read a coordinate rather than prose."""
+    by_id = {row_id: row["repo"] for row in rows for row_id in row["advisory_ids"]}
+    found: dict[str, list[str]] = {}
+    for record in records:
+        repo = by_id.get(record.get("advisory_id"))
+        if repo is None:
+            continue
+        for package in record.get("packages") or []:
+            name = (package or {}).get("name")
+            if isinstance(name, str) and name:
+                found.setdefault(repo, []).append(name)
+    return found
 
 
 def aggregate_verdicts(by_category: dict) -> dict:
@@ -195,11 +251,16 @@ def aggregate_verdicts(by_category: dict) -> dict:
 
 
 def _payload(query: dict, rows: list[dict], advisories: int, built_at: float,
-             limit: int, *, cached: bool, warning: str | None = None) -> dict:
+             limit: int, kinds: list[str], *, cached: bool,
+             warning: str | None = None) -> dict:
+    # Filtered before the limit, so "the 20 libraries" means twenty
+    # libraries rather than however many of the top 20 happened to be one.
+    shown = [r for r in rows if not kinds or r.get("kind") in kinds]
     return {
-        "query": query,
-        "repos": rows[:limit],
-        "total_repos": len(rows),
+        "query": {**query, "kinds": kinds},
+        "repos": shown[:limit],
+        "total_repos": len(shown),
+        "total_repos_unfiltered": len(rows),
         "advisories": advisories,
         "truncated": advisories >= MAX_ADVISORIES,
         "built_at": built_at,

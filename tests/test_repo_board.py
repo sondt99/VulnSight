@@ -49,9 +49,15 @@ FOUND = [
 
 
 class BoardTestCase(PgTestCase, unittest.TestCase):
+    #: What GitHub says about each repository, by name. A test that wants a
+    #: kind sets this; the default says nothing, so rows come back unknown.
+    facts: dict = {}
+
     def build(self, body=None, *, found=None, force=False):
         with mock.patch.object(ghsa, "fetch_advisories",
-                               return_value=found if found is not None else FOUND) as walk:
+                               return_value=found if found is not None else FOUND) as walk, \
+             mock.patch.object(ghsa, "fetch_repo_facts",
+                               side_effect=lambda repo: self.facts.get(repo)):
             board = repo_board.build_board(body or {"categories": ["bac"]}, force=force)
         self.walk = walk
         return board
@@ -77,7 +83,8 @@ class TestWhatTheBoardSays(BoardTestCase):
 
     def test_the_question_it_answers_comes_back_with_it(self):
         board = self.build({"categories": ["bac"], "ecosystem": "maven", "years": 5})
-        self.assertEqual(board["query"], {"categories": ["bac"], "ecosystem": "maven", "years": 5})
+        self.assertEqual(board["query"], {"categories": ["bac"], "ecosystem": "maven",
+                                          "years": 5, "kinds": []})
 
     def test_the_advisories_it_counted_are_cached_for_the_detail_view(self):
         """A row links to its advisories, and opening one must not need
@@ -155,10 +162,11 @@ class TestTheQuestionIsChecked(unittest.TestCase):
                 repo_board.parse_board_query(body)
 
     def test_the_vocabulary_is_the_one_a_search_uses(self):
-        categories, ecosystem, years, limit = repo_board.parse_board_query(
-            {"categories": ["bac", "cwe:639"], "ecosystem": "maven", "years": 5, "limit": 10})
+        categories, ecosystem, years, limit, kinds = repo_board.parse_board_query(
+            {"categories": ["bac", "cwe:639"], "ecosystem": "maven", "years": 5,
+             "limit": 10, "kinds": ["library"]})
         self.assertEqual(categories, ["bac", "cwe:639"])
-        self.assertEqual((ecosystem, years, limit), ("maven", 5, 10))
+        self.assertEqual((ecosystem, years, limit, kinds), ("maven", 5, 10, ["library"]))
 
     def test_an_ecosystem_nobody_supports_is_refused(self):
         with self.assertRaises(repo_board.BoardError):
@@ -171,14 +179,91 @@ class TestTheQuestionIsChecked(unittest.TestCase):
                 repo_board.parse_board_query({"categories": ["bac"], **body})
 
     def test_a_whole_number_that_arrived_as_json_is_accepted(self):
-        _c, _e, years, limit = repo_board.parse_board_query(
+        _c, _e, years, limit, _k = repo_board.parse_board_query(
             {"categories": ["bac"], "years": 5.0, "limit": 10.0})
         self.assertEqual((years, limit), (5, 10))
 
     def test_the_defaults_are_the_documented_ones(self):
-        _c, ecosystem, years, limit = repo_board.parse_board_query({"categories": ["bac"]})
-        self.assertEqual((ecosystem, years, limit),
-                         ("any", repo_board.ranking.DEFAULT_YEARS, repo_board.DEFAULT_LIMIT))
+        _c, ecosystem, years, limit, kinds = repo_board.parse_board_query({"categories": ["bac"]})
+        self.assertEqual((ecosystem, years, limit, kinds),
+                         ("any", repo_board.ranking.DEFAULT_YEARS, repo_board.DEFAULT_LIMIT, []))
+
+
+class TestWhatEachRepositoryIs(BoardTestCase):
+    """An SSRF in a library is in every service that depends on it; the
+    same bug in a web app is in that app. The board has to say which."""
+
+    def test_each_row_carries_a_kind_and_the_evidence_for_it(self):
+        self.facts = {
+            "github.com/busy/one": {"description": "An integration framework", "topics": []},
+            "github.com/quiet/two": {"description": "A self-hosted dashboard", "topics": []},
+        }
+        rows = {r["repo"]: r for r in self.build()["repos"]}
+        self.assertEqual(rows["github.com/busy/one"]["kind"], "library")
+        self.assertIn("framework", rows["github.com/busy/one"]["kind_reason"])
+        self.assertEqual(rows["github.com/quiet/two"]["kind"], "application")
+
+    def test_a_repository_github_says_nothing_about_is_unknown(self):
+        self.facts = {}
+        row = self.build()["repos"][0]
+        self.assertEqual(row["kind"], "unknown")
+        self.assertTrue(row["kind_reason"])
+
+    def test_the_package_coordinate_is_used_where_there_is_one(self):
+        """It is the one piece of evidence an ecosystem enforced."""
+        found = [advisory("GHSA-p1", "github.com/jenkinsci/thing")]
+        found[0]["vulnerabilities"] = [
+            {"package": {"ecosystem": "maven", "name": "org.jenkins-ci.plugins:thing"}}]
+        self.facts = {"github.com/jenkinsci/thing": {"description": "", "topics": []}}
+        row = self.build(found=found)["repos"][0]
+        self.assertEqual(row["kind"], "plugin")
+        self.assertIn("org.jenkins-ci.plugins", row["kind_reason"])
+
+    def test_asking_for_one_kind_serves_only_that_kind(self):
+        self.facts = {
+            "github.com/busy/one": {"description": "An integration framework", "topics": []},
+            "github.com/quiet/two": {"description": "A self-hosted dashboard", "topics": []},
+        }
+        self.build()
+        board = self.build({"categories": ["bac"], "kinds": ["library"]})
+        self.assertEqual([r["repo"] for r in board["repos"]], ["github.com/busy/one"])
+        self.assertEqual(board["total_repos"], 1)
+        self.assertEqual(board["total_repos_unfiltered"], 2,
+                         "the filter changed what was counted, not just what was shown")
+        self.assertEqual(board["query"]["kinds"], ["library"])
+
+    def test_the_filter_does_not_build_a_second_board(self):
+        """Keyed on the kinds, "libraries only" and "everything" would be
+        two walks of GHSA for one question."""
+        self.build()
+        again = self.build({"categories": ["bac"], "kinds": ["application"]})
+        self.assertTrue(again["cached"], "filtering by kind rebuilt the board")
+        self.assertEqual(self.walk.call_count, 0)
+
+    def test_the_filter_cuts_before_the_limit(self):
+        """"The 1 library" has to mean one library, not however many of the
+        top 1 happened to be one."""
+        self.facts = {
+            "github.com/busy/one": {"description": "A self-hosted dashboard", "topics": []},
+            "github.com/quiet/two": {"description": "An integration framework", "topics": []},
+        }
+        self.build()
+        board = self.build({"categories": ["bac"], "kinds": ["library"], "limit": 1})
+        self.assertEqual([r["repo"] for r in board["repos"]], ["github.com/quiet/two"])
+
+    def test_a_kind_nobody_has_is_refused(self):
+        with self.assertRaises(repo_board.BoardError):
+            repo_board.parse_board_query({"categories": ["bac"], "kinds": ["framework"]})
+        with self.assertRaises(repo_board.BoardError):
+            repo_board.parse_board_query({"categories": ["bac"], "kinds": "library"})
+
+    def test_rows_past_the_lookup_limit_say_why_they_have_no_kind(self):
+        rows = [{"repo": f"github.com/r{n}/x", "advisory_ids": []} for n in range(3)]
+        with mock.patch.object(ghsa, "fetch_repo_facts", return_value=None) as looked:
+            repo_board.classify_rows(rows, {}, limit=2)
+        self.assertEqual(looked.call_count, 2)
+        self.assertIn("too far down", rows[2]["kind_reason"])
+        self.assertEqual(rows[2]["kind"], "unknown")
 
 
 class TestTheAiCountCoversEveryClassAsked(unittest.TestCase):

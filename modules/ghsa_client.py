@@ -254,6 +254,36 @@ def _get_page(url: str) -> tuple[list | dict, str | None]:
     return data, next_url
 
 
+def fetch_repo_facts(repo: str) -> dict | None:
+    """What GitHub says about one repository: its description and topics.
+
+    `repo` is `host/owner/name` as modules/repos.py writes it; anything not
+    on github.com returns None, because this reads GitHub's API and has
+    nothing to say about another forge.
+
+    A repository that is gone, renamed or private answers 404, which is not
+    a failure of the caller's request: it gets None and carries on, because
+    one missing description must not cost a whole board.
+    """
+    parts = repo.split("/")
+    if len(parts) != 3 or parts[0] != "github.com":
+        return None
+    try:
+        body, _ = _get_page(f"https://{API_HOST}/repos/{parts[1]}/{parts[2]}")
+    except GhsaError as e:
+        logger.info("No repository facts for %s: %s", repo, e)
+        return None
+    if not isinstance(body, dict):
+        return None
+    return {
+        "description": body.get("description") or "",
+        "topics": [t for t in (body.get("topics") or []) if isinstance(t, str)],
+        "archived": bool(body.get("archived")),
+        "stars": body.get("stargazers_count"),
+        "pushed_at": body.get("pushed_at"),
+    }
+
+
 def _next_link(headers: Message) -> str | None:
     """The rel="next" target of the Link header, or None on the last page.
 
