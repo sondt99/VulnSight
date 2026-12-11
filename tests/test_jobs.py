@@ -812,11 +812,17 @@ class TestTheQueueHasABottom(PgTestCase, unittest.TestCase):
                 thread.start()
             for thread in threads:
                 thread.join(30)
-        release.set()
-        self.assertEqual(errors, [])
-        self.assertEqual(len(accepted), 1, f"{len(accepted)} of 12 got past a limit of 1")
-        self.assertEqual(refused, [503] * 11)
-        self.assertEqual(_unfinished(), 1)
+        try:
+            self.assertEqual(errors, [])
+            self.assertEqual(len(accepted), 1, f"{len(accepted)} of 12 got past a limit of 1")
+            self.assertEqual(refused, [503] * 11)
+            # Counted while the accepted job is still held open. Released
+            # first, its worker could finish it before the count, and the
+            # depth read 0: the test failed on a race of its own, between
+            # its two last lines, and not on anything the code does.
+            self.assertEqual(_unfinished(), 1)
+        finally:
+            release.set()
 
 
 class TestTheStopSignalIsNotAOneWayLatch(unittest.TestCase):

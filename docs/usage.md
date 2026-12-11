@@ -34,6 +34,7 @@ to the page, and the query that was on screen is put back, ready to run again
 | **GitHub** token set / no token | Whether GHSA requests carry a token. Without one they still work, at GitHub's 60 requests an hour for an unauthenticated address |
 | **AI** ready / not configured | Whether an AI provider is configured, not whether it answers. Click it to send one test request: it reads `testing…`, then `reachable` or `test failed`, with a toast carrying the model's reply or the error, and goes back to its configured state after about four seconds |
 | Theme | Cycles light → dark → follow the system. Following the system is the default, and the choice is kept in this browser |
+| **API tokens** | Create a token for a script: name what will use it and how long it lasts, then copy it, once, with a ready curl command and Python program. The same dialog lists every token, when it was last used and when it expires, and revokes one. Shown from 1024 px, where the top bar has room for it |
 | Your email · **Sign out** | Who is signed in, and the way out |
 
 The GitHub and AI status appear from 768 px wide up, and your email from

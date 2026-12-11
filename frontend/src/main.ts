@@ -18,6 +18,7 @@ import {
   registerHtml, rowHtml,
 } from './render.ts';
 import { csvCell, esc, publishedWindow } from './text.ts';
+import { setupTokens } from './access.ts';
 import {
   $, $$, $maybe, ApiError, PENDING_QUERY_KEY, apiPost, download, isTyping, redirectToSignIn,
   storage, toast, trapTab,
@@ -858,6 +859,7 @@ function wire(): void {
     rowElement(selectedId)?.focus();
   });
   $maybe('#ai-test')?.addEventListener('click', () => { void testAI(); });
+  setupTokens(sessionEnded);
 
   input('only_match').addEventListener('change', async (e) => {
     const box = e.target as HTMLInputElement;

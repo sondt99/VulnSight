@@ -75,6 +75,17 @@ export async function apiPost<T>(url: string, payload: unknown, onUnauthorized: 
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(payload ?? {}),
   });
+  return readJson<T>(response, onUnauthorized);
+}
+
+export async function apiGet<T>(url: string, onUnauthorized: () => void): Promise<T> {
+  const response = await fetch(url, { headers: { accept: 'application/json' } });
+  return readJson<T>(response, onUnauthorized);
+}
+
+/** One reading of every API answer: the body, or an ApiError carrying the
+ * server's own message, with a 401 sending the person back to sign in. */
+async function readJson<T>(response: Response, onUnauthorized: () => void): Promise<T> {
   let data: { error?: string } = {};
   try {
     data = await response.json();

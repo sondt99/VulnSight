@@ -79,6 +79,7 @@
           <span class="theme-icon" aria-hidden="true"></span>
         </button>
         {% if user_email %}
+        <button class="btn btn-quiet hidden px-2.5 lg:inline-flex" id="tokens-open" type="button" aria-haspopup="dialog" title="Create a token to call the API from a script">API tokens</button>
         <form class="flex items-center" method="post" action="{{ url_for('logout') }}" id="account">
           <span class="hidden max-w-48 truncate px-2 text-meta text-muted xl:inline" title="Signed in as {{ user_email }}">{{ user_email }}</span>
           <button class="btn btn-quiet px-2.5" type="submit" aria-label="Sign out {{ user_email }}">Sign out</button>
@@ -304,6 +305,54 @@
         <button class="btn btn-primary" value="confirm" type="submit" id="spend-confirm">Classify</button>
       </div>
     </form>
+  </dialog>
+
+  <!-- API tokens: minted here, by a person who signed in with a password,
+       because a token cannot mint tokens (app.py, _signed_in_person). -->
+  <dialog class="dialog dialog-wide" id="tokens-dialog" aria-labelledby="tokens-title">
+    <div class="flex items-start justify-between gap-4">
+      <h2 class="font-serif text-heading" id="tokens-title">API tokens</h2>
+      <button class="btn btn-quiet px-2.5" type="button" id="tokens-close">Close</button>
+    </div>
+    <p class="mt-2 text-meta text-muted">A token lets a script call the API as you. Send it in the <code>X-VulnSight-Token</code> header with every request.</p>
+
+    <form class="mt-5 flex flex-wrap items-end gap-3" id="tokens-form">
+      <div class="min-w-48 grow">
+        <label class="field-label" for="token-label">What will use it</label>
+        <input class="input" id="token-label" name="label" maxlength="100" required autocomplete="off" placeholder="nightly scan">
+      </div>
+      <div class="w-36">
+        <label class="field-label" for="token-days">Expires</label>
+        <select class="select" id="token-days" name="days">
+          <option value="30">in 30 days</option>
+          <option value="90" selected>in 90 days</option>
+          <option value="365">in a year</option>
+          <option value="never">never</option>
+        </select>
+      </div>
+      <button class="btn btn-primary" type="submit" id="token-create">Create token</button>
+    </form>
+
+    <section class="mt-5" id="token-minted" aria-labelledby="token-minted-title" hidden>
+      <p class="font-semibold" id="token-minted-title">Copy it now. It will not be shown again.</p>
+      <div class="token-copyable mt-2">
+        <code class="token-value" id="token-value"></code>
+        <button class="btn" type="button" data-copy="token-value">Copy</button>
+      </div>
+      <p class="mt-4 field-label">Run a search with it: curl</p>
+      <div class="token-copyable">
+        <pre class="token-snippet" id="token-curl"></pre>
+        <button class="btn" type="button" data-copy="token-curl">Copy</button>
+      </div>
+      <p class="mt-3 field-label">or Python</p>
+      <div class="token-copyable">
+        <pre class="token-snippet" id="token-python"></pre>
+        <button class="btn" type="button" data-copy="token-python">Copy</button>
+      </div>
+    </section>
+
+    <h3 class="mt-6 field-label">Your tokens</h3>
+    <ul class="token-list" id="token-list"></ul>
   </dialog>
 
   <script nonce="{{ csp_nonce }}">

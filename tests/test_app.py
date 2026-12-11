@@ -6,8 +6,10 @@ mandatory -- through a client holding a real session, unless the test is
 about what happens without one.
 """
 
+import json
 import os
 import re
+import shlex
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -1864,6 +1866,161 @@ class TestConditionalRequestsFollowTheSpec(_AppCase):
                 self.assertEqual(response.headers.get("ETag"), etag)
                 self.assertTrue(response.headers.get("Cache-Control"),
                                 "the 304 dropped Cache-Control")
+
+
+class TestTokensAreManagedFromTheBrowser(_AppCase):
+    """Minting, listing and revoking are the one part of the API a bearer
+    token cannot reach. A token is pasted into scripts and CI, so it is the
+    credential most likely to leak; if it could mint more, revoking the one
+    that leaked would not end the access it bought."""
+
+    def setUp(self):
+        super().setUp()
+        self._make()
+
+    def test_a_signed_in_person_mints_a_token_and_sees_it_once(self):
+        r = self.client.post("/api/v1/tokens", json={"label": "nightly cron"})
+        self.assertEqual(r.status_code, 201)
+        minted = r.get_json()["token"]
+        self.assertTrue(minted)
+
+        listed = self.client.get("/api/v1/tokens").get_json()["tokens"]
+        self.assertEqual([t["label"] for t in listed], ["nightly cron"])
+        self.assertEqual(listed[0]["state"], "live")
+        self.assertEqual(listed[0]["created_by"], EMAIL)
+        self.assertNotIn(minted, json.dumps(listed),
+                         "the secret came back from a later read")
+
+        # It is a working credential, on a client with no session at all.
+        other = self._make(signed_in=False)
+        self.assertEqual(
+            other.get("/api/v1/osv/status",
+                      headers={"Authorization": f"Bearer {minted}"}).status_code, 200)
+
+    def test_what_comes_back_runs_when_pasted(self):
+        """The point of minting from the browser: not a secret to go and read
+        the reference about, but a command that works."""
+        payload = self.client.post(
+            "/api/v1/tokens", json={"label": "nightly cron"}).get_json()
+        minted, snippets = payload["token"], payload["snippets"]
+
+        self.assertIn("curl -s -X POST", snippets["curl"])
+        self.assertIn(f"X-VulnSight-Token: {minted}", snippets["curl"])
+        self.assertIn("/api/v1/search", snippets["curl"])
+        for snippet in snippets.values():
+            self.assertIn('"categories"', snippet)
+            self.assertIn(minted, snippet)
+
+        # The Python one is a whole program, so it has to compile.
+        compile(snippets["python"], "<snippet>", "exec")
+
+        # And the curl one is one shell command, continuations and all.
+        argv = shlex.split(snippets["curl"].replace("\\\n", " "))
+        self.assertEqual(argv[0], "curl")
+        self.assertIn("-d", argv)
+        body = json.loads(argv[argv.index("-d") + 1])
+        self.assertEqual(body["categories"], ["sqli"])
+
+        # Running exactly what it says gets a real answer.
+        header, value = argv[argv.index("-H") + 1].split(": ", 1)
+        with mock.patch("modules.ghsa_client.fetch_advisories", return_value=[SAMPLE]):
+            r = self._make(signed_in=False).post(
+                "/api/v1/search", json=body, headers={header: value})
+        self.assertEqual(r.status_code, 200, "the snippet's own request was refused")
+
+    def test_the_snippet_never_offers_to_send_a_token_in_the_clear(self):
+        """Behind a TLS-terminating proxy the request itself looks like http,
+        and a snippet that said http would put the token on the wire."""
+        client = self._make({"VULNSIGHT_SECURE_COOKIES": "1"})
+        snippets = client.post(
+            "/api/v1/tokens", json={"label": "nightly cron"}).get_json()["snippets"]
+        for name, snippet in snippets.items():
+            with self.subTest(snippet=name):
+                self.assertNotIn("http://", snippet)
+                self.assertIn("https://", snippet)
+
+    def test_a_token_cannot_mint_or_revoke_tokens(self):
+        person = self.client
+        minted = person.post(
+            "/api/v1/tokens", json={"label": "nightly cron"}).get_json()["token"]
+        token_id = person.get("/api/v1/tokens").get_json()["tokens"][0]["id"]
+
+        holder = self._make(signed_in=False)
+        headers = {"Authorization": f"Bearer {minted}"}
+        for method, path in (("post", "/api/v1/tokens"),
+                             ("get", "/api/v1/tokens"),
+                             ("post", f"/api/v1/tokens/{token_id}/revoke")):
+            with self.subTest(path=path, method=method):
+                call = getattr(holder, method)
+                r = call(path, headers=headers, json={"label": "escalated"})
+                self.assertEqual(r.status_code, 403, "a token reached token management")
+                self.assertIn("cannot create or revoke", r.get_json()["error"])
+        self.assertEqual(len(accounts.list_api_tokens()), 1, "a second token was minted")
+
+    def test_signing_out_is_enough_to_stop_minting(self):
+        anonymous = self._make(signed_in=False)
+        r = anonymous.post("/api/v1/tokens", json={"label": "nightly cron"})
+        self.assertEqual(r.status_code, 401, "an anonymous caller reached minting")
+
+    def test_revoking_ends_the_token_and_is_not_repeatable(self):
+        # _make() rebinds self.client, so the signed-in one is held here: the
+        # second half of this test is about what the *person* can still do.
+        person = self.client
+        minted = person.post(
+            "/api/v1/tokens", json={"label": "nightly cron"}).get_json()["token"]
+        token_id = person.get("/api/v1/tokens").get_json()["tokens"][0]["id"]
+
+        self.assertEqual(person.post(f"/api/v1/tokens/{token_id}/revoke").status_code, 200)
+        holder = self._make(signed_in=False)
+        self.assertEqual(
+            holder.get("/api/v1/osv/status",
+                       headers={"Authorization": f"Bearer {minted}"}).status_code, 401)
+        self.assertEqual(person.post(f"/api/v1/tokens/{token_id}/revoke").status_code, 404)
+        self.assertEqual(
+            person.get("/api/v1/tokens").get_json()["tokens"][0]["state"], "revoked")
+
+    def test_the_lifetime_is_the_caller_s_choice_within_bounds(self):
+        self.assertEqual(
+            self.client.post("/api/v1/tokens",
+                             json={"label": "default"}).status_code, 201)
+        self.assertEqual(
+            self.client.post("/api/v1/tokens",
+                             json={"label": "until revoked", "days": None}).status_code, 201)
+        rows = {t["label"]: t for t in self.client.get("/api/v1/tokens").get_json()["tokens"]}
+        self.assertIsNotNone(rows["default"]["expires_at"])
+        self.assertIsNone(rows["until revoked"]["expires_at"])
+
+        for days in (0, -1, 400, "90", True, 1.5):
+            with self.subTest(days=days):
+                r = self.client.post("/api/v1/tokens",
+                                     json={"label": "bad", "days": days})
+                self.assertEqual(r.status_code, 400, f"days={days!r} was accepted")
+        self.assertEqual(len(accounts.list_api_tokens()), 2)
+
+    def test_a_whole_number_of_days_survives_json(self):
+        """JSON has one number type, so 90 arrives as 90.0 from several
+        clients. Refusing it would fail the request the UI itself makes."""
+        r = self.client.post("/api/v1/tokens", json={"label": "from json", "days": 90.0})
+        self.assertEqual(r.status_code, 201)
+        self.assertIsNotNone(
+            self.client.get("/api/v1/tokens").get_json()["tokens"][0]["expires_at"])
+
+    def test_a_label_is_required_and_bounded(self):
+        for label in ("", "   ", None, "x" * 200):
+            with self.subTest(label=label):
+                r = self.client.post("/api/v1/tokens", json={"label": label})
+                self.assertEqual(r.status_code, 400)
+                self.assertIn("error", r.get_json())
+
+    def test_minting_is_same_origin_like_every_other_post(self):
+        r = self.client.post("/api/v1/tokens", json={"label": "cross site"},
+                             headers={"Origin": "https://evil.example"})
+        self.assertEqual(r.status_code, 403)
+        self.assertEqual(len(accounts.list_api_tokens()), 0)
+
+    def test_both_the_versioned_and_legacy_paths_answer(self):
+        self.assertEqual(self.client.get("/api/tokens").status_code, 200)
+        self.assertEqual(self.client.get("/api/v1/tokens").status_code, 200)
 
 
 if __name__ == "__main__":

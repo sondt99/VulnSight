@@ -749,7 +749,7 @@
       return null;
     }
   }
-  function toast(message, kind = "") {
+  function toast(message2, kind = "") {
     let region = document.getElementById("toast-region");
     if (!region) {
       region = document.createElement("div");
@@ -761,7 +761,7 @@
     }
     const t = document.createElement("div");
     t.className = `toast${kind ? ` is-${kind}` : ""}`;
-    t.textContent = message;
+    t.textContent = message2;
     t.setAttribute("role", kind === "error" ? "alert" : "status");
     region.appendChild(t);
     setTimeout(() => t.remove(), kind === "error" ? 8e3 : 5e3);
@@ -781,8 +781,8 @@
     // A declared field, not a parameter property: Node's type stripping, which
     // the unit tests run under, refuses syntax that emits code.
     status;
-    constructor(message, status) {
-      super(message);
+    constructor(message2, status) {
+      super(message2);
       this.status = status;
     }
   };
@@ -792,6 +792,13 @@
       headers: { "content-type": "application/json" },
       body: JSON.stringify(payload ?? {})
     });
+    return readJson(response, onUnauthorized);
+  }
+  async function apiGet(url, onUnauthorized) {
+    const response = await fetch(url, { headers: { accept: "application/json" } });
+    return readJson(response, onUnauthorized);
+  }
+  async function readJson(response, onUnauthorized) {
     let data = {};
     try {
       data = await response.json();
@@ -835,6 +842,154 @@
   function isTyping(target) {
     if (!(target instanceof HTMLElement)) return false;
     return target.isContentEditable || ["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName);
+  }
+
+  // frontend/src/tokens.ts
+  function orderTokens(tokens) {
+    const rank = (t) => t.state === "live" ? 0 : 1;
+    return tokens.slice().sort((a, b) => rank(a) - rank(b) || b.id - a.id);
+  }
+  function shortDate(iso) {
+    if (!iso) return "";
+    const when = new Date(iso);
+    if (Number.isNaN(when.getTime())) return "";
+    return when.toLocaleDateString(void 0, { year: "numeric", month: "short", day: "numeric" });
+  }
+  function expiryNote(token, now = /* @__PURE__ */ new Date()) {
+    if (token.state === "revoked") return "Revoked";
+    if (token.state === "expired") return "Expired";
+    if (!token.expires_at) return "No expiry";
+    const left = new Date(token.expires_at).getTime() - now.getTime();
+    if (Number.isNaN(left)) return "";
+    const days = Math.floor(left / 864e5);
+    if (days <= 0) return "Expires today";
+    if (days === 1) return "Expires tomorrow";
+    if (days < 31) return `Expires in ${days} days`;
+    const months = Math.round(days / 30);
+    return `Expires in ${months} month${months === 1 ? "" : "s"}`;
+  }
+  function lastUsedNote(token) {
+    const when = shortDate(token.last_used_at);
+    return when ? `Last used ${when}` : "Never used";
+  }
+  function tokenRowHtml(token) {
+    const live = token.state === "live";
+    const notes = [lastUsedNote(token), expiryNote(token)].filter(Boolean);
+    return [
+      `<li class="token-row${live ? "" : " token-row-done"}" data-token="${token.id}">`,
+      `<span class="token-label">${esc(token.label)}</span>`,
+      `<span class="token-note">${esc(notes.join(". "))}</span>`,
+      live ? `<button class="btn btn-quiet token-revoke" type="button" data-revoke="${token.id}" aria-label="Revoke ${esc(token.label)}">Revoke</button>` : "",
+      "</li>"
+    ].join("");
+  }
+  function tokenListHtml(tokens) {
+    if (!tokens.length) {
+      return '<li class="token-empty">No tokens yet. Create one to call the API from a script.</li>';
+    }
+    return orderTokens(tokens).map(tokenRowHtml).join("");
+  }
+
+  // frontend/src/access.ts
+  var message = (e) => e instanceof Error ? e.message : String(e);
+  function setupTokens(onUnauthorized) {
+    const opener = $maybe("#tokens-open");
+    const dialog = $maybe("#tokens-dialog");
+    if (!opener || !dialog || typeof dialog.showModal !== "function") return;
+    const list = $("#token-list");
+    const form = $("#tokens-form");
+    const label = $("#token-label");
+    const days = $("#token-days");
+    const create = $("#token-create");
+    const minted = $("#token-minted");
+    const shown = ["#token-value", "#token-curl", "#token-python"].map((id) => $(id));
+    const forgetSecret = () => {
+      minted.hidden = true;
+      for (const element of shown) element.textContent = "";
+    };
+    const refresh = async () => {
+      try {
+        const data = await apiGet("/api/v1/tokens", onUnauthorized);
+        list.innerHTML = tokenListHtml(data.tokens);
+      } catch (e) {
+        if (!(e instanceof ApiError && e.status === 401)) toast(`The tokens did not load: ${message(e)}`, "error");
+      }
+    };
+    const mint = async () => {
+      const name = label.value.trim();
+      if (!name) {
+        toast("Say what will use the token", "error");
+        label.focus();
+        return;
+      }
+      create.disabled = true;
+      try {
+        const lifetime = days.value === "never" ? null : Number(days.value);
+        const data = await apiPost("/api/v1/tokens", { label: name, days: lifetime }, onUnauthorized);
+        const [value, curl, python] = shown;
+        if (value) value.textContent = data.token;
+        if (curl) curl.textContent = data.snippets.curl;
+        if (python) python.textContent = data.snippets.python;
+        minted.hidden = false;
+        form.reset();
+        toast("Token created. Copy it now", "ok");
+        await refresh();
+      } catch (e) {
+        if (!(e instanceof ApiError && e.status === 401)) toast(message(e), "error");
+      } finally {
+        create.disabled = false;
+      }
+    };
+    const revoke = async (button) => {
+      const id = button.dataset.revoke ?? "";
+      if (!/^\d+$/.test(id)) return;
+      if (!window.confirm("Revoke this token? Scripts that use it stop working within 30 seconds.")) return;
+      button.disabled = true;
+      try {
+        await apiPost(`/api/v1/tokens/${id}/revoke`, {}, onUnauthorized);
+        toast("Token revoked", "ok");
+      } catch (e) {
+        if (!(e instanceof ApiError && e.status === 401)) toast(message(e), "error");
+      }
+      await refresh();
+    };
+    const copy = async (button) => {
+      const source = $maybe(`#${button.dataset.copy ?? ""}`);
+      const text = source?.textContent ?? "";
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        toast("Copied", "ok");
+      } catch {
+        const range = document.createRange();
+        if (source) range.selectNodeContents(source);
+        window.getSelection()?.removeAllRanges();
+        window.getSelection()?.addRange(range);
+        toast("Selected. Copy it with Ctrl+C", "error");
+      }
+    };
+    opener.addEventListener("click", () => {
+      forgetSecret();
+      dialog.showModal();
+      label.focus();
+      void refresh();
+    });
+    $("#tokens-close").addEventListener("click", () => dialog.close());
+    dialog.addEventListener("close", forgetSecret);
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      void mint();
+    });
+    dialog.addEventListener("click", (event) => {
+      const target = event.target instanceof Element ? event.target : null;
+      const revokeButton = target?.closest("[data-revoke]");
+      if (revokeButton) {
+        void revoke(revokeButton);
+        return;
+      }
+      const copyButton = target?.closest("[data-copy]");
+      if (copyButton) void copy(copyButton);
+    });
   }
 
   // frontend/src/main.ts
@@ -967,8 +1122,8 @@
     renderFiltersValue();
     updateActionButtons();
   }
-  function announce(message) {
-    $("#selection-live").textContent = message;
+  function announce(message2) {
+    $("#selection-live").textContent = message2;
   }
   function updateNvdHint() {
     const hint = $maybe(".nvd-hint");
@@ -1339,10 +1494,10 @@
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) return false;
       meta = null;
-      const message = e instanceof Error ? e.message : String(e);
-      $("#results").innerHTML = `<div class="px-6 py-12"><p class="notice">${esc(message)}</p></div>`;
+      const message2 = e instanceof Error ? e.message : String(e);
+      $("#results").innerHTML = `<div class="px-6 py-12"><p class="notice">${esc(message2)}</p></div>`;
       $("#summary").textContent = "The search failed.";
-      toast(message, "error");
+      toast(message2, "error");
       return false;
     } finally {
       button.disabled = false;
@@ -1542,6 +1697,7 @@
     $maybe("#ai-test")?.addEventListener("click", () => {
       void testAI();
     });
+    setupTokens(sessionEnded);
     input("only_match").addEventListener("change", async (e) => {
       const box = e.target;
       if (box.checked && items.length) {

@@ -213,4 +213,44 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
           '                    "overflows"],')],
         "test_cwe_categories",
     ),
+    # --- API tokens minted from the browser -------------------------------
+    (
+        # A token is the credential most likely to leak. If it could mint
+        # more, revoking the one that leaked would not end the access.
+        "a token can mint and revoke tokens",
+        [("app.py",
+          '        if g.get("user") is None:',
+          "        if False:")],
+        "test_app",
+    ),
+    (
+        "an expired token is still accepted",
+        [("modules/accounts.py",
+          "                  AND (expires_at IS NULL OR expires_at > now())\n",
+          "")],
+        "test_accounts",
+    ),
+    (
+        "a token minted without a lifetime lasts forever",
+        [("modules/accounts.py",
+          "                     days: int | None = DEFAULT_TOKEN_DAYS) -> str:",
+          "                     days: int | None = None) -> str:")],
+        "test_accounts",
+    ),
+    (
+        "a token lifetime from a request is not bounded",
+        [("modules/accounts.py",
+          "    if not 1 <= days <= MAX_TOKEN_DAYS:",
+          "    if False:")],
+        "test_accounts",
+    ),
+    (
+        # Behind a TLS-terminating proxy the request looks like http, and a
+        # snippet that said so would put the token on the wire in the clear.
+        "the token snippet says http behind a TLS proxy",
+        [("app.py",
+          '        if root.startswith("http://") and _secure_cookies():',
+          "        if False:")],
+        "test_app",
+    ),
 ]

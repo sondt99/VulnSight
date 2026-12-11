@@ -203,11 +203,13 @@ def cmd_ai_import_env(_args) -> None:
 def cmd_token(args) -> None:
     if args.action == "list":
         _print_rows(accounts.list_api_tokens(),
-                    ["id", "label", "created_by", "created_at", "last_used_at", "revoked_at"])
+                    ["id", "label", "state", "created_by", "created_at",
+                     "last_used_at", "expires_at", "revoked_at"])
     elif args.action == "create":
         if not args.value:
             raise SystemExit("token create needs a LABEL")
-        token = accounts.create_api_token(args.value)
+        token = accounts.create_api_token(
+            args.value, days=None if args.forever else args.days)
         print("Store this now; it is not shown again:")
         print(token)
     elif args.action == "revoke":
@@ -554,6 +556,12 @@ def build_parser() -> argparse.ArgumentParser:
     token = sub.add_parser("token", help="API tokens for scripts")
     token.add_argument("action", choices=["create", "list", "revoke"])
     token.add_argument("value", nargs="?", help="label (create) or id (revoke)")
+    token.add_argument("--days", type=int, default=accounts.DEFAULT_TOKEN_DAYS,
+                       help=f"how long a new token lasts "
+                            f"(default {accounts.DEFAULT_TOKEN_DAYS}, "
+                            f"maximum {accounts.MAX_TOKEN_DAYS})")
+    token.add_argument("--forever", action="store_true",
+                       help="the token lasts until it is revoked")
     token.set_defaults(func=cmd_token)
 
     osv = sub.add_parser("osv", help="the OSV index")

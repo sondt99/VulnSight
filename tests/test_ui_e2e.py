@@ -33,6 +33,8 @@ import socket
 import sys
 import threading
 import unittest
+import urllib.error
+import urllib.request
 from collections.abc import Callable
 from typing import Any
 from unittest import mock
@@ -2414,6 +2416,79 @@ class TestThePageKeepsItsPolicy(UITestCase):
         self.page.click("#theme-toggle")
         self.page.wait_for_timeout(300)
         self.assertEqual(self.errors, [])
+
+
+class TestApiTokensFromThePage(UITestCase):
+    """A signed-in person mints a token from the top bar, sees it once with
+    a command that runs, and can revoke it; nobody needs the command line.
+
+    The token is then used the way a script would use it: a separate HTTP
+    client with no session cookie, sending only the header."""
+
+    def _call_with(self, token):
+        request = urllib.request.Request(
+            self.base + "api/v1/osv/status", headers={"X-VulnSight-Token": token})
+        try:
+            with urllib.request.urlopen(request, timeout=10) as response:
+                return response.status
+        except urllib.error.HTTPError as e:
+            return e.code
+
+    def _mint(self, label="nightly scan"):
+        self.open()
+        self.page.click("#tokens-open")
+        self.page.wait_for_selector("#tokens-dialog[open]")
+        self.page.fill("#token-label", label)
+        self.page.click("#token-create")
+        self.page.wait_for_selector("#token-minted:not([hidden])")
+        return self.page.text_content("#token-value") or ""
+
+    def test_a_minted_token_works_from_a_script(self):
+        token = self._mint()
+        self.assertGreater(len(token), 30)
+        self.assertEqual(self._call_with(token), 200)
+        self.assertEqual(self._call_with(token + "x"), 401)
+
+    def test_what_is_shown_is_a_command_that_carries_it(self):
+        token = self._mint()
+        curl = self.page.text_content("#token-curl") or ""
+        python = self.page.text_content("#token-python") or ""
+        self.assertIn(token, curl)
+        self.assertIn(token, python)
+        self.assertIn(self.base.rstrip("/") + "/api/v1/search", curl,
+                      "the command names a different host than the one in use")
+
+    def test_the_list_shows_it_and_the_secret_is_gone_on_reopen(self):
+        token = self._mint("weekly report")
+        self.page.wait_for_selector("#token-list .token-row")
+        self.assertIn("weekly report", self.page.text_content("#token-list") or "")
+        self.assertNotIn(token, self.page.text_content("#token-list") or "",
+                         "the list repeats the secret")
+
+        self.page.click("#tokens-close")
+        self.page.click("#tokens-open")
+        self.page.wait_for_selector("#tokens-dialog[open]")
+        self.assertTrue(self.page.is_hidden("#token-minted"))
+        self.assertEqual(self.page.text_content("#token-value"), "",
+                         "a secret from an earlier open came back")
+
+    def test_revoking_from_the_list_ends_it(self):
+        token = self._mint()
+        self.page.on("dialog", lambda d: d.accept())
+        self.page.wait_for_selector("#token-list [data-revoke]")
+        self.page.click("#token-list [data-revoke]")
+        self.page.wait_for_selector("#token-list .token-row-done")
+        self.assertEqual(self._call_with(token), 401)
+
+    def test_a_label_is_asked_for_before_anything_is_sent(self):
+        before = len(accounts.list_api_tokens())
+        self.open()
+        self.page.click("#tokens-open")
+        self.page.wait_for_selector("#tokens-dialog[open]")
+        self.page.click("#token-create")
+        self.assertTrue(self.page.is_hidden("#token-minted"))
+        self.assertEqual(len(accounts.list_api_tokens()), before,
+                         "a token was minted with no label")
 
 
 if __name__ == "__main__":

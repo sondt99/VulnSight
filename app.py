@@ -85,6 +85,13 @@ def _json_object() -> tuple[dict | None, tuple | None]:
     return body, None
 
 
+def _iso(value) -> str | None:
+    """A timestamp as ISO-8601 UTC, or None. The database returns datetimes;
+    JSON has no date, and a client that parses one needs the zone said out
+    loud rather than inferred from the server's own."""
+    return value.isoformat() if value is not None else None
+
+
 def _search_payload(q: search_service.SearchQuery, outcome) -> dict:
     """The body of a search response.
 
@@ -702,6 +709,121 @@ def create_app():
             "supported": list(osv_client.ECOSYSTEM_MAP.keys()),
             "cached": osv_client.cache_status(),
         })
+
+    # ------------------------------------------------------------- tokens
+    # Minting, listing and revoking are the one part of the API a bearer
+    # token cannot reach. A token is pasted into scripts and CI, so it is the
+    # credential most likely to leak; if it could mint more, revoking the one
+    # that leaked would not end the access it bought. A person at a browser,
+    # who signed in with a password, is the only thing that can.
+    def _signed_in_person():
+        if g.get("user") is None:
+            return None, (jsonify({
+                "error": "Sign in from a browser to manage API tokens. "
+                         "A token cannot create or revoke tokens."}), 403)
+        return g.user, None
+
+    def _api_origin() -> str:
+        """The scheme and host the caller reached us on, for a snippet they
+        paste elsewhere. Taken from this request, not from configuration: a
+        deployment answers on several names, and the one that works from
+        their machine is the one they are using now."""
+        root = request.url_root.rstrip("/")
+        # Behind a TLS-terminating proxy the request itself looks like http,
+        # and a snippet that said http would send the token in the clear.
+        if root.startswith("http://") and _secure_cookies():
+            root = "https://" + root[len("http://"):]
+        return root
+
+    def _snippets(token: str) -> dict:
+        """A command line and a program, each complete and each carrying the
+        token and host already. The point of minting from the browser is that
+        what comes back runs when pasted, rather than sending the person to
+        the reference to assemble it.
+
+        Composed here rather than in the page because no browser source may
+        contain the name of the auth header (tests/frontend/dom.test.ts):
+        the session is an HttpOnly cookie, and script that knows how to
+        present a credential is script that can be made to leak one.
+        """
+        origin = _api_origin()
+        query = '{"categories":["sqli"],"ecosystem":"maven","max_results":20}'
+        curl = (f"curl -s -X POST {origin}/api/v1/search \\\n"
+                f'  -H "X-VulnSight-Token: {token}" \\\n'
+                f'  -H "Content-Type: application/json" \\\n'
+                f"  -d '{query}'")
+        # The URL and the token get lines of their own: they are the two
+        # values a person edits, and the rest then fits a terminal without
+        # scrolling sideways.
+        python = (
+            "import json, urllib.request\n"
+            "\n"
+            f'URL = "{origin}/api/v1/search"\n'
+            f'TOKEN = "{token}"\n'
+            "\n"
+            'body = json.dumps({"categories": ["sqli"], "ecosystem": "maven",\n'
+            '                   "max_results": 20}).encode()\n'
+            "request = urllib.request.Request(URL, data=body, headers={\n"
+            '    "X-VulnSight-Token": TOKEN, "Content-Type": "application/json"})\n'
+            "with urllib.request.urlopen(request) as response:\n"
+            "    found = json.load(response)\n"
+            'print(found["count"], "advisories")')
+        return {"curl": curl, "python": python}
+
+    def _token_row(row: dict) -> dict:
+        """One token as the UI reads it: never the secret, which is not stored."""
+        return {
+            "id": row["id"],
+            "label": row["label"],
+            "state": row["state"],
+            "created_at": _iso(row["created_at"]),
+            "created_by": row["created_by"],
+            "last_used_at": _iso(row["last_used_at"]),
+            "expires_at": _iso(row["expires_at"]),
+        }
+
+    @app.route("/api/tokens")
+    @app.route("/api/v1/tokens")
+    def api_tokens_list():
+        _person, error = _signed_in_person()
+        if error:
+            return error
+        return jsonify({"tokens": [_token_row(r) for r in accounts.list_api_tokens()],
+                        "default_days": accounts.DEFAULT_TOKEN_DAYS,
+                        "max_days": accounts.MAX_TOKEN_DAYS})
+
+    @app.route("/api/tokens", methods=["POST"])
+    @app.route("/api/v1/tokens", methods=["POST"])
+    def api_tokens_create():
+        person, error = _signed_in_person()
+        if error:
+            return error
+        body, error = _json_object()
+        if error:
+            return error
+        assert body is not None
+        days = body.get("days", accounts.DEFAULT_TOKEN_DAYS)
+        if days is not None and not isinstance(days, bool) and isinstance(days, float):
+            # 90.0 from JSON is a whole number of days; 90.5 is not a day count.
+            days = int(days) if days.is_integer() else days
+        try:
+            token = accounts.create_api_token(
+                str(body.get("label") or ""), created_by=person, days=days)
+        except accounts.AccountError as e:
+            return jsonify({"error": str(e)}), 400
+        # The only time the secret exists outside the caller's own script.
+        return jsonify({"token": token, "shown_once": True,
+                        "snippets": _snippets(token)}), 201
+
+    @app.route("/api/tokens/<int:token_id>/revoke", methods=["POST"])
+    @app.route("/api/v1/tokens/<int:token_id>/revoke", methods=["POST"])
+    def api_tokens_revoke(token_id: int):
+        _person, error = _signed_in_person()
+        if error:
+            return error
+        if not accounts.revoke_api_token(token_id):
+            return jsonify({"error": "No such active token."}), 404
+        return jsonify({"revoked": token_id})
 
     @app.route("/api/search", methods=["POST"])
     @app.route("/api/v1/search", methods=["POST"])

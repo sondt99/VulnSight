@@ -1,6 +1,7 @@
 """Accounts, browser sessions and API tokens (modules/accounts.py)."""
 
 import hashlib
+import inspect
 import os
 import sys
 import time
@@ -256,6 +257,66 @@ class TestApiTokens(AccountsTestCase):
         for token in (None, "", "forged"):
             with self.subTest(token=token):
                 self.assertFalse(accounts.api_token_valid(token))
+
+    def test_a_token_expires_on_its_own(self):
+        """A token is pasted into a script and forgotten, so it outlives the
+        reason it was made. Nothing but an expiry ends those."""
+        token = accounts.create_api_token("nightly cron", days=90)
+        self.assertTrue(accounts.api_token_valid(token))
+        row = accounts.list_api_tokens()[0]
+        self.assertEqual(row["state"], "live")
+        self.assertIsNotNone(row["expires_at"])
+        days = (row["expires_at"] - row["created_at"]).total_seconds() / 86400
+        self.assertAlmostEqual(days, 90, delta=0.01)
+
+    def test_an_expired_token_is_refused_and_says_so(self):
+        token = accounts.create_api_token("nightly cron", days=1)
+        self.assertTrue(accounts.api_token_valid(token))        # now cached
+        with db.connection() as conn:
+            conn.execute("UPDATE api_tokens SET expires_at = now() - interval '1 second'")
+        accounts._forget_all()
+        self.assertFalse(accounts.api_token_valid(token), "an expired token was accepted")
+        row = accounts.list_api_tokens()[0]
+        self.assertEqual(row["state"], "expired")
+        self.assertIsNone(row["revoked_at"], "expiry is not revocation")
+        self.assertEqual(accounts.list_api_tokens(live_only=True), [])
+
+    def test_the_default_is_an_end_date_not_forever(self):
+        accounts.create_api_token("nightly cron")
+        self.assertIsNotNone(accounts.list_api_tokens()[0]["expires_at"],
+                             "a token minted without a stated lifetime never ends")
+        self.assertEqual(accounts.DEFAULT_TOKEN_DAYS, 90)
+
+    def test_until_revoked_is_still_available(self):
+        """Some callers genuinely want one: a deploy key an operator rotates
+        on their own schedule."""
+        token = accounts.create_api_token("the long-lived one", days=None)
+        self.assertTrue(accounts.api_token_valid(token))
+        self.assertIsNone(accounts.list_api_tokens()[0]["expires_at"])
+        self.assertEqual(accounts.list_api_tokens()[0]["state"], "live")
+
+    def test_a_lifetime_is_bounded_and_whole(self):
+        """`days` arrives from a request body, so it is checked, not trusted.
+        A bool is an int in Python, and True would otherwise mint a one-day
+        token for a caller who sent `"days": true`."""
+        for days in (0, -1, 366, 1.5, "90", True):
+            with self.subTest(days=days), self.assertRaises(accounts.AccountError):
+                accounts.create_api_token("nightly cron", days=days)
+        self.assertEqual(_one("SELECT count(*) AS n FROM api_tokens")["n"], 0)
+
+    def test_a_label_is_bounded(self):
+        """The column is unbounded text and the value now arrives from a
+        request rather than from an operator's own terminal."""
+        with self.assertRaises(accounts.AccountError):
+            accounts.create_api_token("x" * (accounts.MAX_LABEL_LENGTH + 1))
+
+    def test_the_expiry_is_the_database_clock_not_this_process(self):
+        """A host whose clock is minutes off would otherwise mint tokens that
+        expire early or late by that much, measured against the now() the
+        validator reads from the server."""
+        source = inspect.getsource(accounts.create_api_token)
+        self.assertIn("now() + make_interval", source)
+        self.assertNotIn("datetime", source)
 
     def test_a_token_needs_a_label_saying_what_uses_it(self):
         """An unlabeled token cannot be revoked with confidence later."""

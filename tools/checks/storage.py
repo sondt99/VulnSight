@@ -127,8 +127,8 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
     (
         "an API token is stored as-is",
         [("modules/accounts.py",
-          "            (label, crypto.token_hash(token), created_by.id if created_by else None),",
-          "            (label, token.encode(), created_by.id if created_by else None),"),
+          "            (label, crypto.token_hash(token),\n",
+          "            (label, token.encode(),\n"),
          ("modules/accounts.py",
           "    digest = crypto.token_hash(token)\n"
           "    now = time.monotonic()\n"

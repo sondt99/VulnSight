@@ -322,11 +322,28 @@ $$;
 """
 
 
+# A token minted from the browser is handed to a script, pasted into a shell
+# and forgotten, so it outlives the reason it was made. An expiry gives every
+# one of them an end even when nobody comes back to revoke it. NULL keeps the
+# old meaning, "until revoked", which the operator can still choose, and which
+# every token minted before this migration already has.
+_V4_API_TOKEN_EXPIRY = """
+ALTER TABLE api_tokens ADD COLUMN expires_at timestamptz;
+
+-- Validation reads one row by hash and now also compares the expiry, so the
+-- index that serves it covers both. Partial: a revoked token is never looked
+-- up by hash again.
+CREATE INDEX api_tokens_live_idx ON api_tokens (token_hash, expires_at)
+    WHERE revoked_at IS NULL;
+"""
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "initial schema", _V1_INITIAL),
     Migration(2, "rate limit function", _V2_RATE_LIMIT_FUNCTION),
     Migration(3, "timeouts; rate limit prune without deadlocks",
               _V3_TIMEOUTS_AND_RATE_LIMIT_PRUNE),
+    Migration(4, "api tokens expire", _V4_API_TOKEN_EXPIRY),
 )
 
 #: Every application table, for maintenance and the test harness. Order is

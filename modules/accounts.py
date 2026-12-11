@@ -23,6 +23,10 @@ from . import crypto, db
 
 MIN_PASSWORD_LENGTH = 8
 DEFAULT_SESSION_TTL = 7 * 24 * 3600
+#: A label says what uses a token, so it is a few words. The column is
+#: unbounded text and the value now arrives from a request rather than
+#: from an operator's own terminal.
+MAX_LABEL_LENGTH = 100
 _LOOKUP_TTL = 30.0
 
 
@@ -235,16 +239,50 @@ def end_session(token: str | None) -> None:
 # API tokens
 # ---------------------------------------------------------------------------
 
-def create_api_token(label: str, *, created_by: User | None = None) -> str:
-    """Mint a bearer token; returns the plaintext, which is not stored."""
+#: What a token minted without a stated lifetime gets. A token is pasted into
+#: a script and forgotten, so the default is an end date rather than forever;
+#: `days=None` still means "until revoked" for the cases that need it.
+DEFAULT_TOKEN_DAYS = 90
+#: Longer than this is indistinguishable from forever, and `days` arrives from
+#: a request, so it is bounded rather than trusted.
+MAX_TOKEN_DAYS = 365
+
+
+def token_lifetime(days: int | None) -> int | None:
+    """The stored lifetime for a requested one, or None for "until revoked"."""
+    if days is None:
+        return None
+    if not isinstance(days, int) or isinstance(days, bool):
+        raise AccountError("the number of days must be a whole number")
+    if not 1 <= days <= MAX_TOKEN_DAYS:
+        raise AccountError(
+            f"a token lasts between 1 and {MAX_TOKEN_DAYS} days, or until revoked")
+    return days
+
+
+def create_api_token(label: str, *, created_by: User | None = None,
+                     days: int | None = DEFAULT_TOKEN_DAYS) -> str:
+    """Mint a bearer token; returns the plaintext, which is not stored.
+
+    `days` is how long it stays valid; None means until it is revoked.
+    """
     label = (label or "").strip()
     if not label:
         raise AccountError("an API token needs a label saying what uses it")
+    if len(label) > MAX_LABEL_LENGTH:
+        raise AccountError(f"a label may not exceed {MAX_LABEL_LENGTH} characters")
+    lifetime = token_lifetime(days)
     token = crypto.new_token()
+    # Computed by the database, not by this process: a host whose clock is
+    # minutes off would otherwise mint tokens that expire early or late by
+    # that much, against a now() the validator reads from the server.
     with db.autocommit() as conn:
         conn.execute(
-            "INSERT INTO api_tokens (label, token_hash, created_by) VALUES (%s, %s, %s)",
-            (label, crypto.token_hash(token), created_by.id if created_by else None),
+            "INSERT INTO api_tokens (label, token_hash, created_by, expires_at) "
+            "VALUES (%s, %s, %s, CASE WHEN %s::int IS NULL THEN NULL "
+            "                         ELSE now() + make_interval(days => %s::int) END)",
+            (label, crypto.token_hash(token),
+             created_by.id if created_by else None, lifetime, lifetime),
         )
     return token
 
@@ -262,6 +300,7 @@ def api_token_valid(token: str | None) -> bool:
         row = conn.execute(
             """UPDATE api_tokens SET last_used_at = now()
                 WHERE token_hash = %s AND revoked_at IS NULL
+                  AND (expires_at IS NULL OR expires_at > now())
             RETURNING id""",
             (digest,),
         ).fetchone()
@@ -285,11 +324,23 @@ def revoke_api_token(token_id: int) -> bool:
     return revoked
 
 
-def list_api_tokens() -> list[dict]:
+def list_api_tokens(*, live_only: bool = False) -> list[dict]:
+    """Every token, or only the ones a request would still be accepted with.
+
+    `state` is what the row means rather than three timestamps a caller has
+    to compare for itself: a page that renders "expired" from a date does the
+    comparison in the browser's clock, which is not the one the validator
+    uses.
+    """
     with db.autocommit() as conn:
-        return conn.execute(
+        rows = conn.execute(
             """SELECT t.id, t.label, u.email AS created_by, t.created_at,
-                      t.last_used_at, t.revoked_at
+                      t.last_used_at, t.revoked_at, t.expires_at,
+                      CASE WHEN t.revoked_at IS NOT NULL THEN 'revoked'
+                           WHEN t.expires_at IS NOT NULL
+                            AND t.expires_at <= now() THEN 'expired'
+                           ELSE 'live' END AS state
                  FROM api_tokens t LEFT JOIN users u ON u.id = t.created_by
                 ORDER BY t.id"""
         ).fetchall()
+    return [r for r in rows if r["state"] == "live"] if live_only else rows

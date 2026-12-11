@@ -11,7 +11,8 @@ whose response shape is held stable.
 
 The unversioned aliases (`/api/meta`, `/api/cwes`, `/api/osv/status`,
 `/api/search`, `/api/jobs`, `/api/jobs/<job_id>`, `/api/ai/classify`,
-`/api/ai/test`, `/api/openapi.json`) are kept indefinitely, with no
+`/api/ai/test`, `/api/openapi.json`, `/api/tokens`,
+`/api/tokens/<int:token_id>/revoke`) are kept indefinitely, with no
 deprecation planned. The UI
 still uses them. Both spellings hit the same handler, share the same rate-limit
 bucket, and return byte-identical payloads.
@@ -77,10 +78,12 @@ exist) is guarded until someone lists it as public in `app.py`.
 **A script** sends a token as `X-VulnSight-Token: <token>` or
 `Authorization: Bearer <token>`. Two kinds are accepted:
 
-- **A per-script token**: `python -m modules.admin token create "nightly cron"`
-  prints it once. Only its SHA-256 is stored (`api_tokens`), so it cannot be
-  read back; `token list` shows each token's label and when it was last used,
-  and `token revoke ID` ends it.
+- **A per-script token**. Sign in and use **API tokens** in the top bar, or
+  run `python -m modules.admin token create "nightly cron"`. Either way it is
+  printed once: only its SHA-256 is stored (`api_tokens`), so it cannot be
+  read back. It lasts 90 days by default (`--days N`, up to 365, or
+  `--forever`), and both the page and `token list` show each token's label,
+  state and last use. `token revoke ID`, or the button, ends it.
 - **`VULNSIGHT_API_TOKEN`**, one static value set in the environment and
   compared in constant time. Simpler, but shared by everything that uses it
   and only revoked by changing it and restarting.
@@ -468,6 +471,61 @@ without classifying anything. With no provider configured it answers:
 ```json
 {"ok": true, "model": "glm-4", "reply": "…"}
 ```
+
+## `GET /api/v1/tokens`
+
+Every API token, without its secret. Answers a **signed-in browser session
+only**: a bearer token gets `403`, here and on the two below. A token is the
+credential most likely to leak (it is pasted into scripts and CI), and if it
+could mint more, revoking the one that leaked would not end the access it
+bought.
+
+```jsonc
+{
+  "tokens": [{
+    "id": 3, "label": "nightly scan", "state": "live",   // live | expired | revoked
+    "created_at": "2026-12-11T02:40:00+00:00", "created_by": "you@example.com",
+    "last_used_at": null, "expires_at": "2027-03-11T02:40:00+00:00"
+  }],
+  "default_days": 90,
+  "max_days": 365
+}
+```
+
+`state` is decided by the server's clock, the one validation uses, so a page
+never has to compare dates in the browser's. `created_by` is null for a
+token made from the command line; `expires_at` is null for one that lasts
+until revoked.
+
+## `POST /api/v1/tokens`
+
+```json
+{"label": "nightly scan", "days": 90}
+```
+
+`label` is required (up to 100 characters). `days` defaults to 90, may be 1
+to 365, or `null` for until revoked. Answers `201`:
+
+```jsonc
+{
+  "token": "…",            // the only time the secret is ever sent
+  "shown_once": true,
+  "snippets": {            // a search that runs when pasted, with the token
+    "curl": "curl -s -X POST https://…/api/v1/search \\ …",   // and this host
+    "python": "import json, urllib.request\n…"
+  }
+}
+```
+
+The snippets are composed by the server, which knows the host the caller
+reached it on, and because no browser source may contain the name of the
+auth header. Behind a TLS-terminating proxy they say `https`.
+
+## `POST /api/v1/tokens/<int:token_id>/revoke`
+
+Ends the token: `200 {"revoked": 3}`, or `404` when there is no active token
+with that id. Each process caches a token lookup for 30 seconds, so a script
+already running may be answered for that long.
 
 ---
 

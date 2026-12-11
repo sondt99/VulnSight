@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import functools
 
+from .accounts import DEFAULT_TOKEN_DAYS, MAX_LABEL_LENGTH, MAX_TOKEN_DAYS
 from .config import MAX_AI_BATCH, MAX_AI_CALLS_PER_REQUEST
 from .cwe_categories import CATEGORIES, ECOSYSTEMS, SEVERITIES
 from .search_service import (DEFAULT_MAX_RESULTS, MAX_AFFECTS_LENGTH,
@@ -342,6 +343,71 @@ _CLASSIFY_RESPONSE = {
 # carried each schema twice (_ERROR six times, through _ERROR_RESPONSE) and
 # a generator emitted anonymous inline models instead of Error, Advisory,
 # Job and SearchResponse. The registry was decoration.
+_SESSION_SCHEME = "vulnsightSession"
+
+_API_TOKEN = {
+    "type": "object",
+    "required": ["id", "label", "state", "created_at", "created_by",
+                 "last_used_at", "expires_at"],
+    "properties": {
+        "id": {"type": "integer"},
+        "label": {"type": "string", "description": "What uses it."},
+        "state": {"type": "string", "enum": ["live", "expired", "revoked"],
+                  "description": "Decided by the server's clock, the one the "
+                                 "validator uses."},
+        "created_at": {"type": "string", "nullable": True, "format": "date-time"},
+        "created_by": {"type": "string", "nullable": True,
+                       "description": "The account's email; null when it was "
+                                      "made from the command line."},
+        "last_used_at": {"type": "string", "nullable": True, "format": "date-time"},
+        "expires_at": {"type": "string", "nullable": True, "format": "date-time",
+                       "description": "null: valid until revoked."},
+    },
+}
+
+_TOKEN_LIST = {
+    "type": "object",
+    "required": ["tokens", "default_days", "max_days"],
+    "properties": {
+        "tokens": {"type": "array", "items": _API_TOKEN},
+        "default_days": {"type": "integer"},
+        "max_days": {"type": "integer"},
+    },
+}
+
+_MINT_REQUEST = {
+    "type": "object",
+    "required": ["label"],
+    "properties": {
+        "label": {"type": "string", "minLength": 1, "maxLength": MAX_LABEL_LENGTH,
+                  "description": "What will use the token."},
+        "days": {"type": "integer", "nullable": True, "minimum": 1, "maximum": MAX_TOKEN_DAYS,
+                 "default": DEFAULT_TOKEN_DAYS,
+                 "description": "How long it is valid; null for until revoked."},
+    },
+}
+
+_MINTED = {
+    "type": "object",
+    "required": ["token", "shown_once", "snippets"],
+    "properties": {
+        "token": {"type": "string",
+                  "description": "The secret. Only its SHA-256 is stored, so "
+                                 "this is the only time it is ever sent."},
+        "shown_once": {"type": "boolean", "const": True},
+        "snippets": {
+            "type": "object",
+            "required": ["curl", "python"],
+            "properties": {
+                "curl": {"type": "string"},
+                "python": {"type": "string"},
+            },
+            "description": "A search that runs when pasted, with the token "
+                           "and the host this request reached already in it.",
+        },
+    },
+}
+
 _COMPONENT_NAMES: dict[int, str] = {}
 
 
@@ -389,6 +455,9 @@ _COMPONENTS: tuple[tuple[str, dict], ...] = (
     ("Job", _JOB),
     ("Verdict", _VERDICT),
     ("ClassifyResponse", _CLASSIFY_RESPONSE),
+    ("TokenList", _TOKEN_LIST),
+    ("MintRequest", _MINT_REQUEST),
+    ("MintedToken", _MINTED),
 )
 for _name, _schema in _COMPONENTS:
     _component(_name, _schema)
@@ -439,7 +508,18 @@ def build_spec(server_url: str = "/") -> dict:
                         "browser signed in at /login sends its session "
                         "cookie instead."
                     ),
-                }
+                },
+                _SESSION_SCHEME: {
+                    "type": "apiKey",
+                    "in": "cookie",
+                    "name": "vulnsight_session",
+                    "description": (
+                        "The cookie a browser gets by signing in at /login. "
+                        "Managing tokens accepts only this: a token is the "
+                        "credential most likely to leak, so it cannot mint "
+                        "or revoke tokens (403)."
+                    ),
+                },
             },
             # _VERDICT and _CLASSIFY_RESPONSE were used by the paths and
             # never registered here, so they were the only two shapes a
@@ -659,6 +739,64 @@ def build_spec(server_url: str = "/") -> dict:
                         "401": _ERROR_RESPONSE,
                         "415": _ERROR_RESPONSE,
                         "429": _ERROR_RESPONSE,
+                    },
+                }
+            },
+            "/api/v1/tokens": {
+                "get": {
+                    "operationId": "listTokens",
+                    "summary": "Every API token, without its secret",
+                    "security": [{_SESSION_SCHEME: []}],
+                    "responses": {
+                        "200": _json_response("Tokens", _TOKEN_LIST),
+                        "401": _ERROR_RESPONSE,
+                        "403": _ERROR_RESPONSE,
+                    },
+                },
+                "post": {
+                    "operationId": "mintToken",
+                    "summary": "Mint a token for a script",
+                    "description": (
+                        f"Valid for {DEFAULT_TOKEN_DAYS} days unless `days` says "
+                        f"otherwise (1 to {MAX_TOKEN_DAYS}, or null for until "
+                        "revoked). The secret is in this response and nowhere "
+                        "else, ever."
+                    ),
+                    "security": [{_SESSION_SCHEME: []}],
+                    "requestBody": _json_body(_MINT_REQUEST),
+                    "responses": {
+                        "201": _json_response("The new token, shown once", _MINTED),
+                        "400": _ERROR_RESPONSE,
+                        "401": _ERROR_RESPONSE,
+                        "403": _ERROR_RESPONSE,
+                        "415": _ERROR_RESPONSE,
+                    },
+                },
+            },
+            "/api/v1/tokens/{token_id}/revoke": {
+                "post": {
+                    "operationId": "revokeToken",
+                    "summary": "End a token",
+                    "description": (
+                        "Each process caches a token lookup for 30 seconds, so "
+                        "a script already running may be answered for that long."
+                    ),
+                    "security": [{_SESSION_SCHEME: []}],
+                    "parameters": [{
+                        "name": "token_id",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "integer"},
+                    }],
+                    "responses": {
+                        "200": _json_response("Revoked", {
+                            "type": "object",
+                            "required": ["revoked"],
+                            "properties": {"revoked": {"type": "integer"}},
+                        }),
+                        "401": _ERROR_RESPONSE,
+                        "403": _ERROR_RESPONSE,
+                        "404": _ERROR_RESPONSE,
                     },
                 }
             },
