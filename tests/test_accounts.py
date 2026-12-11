@@ -318,6 +318,50 @@ class TestApiTokens(AccountsTestCase):
         self.assertIn("now() + make_interval", source)
         self.assertNotIn("datetime", source)
 
+    def test_deleting_removes_the_row_and_stops_the_token_at_once(self):
+        """Revoking keeps the record; deleting throws it away. Either way
+        the lookup cache must not keep answering for 30 seconds."""
+        token = accounts.create_api_token("nightly cron")
+        self.assertTrue(accounts.api_token_valid(token))        # now cached
+        token_id = accounts.list_api_tokens()[0]["id"]
+        self.assertTrue(accounts.delete_api_token(token_id))
+        self.assertFalse(accounts.api_token_valid(token), "a deleted token was accepted")
+        self.assertEqual(accounts.list_api_tokens(), [])
+        self.assertEqual(_one("SELECT count(*) AS n FROM api_tokens")["n"], 0)
+
+    def test_deleting_what_is_not_there_says_so(self):
+        self.assertFalse(accounts.delete_api_token(999))
+
+    def test_a_revoked_token_can_still_be_deleted(self):
+        """Which is the point: the list fills with revoked rows."""
+        accounts.create_api_token("nightly cron")
+        token_id = accounts.list_api_tokens()[0]["id"]
+        accounts.revoke_api_token(token_id)
+        self.assertTrue(accounts.delete_api_token(token_id))
+        self.assertEqual(accounts.list_api_tokens(), [])
+
+    def test_the_password_check_reads_the_hash_fresh(self):
+        """A password changed in another browser takes effect here at once,
+        so the check cannot be satisfied by an old session's idea of it."""
+        user = self._user()
+        self.assertTrue(accounts.password_matches(user, PASSWORD))
+        self.assertFalse(accounts.password_matches(user, PASSWORD + "x"))
+        accounts.set_password("alice@example.com", "a different long password")
+        self.assertFalse(accounts.password_matches(user, PASSWORD))
+        self.assertTrue(accounts.password_matches(user, "a different long password"))
+
+    def test_a_disabled_account_matches_nothing(self):
+        user = self._user()
+        with db.connection() as conn:
+            conn.execute("UPDATE users SET is_active = false")
+        self.assertFalse(accounts.password_matches(user, PASSWORD))
+
+    def test_an_empty_password_is_not_a_match(self):
+        user = self._user()          # creating it twice is an error, not a test
+        for password in ("", None):
+            with self.subTest(password=password):
+                self.assertFalse(accounts.password_matches(user, password))
+
     def test_a_token_needs_a_label_saying_what_uses_it(self):
         """An unlabeled token cannot be revoked with confidence later."""
         for label in ("", "   "):

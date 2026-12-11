@@ -81,6 +81,46 @@ export function setupTokens(onUnauthorized: () => void): void {
     await refresh();
   };
 
+  /** Delete, behind the password, because it cannot be undone. The dialog
+   * is a real one rather than window.prompt: a native prompt cannot say
+   * what is about to happen, and a password typed into it is not marked as
+   * one, so no password manager will fill it. */
+  const remove = async (button: HTMLButtonElement): Promise<void> => {
+    const id = button.dataset['delete'] ?? '';
+    if (!/^\d+$/.test(id)) return;
+    const ask = $maybe<HTMLDialogElement>('#token-delete-dialog');
+    const field = $maybe<HTMLInputElement>('#token-delete-password');
+    if (!ask || !field || typeof ask.showModal !== 'function') return;
+    const live = button.dataset['live'] === 'true';
+    const error = $('#token-delete-error');
+
+    $('#token-delete-body').textContent = live
+      ? 'This token still works. Deleting it stops it working and removes its record, '
+        + 'including when it was last used. This cannot be undone.'
+      : 'This removes the token and its record, including when it was last used. '
+        + 'This cannot be undone.';
+    error.hidden = true;
+    field.value = '';
+    ask.showModal();
+    field.focus();
+
+    const answer = await new Promise<string>((resolve) => {
+      ask.addEventListener('close', () => resolve(ask.returnValue), { once: true });
+    });
+    const password = field.value;
+    field.value = '';
+    if (answer !== 'confirm' || !password) return;
+
+    try {
+      await apiPost(`/api/v1/tokens/${id}/delete`, { password }, onUnauthorized);
+      toast('Token deleted', 'ok');
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) return;
+      toast(message(e), 'error');
+    }
+    await refresh();
+  };
+
   const copy = async (button: HTMLButtonElement): Promise<void> => {
     const source = $maybe(`#${button.dataset.copy ?? ''}`);
     const text = source?.textContent ?? '';
@@ -116,6 +156,11 @@ export function setupTokens(onUnauthorized: () => void): void {
     const revokeButton = target?.closest<HTMLButtonElement>('[data-revoke]');
     if (revokeButton) {
       void revoke(revokeButton);
+      return;
+    }
+    const deleteButton = target?.closest<HTMLButtonElement>('[data-delete]');
+    if (deleteButton) {
+      void remove(deleteButton);
       return;
     }
     const copyButton = target?.closest<HTMLButtonElement>('[data-copy]');

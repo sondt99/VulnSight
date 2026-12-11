@@ -90,10 +90,25 @@ describe('rows', () => {
     assert.match(html, />Never used\. No expiry</);
   });
 
-  test('a finished token offers no button to press', () => {
+  test('a finished token offers no Revoke, but can still be deleted', () => {
     const html = tokenRowHtml(token({ id: 7, state: 'revoked' }));
     assert.ok(!html.includes('data-revoke'), 'a revoked token still offered Revoke');
+    assert.match(html, /data-delete="7"/, 'a revoked row is exactly what people want gone');
+    assert.match(html, /data-live="false"/);
     assert.match(html, /token-row-done/);
+  });
+
+  test('a live token offers both, and says which it is', () => {
+    const html = tokenRowHtml(token({ id: 7 }));
+    assert.match(html, /data-revoke="7"/);
+    assert.match(html, /data-delete="7"/);
+    assert.match(html, /data-live="true"/,
+                 'the confirmation has to say deleting a live token stops it working');
+  });
+
+  test('the delete button names the token it would remove', () => {
+    assert.match(tokenRowHtml(token({ label: 'nightly cron' })),
+                 /aria-label="Delete nightly cron"/);
   });
 
   test('a label is escaped, in the text and in the label a reader hears', () => {

@@ -1403,9 +1403,11 @@
     font-size: var(--text-meta);
   }
 
-  .token-revoke {
+  .token-actions {
+    display: flex;
     grid-row: 1 / span 2;
     grid-column: 2;
+    gap: 0.25rem;
   }
 
   .token-row-done .token-label {

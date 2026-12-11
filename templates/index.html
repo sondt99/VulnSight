@@ -348,6 +348,23 @@
     </form>
   </dialog>
 
+  <!-- Deleting a token cannot be undone, so it asks who you are again. -->
+  <dialog class="dialog" id="token-delete-dialog" aria-labelledby="token-delete-title">
+    <form method="dialog">
+      <h2 class="font-serif text-heading" id="token-delete-title">Delete this token?</h2>
+      <p class="mt-3" id="token-delete-body"></p>
+      <div class="mt-4">
+        <label class="field-label" for="token-delete-password">Your password</label>
+        <input class="input" id="token-delete-password" type="password" autocomplete="current-password">
+      </div>
+      <p class="mt-2 text-meta text-bad" id="token-delete-error" role="alert" hidden></p>
+      <div class="mt-6 flex justify-end gap-2">
+        <button class="btn" value="cancel" type="submit">Cancel</button>
+        <button class="btn btn-primary" value="confirm" type="submit" id="token-delete-confirm">Delete</button>
+      </div>
+    </form>
+  </dialog>
+
   <!-- API tokens: minted here, by a person who signed in with a password,
        because a token cannot mint tokens (app.py, _signed_in_person). -->
   <dialog class="dialog dialog-wide" id="tokens-dialog" aria-labelledby="tokens-title">

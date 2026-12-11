@@ -28,12 +28,12 @@ checkout; the numbers are from the last run.
 
 | What | Command | Result |
 |---|---|---|
-| Tests | `python -m unittest discover -s tests -p "test_*.py"` | 1442 pass |
+| Tests | `python -m unittest discover -s tests -p "test_*.py"` | 1461 pass |
 | Frontend | `npm ci && npm run check` (types, eslint, stylelint, node tests, build drift) | pass |
 | Lint | `ruff check .` | clean |
 | Types | `pyright` | 0 errors |
 | Coverage | `python -m coverage run -m unittest discover -s tests && python -m coverage report` | 91% (branch) |
-| **Fixes are really locked** | `python tools/revert_checks.py` | **296/296 caught** |
+| **Fixes are really locked** | `python tools/revert_checks.py` | **300/300 caught** |
 
 The `caught` figure is read from `docs/revert-results.json`, which
 `tools/revert_checks.py` writes when it runs the whole battery.
@@ -50,7 +50,7 @@ module unpatched first now and reports `BASELINE RED` instead.
 The last row is the one that matters. A green suite says nothing about
 *which* fixes it defends: the suite was green before these fixes too, because
 it did not test the broken behaviour. `tools/revert_checks.py` re-introduces
-each of 296 named bugs in the working tree, runs the test module that is
+each of 300 named bugs in the working tree, runs the test module that is
 supposed to notice, and requires it to go **red**. A fix whose revert leaves
 the suite green is not covered, whatever this table says; that check found
 three such gaps on its first run, and they were closed rather than argued
@@ -299,7 +299,7 @@ must report all of them caught.
 
 <!-- begin generated check index -->
 
-## The 296 checks, by area
+## The 300 checks, by area
 
 Generated from `tools/checks/` by `tools/sync_check_counts.py`; a
 test fails if it drifts. Each line is a bug that was really in this
@@ -495,7 +495,7 @@ codebase and the test module that now refuses to let it back in.
 | a conditional request with a tag list re-serves the whole body | `tests/test_app.py` |
 | a 304 drops the validators that make the next request conditional | `tests/test_app.py` |
 
-### Deployment, the published contract, and tools that could not fail (39)
+### Deployment, the published contract, and tools that could not fail (43)
 
 | Reverting this | is caught by |
 |---|---|
@@ -533,6 +533,10 @@ codebase and the test module that now refuses to let it back in.
 | the board counts advisories from outside its own window | `tests/test_ranking.py` |
 | a tie on the board stops going to the most recent | `tests/test_ranking.py` |
 | a failed refresh loses the board it was refreshing | `tests/test_repo_board.py` |
+| a token is deleted without the password | `tests/test_app.py` |
+| guessing the password here costs nothing | `tests/test_app.py` |
+| a deleted token keeps working while the lookup cache holds it | `tests/test_accounts.py` |
+| the password check trusts a disabled account | `tests/test_accounts.py` |
 | a token can mint and revoke tokens | `tests/test_app.py` |
 | an expired token is still accepted | `tests/test_accounts.py` |
 | a token minted without a lifetime lasts forever | `tests/test_accounts.py` |

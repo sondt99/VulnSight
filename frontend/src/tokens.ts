@@ -68,10 +68,18 @@ export function tokenRowHtml(token: ApiToken): string {
     `<li class="token-row${live ? '' : ' token-row-done'}" data-token="${token.id}">`,
     `<span class="token-label">${esc(token.label)}</span>`,
     `<span class="token-note">${esc(notes.join('. '))}</span>`,
+    '<span class="token-actions">',
     live
-      ? `<button class="btn btn-quiet token-revoke" type="button" data-revoke="${token.id}"`
+      ? `<button class="btn btn-quiet" type="button" data-revoke="${token.id}"`
         + ` aria-label="Revoke ${esc(token.label)}">Revoke</button>`
       : '',
+    // Delete is offered on every row, live included: revoking ends a token
+    // and keeps its record, deleting throws the record away, and a person
+    // who wants it gone wants it gone. The password is asked for either
+    // way, and for a live one the confirmation says it stops working too.
+    `<button class="btn btn-quiet" type="button" data-delete="${token.id}"`
+    + ` data-live="${live}" aria-label="Delete ${esc(token.label)}">Delete</button>`,
+    '</span>',
     '</li>',
   ].join('');
 }

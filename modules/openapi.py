@@ -880,6 +880,50 @@ def build_spec(server_url: str = "/") -> dict:
                     },
                 },
             },
+            "/api/v1/tokens/{token_id}/delete": {
+                "post": {
+                    "operationId": "deleteToken",
+                    "summary": "Remove a token and its record",
+                    "description": (
+                        "Revoking ends a token and keeps the record of it: who "
+                        "made it, what used it, when it stopped. Deleting throws "
+                        "that away and cannot be undone, so it takes the "
+                        "password again. A live token is deleted too, and stops "
+                        "working.\n\n"
+                        "A wrong password spends from the same budget a failed "
+                        "sign-in does, because it is the same guess at the same "
+                        "password; a successful delete spends nothing."
+                    ),
+                    "security": [{_SESSION_SCHEME: []}],
+                    "parameters": [{
+                        "name": "token_id",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "integer"},
+                    }],
+                    "requestBody": _json_body({
+                        "type": "object",
+                        "required": ["password"],
+                        "properties": {
+                            "password": {"type": "string",
+                                         "description": "The signed-in account's own."},
+                        },
+                    }),
+                    "responses": {
+                        "200": _json_response("Deleted", {
+                            "type": "object",
+                            "required": ["deleted"],
+                            "properties": {"deleted": {"type": "integer"}},
+                        }),
+                        "400": _ERROR_RESPONSE,
+                        "401": _ERROR_RESPONSE,
+                        "403": _ERROR_RESPONSE,
+                        "404": _ERROR_RESPONSE,
+                        "415": _ERROR_RESPONSE,
+                        "429": _ERROR_RESPONSE,
+                    },
+                }
+            },
             "/api/v1/tokens/{token_id}/revoke": {
                 "post": {
                     "operationId": "revokeToken",
