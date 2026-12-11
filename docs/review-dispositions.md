@@ -28,7 +28,7 @@ checkout; the numbers are from the last run.
 
 | What | Command | Result |
 |---|---|---|
-| Tests | `python -m unittest discover -s tests -p "test_*.py"` | 1413 pass |
+| Tests | `python -m unittest discover -s tests -p "test_*.py"` | 1442 pass |
 | Frontend | `npm ci && npm run check` (types, eslint, stylelint, node tests, build drift) | pass |
 | Lint | `ruff check .` | clean |
 | Types | `pyright` | 0 errors |
@@ -50,7 +50,7 @@ module unpatched first now and reports `BASELINE RED` instead.
 The last row is the one that matters. A green suite says nothing about
 *which* fixes it defends: the suite was green before these fixes too, because
 it did not test the broken behaviour. `tools/revert_checks.py` re-introduces
-each of 292 named bugs in the working tree, runs the test module that is
+each of 296 named bugs in the working tree, runs the test module that is
 supposed to notice, and requires it to go **red**. A fix whose revert leaves
 the suite green is not covered, whatever this table says; that check found
 three such gaps on its first run, and they were closed rather than argued
@@ -299,7 +299,7 @@ must report all of them caught.
 
 <!-- begin generated check index -->
 
-## The 292 checks, by area
+## The 296 checks, by area
 
 Generated from `tools/checks/` by `tools/sync_check_counts.py`; a
 test fails if it drifts. Each line is a bug that was really in this
@@ -495,7 +495,7 @@ codebase and the test module that now refuses to let it back in.
 | a conditional request with a tag list re-serves the whole body | `tests/test_app.py` |
 | a 304 drops the validators that make the next request conditional | `tests/test_app.py` |
 
-### Deployment, the published contract, and tools that could not fail (35)
+### Deployment, the published contract, and tools that could not fail (39)
 
 | Reverting this | is caught by |
 |---|---|
@@ -523,6 +523,10 @@ codebase and the test module that now refuses to let it back in.
 | the catalog generator accepts a truncated catalog | `tests/test_generate_cwe_catalog.py` |
 | the forbidden keyword trap comes back | `tests/test_cwe_categories.py` |
 | the overflows keyword trap comes back | `tests/test_cwe_categories.py` |
+| a tool for building applications is read as one again | `tests/test_repo_kind.py` |
+| prose outranks the package coordinate again | `tests/test_repo_kind.py` |
+| the kind filter runs after the row limit again | `tests/test_repo_board.py` |
+| a row past the lookup limit is left with no kind at all | `tests/test_repo_board.py` |
 | a forge page that is not a repository is ranked again | `tests/test_repos.py` |
 | a lookalike host passes for the forge again | `tests/test_repos.py` |
 | an inferred repository outranks the one the publisher stated | `tests/test_repos.py` |

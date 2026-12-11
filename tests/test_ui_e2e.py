@@ -2424,17 +2424,19 @@ class TestTheRepositoryBoard(UITestCase):
     asked, and what it shows has to be the question the bar is set to."""
 
     BOARD = {
-        "query": {"categories": ["bac"], "ecosystem": "any", "years": 3},
+        "query": {"categories": ["bac"], "ecosystem": "any", "years": 3, "kinds": []},
         "repos": [
             {"repo": "github.com/busy/one", "url": "https://github.com/busy/one",
              "advisories": 27, "confirmed": 9, "scored": 10, "worst_severity": "critical",
              "last_published": "2026-10-21", "top_cwes": ["639", "862"],
-             "advisory_ids": ["GHSA-0000-0000-0000"]},
+             "advisory_ids": ["GHSA-0000-0000-0000"],
+             "kind": "library", "kind_reason": 'its description says "framework"'},
             {"repo": "github.com/quiet/two", "url": "https://github.com/quiet/two",
              "advisories": 4, "confirmed": 0, "scored": 0, "worst_severity": "high",
-             "last_published": None, "top_cwes": [], "advisory_ids": []},
+             "last_published": None, "top_cwes": [], "advisory_ids": [],
+             "kind": "unknown", "kind_reason": "nothing in the project says what it is"},
         ],
-        "total_repos": 2, "advisories": 31, "truncated": False,
+        "total_repos": 2, "total_repos_unfiltered": 2, "advisories": 31, "truncated": False,
         "built_at": 1800000000.0, "age_hours": 3.0, "cached": True, "warnings": [],
     }
 
@@ -2517,6 +2519,34 @@ class TestTheRepositoryBoard(UITestCase):
                          "Back to results")
         self.page.click("#board-back")
         self.assertTrue(self.page.is_visible("#results-view"))
+
+    def test_a_row_says_what_the_repository_is(self):
+        self.open()
+        self.open_board()
+        first = self.page.locator("#board-list .board-row").first
+        self.assertEqual(first.get_attribute("data-kind"), "library")
+        self.assertIn("library", first.text_content() or "")
+        self.assertIn("framework", first.get_attribute("title") or "",
+                      "the evidence is not on the row")
+
+    def test_an_unclassified_row_carries_the_kind_without_printing_it(self):
+        self.open()
+        self.open_board()
+        second = self.page.locator("#board-list .board-row").nth(1)
+        self.assertEqual(second.get_attribute("data-kind"), "unknown")
+        self.assertNotIn("unknown", second.text_content() or "")
+
+    def test_the_kind_filter_asks_the_server_for_that_kind(self):
+        sent: list = []
+        self.open()
+        self.route_board(record=sent)
+        self.open_board()
+        self.page.select_option("#board-kind", "library")
+        self.page.wait_for_timeout(300)
+        self.assertEqual(sent[-1]["kinds"], ["library"])
+        self.page.select_option("#board-kind", "")
+        self.page.wait_for_timeout(300)
+        self.assertEqual(sent[-1]["kinds"], [], "clearing the filter kept it")
 
     def test_a_board_it_cannot_build_says_why_in_place_of_rows(self):
         # The 502 is this test's own doing, and the browser logs every

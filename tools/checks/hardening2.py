@@ -213,6 +213,55 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
           '                    "overflows"],')],
         "test_cwe_categories",
     ),
+    # --- what a repository is ----------------------------------------------
+    (
+        # "Build cross-platform web apps" describes a tool for building
+        # applications, not an application.
+        "a tool for building applications is read as one again",
+        [("modules/repo_kind.py",
+          "    builds_things = bool(_MAKES.match(description))",
+          "    builds_things = False")],
+        "test_repo_kind",
+    ),
+    (
+        # The order is what the evidence is worth: a coordinate the
+        # ecosystem enforced outranks prose written to sell the project.
+        "prose outranks the package coordinate again",
+        [("modules/repo_kind.py",
+          "    for found in (_packages_say(packages or []),\n"
+          "                  _topics_say(topics or []),\n"
+          "                  _description_says(description or \"\"),\n"
+          "                  _name_says(repo)):",
+          "    for found in (_description_says(description or \"\"),\n"
+          "                  _topics_say(topics or []),\n"
+          "                  _packages_say(packages or []),\n"
+          "                  _name_says(repo)):")],
+        "test_repo_kind",
+    ),
+    (
+        # Ten libraries has to mean ten libraries, not however many of the
+        # top ten happened to be one.
+        "the kind filter runs after the row limit again",
+        [("modules/repo_board.py",
+          '    shown = [r for r in rows if not kinds or r.get("kind") in kinds]',
+          "    shown = rows"),
+         ("modules/repo_board.py",
+          '        "repos": shown[:limit],',
+          '        "repos": [r for r in shown[:limit] if not kinds or r.get("kind") in kinds],')],
+        "test_repo_board",
+    ),
+    (
+        # A row nobody looked up and a row nothing could be decided about
+        # look identical to a filter, and only one is a fact.
+        "a row past the lookup limit is left with no kind at all",
+        [("modules/repo_board.py",
+          "        if index >= limit:\n"
+          "            row.update({\"kind\": repo_kind.UNKNOWN,\n"
+          "                        \"kind_reason\": \"too far down the board to have been looked up\"})\n"
+          "            continue",
+          "        if index >= limit:\n            continue")],
+        "test_repo_board",
+    ),
     # --- the repository board ----------------------------------------------
     (
         # github.com/advisories/GHSA-x is in nearly every record's

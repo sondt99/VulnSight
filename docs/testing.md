@@ -1,7 +1,7 @@
 # Testing
 
 ```bash
-.venv/bin/python -m unittest discover -s tests        # 1413 tests: 1260 offline + 153 browser
+.venv/bin/python -m unittest discover -s tests        # 1442 tests: 1286 offline + 156 browser
 .venv/bin/python -m unittest discover -s tests -v     # with names
 .venv/bin/python tests/test_app.py                    # a single file
 ```
@@ -19,7 +19,8 @@ GHSA, NVD, OSV and the AI provider are all mocked.
 | `test_search_service.py` | 107 | query parsing, merge/dedupe, sort, filters, per-source degradation |
 | `test_repos.py` | 12 | which repository an advisory is about: forge URLs, pages that are not repositories, one project spelled two ways |
 | `test_ranking.py` | 19 | the order a board is read in: count, then recency; severity reported and not ranked on; the window |
-| `test_repo_board.py` | 21 | a board is built, kept, re-served and refreshed, and says how old it is |
+| `test_repo_board.py` | 29 | a board is built, kept, re-served and refreshed, and says how old it is |
+| `test_repo_kind.py` | 18 | what a repository is, read from its own words: the two readings that look obvious and are wrong |
 | `test_ai_classifier.py` | 134 | prompt fence, verdict aggregation, key rotation, cooldowns kept in the database, the stored provider winning over the environment, cost cap |
 | `test_app.py` | 135 | routes, guards, `/api/v1` aliases, job endpoints, JSON errors; every element `frontend/src` looks up is on the page once, the pages carry nothing the CSP refuses and every asset they name is served; sign-in, the session cookie, bearer tokens, the auth check on every route, `503` when the database drops mid-request |
 | `test_cwe_categories.py` | 47 | taxonomy invariants, `cwe:<id>`, picker catalog, keyword precision |
@@ -27,7 +28,7 @@ GHSA, NVD, OSV and the AI provider are all mocked.
 | `test_nvd_client.py` | 48 | date windowing, normalisation, rate-limit and 403 handling |
 | `test_http_retry.py` | 32 | the one retry policy: backoff, `Retry-After`, deadlines, what retries |
 | `test_osv_client.py` | 54 | normalisation, download cap, ingest as a diff, the compression dictionary, keyword tags, paged newest-first queries, the stale-index fallback, a read across an ingest |
-| `test_ui_e2e.py` | 153 | the real UI in a browser; *optional*, see below |
+| `test_ui_e2e.py` | 156 | the real UI in a browser; *optional*, see below |
 | `test_cache.py` | 21 | advisories and AI verdicts in PostgreSQL: upserts, batched reads, fingerprinted verdicts across categories |
 | `test_doc_sync_tools.py` | 34 | the module-map, bug-class and testing-doc generators: rewrite, `--check`, alignment, failure paths |
 | `test_jobs.py` | 51 | job lifecycle, orphan reconciliation by heartbeat across processes, error redaction, pruning, queue depth |
@@ -121,7 +122,7 @@ a third-party dependency and it **skips itself** unless both pieces are present:
 ```bash
 pip install -r requirements-dev.txt
 playwright install chromium          # or rely on a system Chrome
-.venv/bin/python -m unittest discover -s tests    # the 153 e2e tests join in
+.venv/bin/python -m unittest discover -s tests    # the 156 e2e tests join in
 ```
 
 Hiding the import makes every class in that module report itself skipped,
@@ -323,7 +324,7 @@ not test the broken behaviour.
 .venv/bin/python tools/revert_checks.py cooldown   # one, by label
 ```
 
-For each of 292 named bugs it re-introduces the bug in the working tree, runs the
+For each of 296 named bugs it re-introduces the bug in the working tree, runs the
 test module that should notice, and requires the suite to go **red**, then
 restores the file. A revert that leaves the suite green means that fix is not
 covered, whatever any summary claims. It runs in a disposable copy of the tree, so your checkout is never

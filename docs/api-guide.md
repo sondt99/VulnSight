@@ -94,6 +94,20 @@ for rank, repo in enumerate(board["repos"], 1):
  3  github.com/xwiki/xwiki-platform                31   10/10  2026-08-19
 ```
 
+Only the libraries, which is usually the question worth asking:
+
+```bash
+curl -s -X POST $VS/api/v1/repos \
+  -H "X-VulnSight-Token: $TOKEN" -H "Content-Type: application/json" \
+  -d '{"categories":["cwe:918"],"ecosystem":"maven","kinds":["library"],"limit":10}'
+```
+
+An SSRF in `jackson-databind` is in every service that parses JSON with it;
+the same bug in GeoServer is in GeoServer. `kind` is that distinction:
+`library` arrives as a dependency (a framework, an SDK and a client all
+count), `application` is deployed, `plugin` extends another product, and
+`unknown` means the project does not say. `kind_reason` quotes the evidence.
+
 Three things to know before you act on a board:
 
 - **It ranks on the count inside the window**, not on severity. One critical
