@@ -33,6 +33,9 @@ Start at the top if you are new; each page is self-contained otherwise.
 - **[Architecture](architecture.md)**: module map, the request and search
   pipelines end to end, the PostgreSQL schema, how it is built for a remote
   database, and the known limits of the current design.
+- **[Using the API](api-guide.md)**: the five things people do from a script,
+  each one a command to paste: a token, a search, a repository ranking, the
+  AI pass, and a queued query.
 - **[HTTP API](api.md)**: every endpoint with request/response shapes, useful
   for scripting the tool without the UI.
 - **[Scripting and CI](automation.md)**: driving it from cron or a pipeline:

@@ -10,6 +10,7 @@ import contextlib
 import io
 import os
 import re
+import shlex
 import sys
 import unittest
 
@@ -108,6 +109,48 @@ class TestDocsStructure(unittest.TestCase):
                     self.assertIn(fragment[1:].lower(), anchors.get(resolved, set()),
                                   f"{rel} -> {target}{fragment} has no such heading")
         self.assertGreater(checked, 20, "link check found suspiciously few links")
+
+
+class TestTheCommandsInTheDocsRun(unittest.TestCase):
+    """A command in a guide is a promise that it works when pasted.
+
+    The repository board's own example did not: an f-string written inside
+    a single-quoted shell string carried backslashed quotes, which Python
+    reads as a line continuation and refuses. It read correctly and failed
+    on the first paste, which is the worst kind of documentation.
+    """
+
+    SHELL_BLOCK = re.compile(r"```bash\n(.*?)```", re.S)
+    INLINE_PYTHON = re.compile(r"python3 -c '(.*?)'\n", re.S)
+
+    def _blocks(self):
+        found = []
+        for path in _markdown_files():
+            for block in self.SHELL_BLOCK.findall(_read(path)):
+                found.append((os.path.basename(path), block))
+        return found
+
+    def test_every_shell_block_is_readable_by_a_shell(self):
+        blocks = self._blocks()
+        self.assertGreater(len(blocks), 10, "no shell blocks found; the pattern drifted")
+        for name, block in blocks:
+            with self.subTest(doc=name):
+                try:
+                    shlex.split(block, comments=True)
+                except ValueError as e:
+                    self.fail(f"{name}: a shell could not read this block: {e}\n{block}")
+
+    def test_every_inline_python_compiles(self):
+        seen = 0
+        for name, block in self._blocks():
+            for snippet in self.INLINE_PYTHON.findall(block):
+                seen += 1
+                with self.subTest(doc=name):
+                    try:
+                        compile(snippet, f"<{name}>", "exec")
+                    except SyntaxError as e:
+                        self.fail(f"{name}: `python3 -c` snippet does not compile: {e}\n{snippet}")
+        self.assertGreater(seen, 0, "no inline python found; the pattern drifted")
 
 
 class TestDocsMatchTheCode(unittest.TestCase):
