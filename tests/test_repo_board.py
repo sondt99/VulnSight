@@ -1,0 +1,202 @@
+"""Building, keeping and re-serving a repository ranking (modules/repo_board.py).
+
+The board is the one answer in this tool that is deliberately stale: it is
+built from a walk too slow to repeat per request. What it promises is that
+it says how old it is, and that an operator can always ask for today's.
+"""
+
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import time
+import unittest
+from unittest import mock
+
+from pgtest import PgTestCase
+
+from modules import cache, db, ghsa_client as ghsa, repo_board
+
+
+def advisory(ghsa_id, repo, *, published="2026-06-01T00:00:00Z", cwe="CWE-639",
+             severity="high"):
+    """A raw GHSA record, as the API sends it."""
+    return {
+        "ghsa_id": ghsa_id,
+        "cve_id": None,
+        "summary": "something",
+        "description": "",
+        "severity": severity,
+        "cwes": [{"cwe_id": cwe, "name": "n"}],
+        "vulnerabilities": [],
+        "references": [],
+        "identifiers": [],
+        "published_at": published,
+        "updated_at": published,
+        "source_code_location": f"https://{repo}" if repo else None,
+    }
+
+
+FOUND = [
+    advisory("GHSA-a1", "github.com/busy/one"),
+    advisory("GHSA-a2", "github.com/busy/one", published="2026-09-01T00:00:00Z"),
+    advisory("GHSA-a3", "github.com/busy/one", severity="critical"),
+    advisory("GHSA-b1", "github.com/quiet/two"),
+    advisory("GHSA-c1", None),                      # names no repository
+]
+
+
+class BoardTestCase(PgTestCase, unittest.TestCase):
+    def build(self, body=None, *, found=None, force=False):
+        with mock.patch.object(ghsa, "fetch_advisories",
+                               return_value=found if found is not None else FOUND) as walk:
+            board = repo_board.build_board(body or {"categories": ["bac"]}, force=force)
+        self.walk = walk
+        return board
+
+
+class TestWhatTheBoardSays(BoardTestCase):
+    def test_the_repositories_in_order_with_their_counts(self):
+        board = self.build()
+        self.assertEqual([r["repo"] for r in board["repos"]],
+                         ["github.com/busy/one", "github.com/quiet/two"])
+        self.assertEqual(board["repos"][0]["advisories"], 3)
+        self.assertEqual(board["repos"][0]["worst_severity"], "critical")
+        self.assertEqual(board["advisories"], 5, "the count is of advisories walked")
+        self.assertEqual(board["total_repos"], 2)
+
+    def test_it_says_how_old_it_is_and_whether_it_was_kept(self):
+        fresh = self.build()
+        self.assertFalse(fresh["cached"])
+        self.assertLess(fresh["age_hours"], 0.1)
+        kept = self.build()
+        self.assertTrue(kept["cached"], "a second ask rebuilt the board")
+        self.assertEqual(self.walk.call_count, 0, "a kept board still walked GHSA")
+
+    def test_the_question_it_answers_comes_back_with_it(self):
+        board = self.build({"categories": ["bac"], "ecosystem": "maven", "years": 5})
+        self.assertEqual(board["query"], {"categories": ["bac"], "ecosystem": "maven", "years": 5})
+
+    def test_the_advisories_it_counted_are_cached_for_the_detail_view(self):
+        """A row links to its advisories, and opening one must not need
+        another walk."""
+        self.build()
+        self.assertEqual(sorted(cache.get_advisories(["GHSA-a1", "GHSA-b1"])),
+                         ["GHSA-a1", "GHSA-b1"])
+
+    def test_a_row_carries_the_ids_behind_it(self):
+        board = self.build()
+        self.assertEqual(sorted(board["repos"][0]["advisory_ids"]),
+                         ["GHSA-a1", "GHSA-a2", "GHSA-a3"])
+
+    def test_the_limit_cuts_rows_and_says_how_many_there_were(self):
+        board = self.build({"categories": ["bac"], "limit": 1})
+        self.assertEqual(len(board["repos"]), 1)
+        self.assertEqual(board["total_repos"], 2)
+
+
+class TestKeepingAndRefreshing(BoardTestCase):
+    def test_a_refresh_rebuilds_and_replaces(self):
+        self.build()
+        other = [advisory("GHSA-z1", "github.com/fresh/three")]
+        board = self.build(found=other, force=True)
+        self.assertEqual(self.walk.call_count, 1)
+        self.assertEqual([r["repo"] for r in board["repos"]], ["github.com/fresh/three"])
+        self.assertFalse(board["cached"])
+        self.assertTrue(self.build()["cached"], "the refreshed board was not kept")
+
+    def test_a_board_past_its_age_rebuilds_itself(self):
+        self.build()
+        key = repo_board.query_key(["bac"], "any", repo_board.ranking.DEFAULT_YEARS)
+        with db.autocommit() as conn:
+            conn.execute("UPDATE repo_rankings SET built_at = %s WHERE query_key = %s",
+                         (time.time() - repo_board.MAX_AGE_SECONDS - 60, key))
+        board = self.build(found=[advisory("GHSA-z1", "github.com/fresh/three")])
+        self.assertEqual(self.walk.call_count, 1, "a stale board was served")
+        self.assertEqual([r["repo"] for r in board["repos"]], ["github.com/fresh/three"])
+
+    def test_two_questions_are_two_boards(self):
+        self.build({"categories": ["bac"]})
+        self.build({"categories": ["sqli"]}, found=[advisory("GHSA-s1", "github.com/sql/one")])
+        self.assertEqual(self.walk.call_count, 1, "a different question reused a board")
+        self.assertEqual([r["repo"] for r in self.build({"categories": ["bac"]})["repos"]],
+                         ["github.com/busy/one", "github.com/quiet/two"])
+
+    def test_the_same_question_spelled_two_ways_is_one_board(self):
+        self.build({"categories": ["bac", "sqli"]})
+        again = self.build({"categories": ["sqli", "bac"]})
+        self.assertTrue(again["cached"], "the order of the classes built a second board")
+
+    def test_an_unreachable_github_serves_the_kept_board_and_says_so(self):
+        """It is still true about everything up to the day it was built,
+        which beats an error page."""
+        self.build()
+        with mock.patch.object(ghsa, "fetch_advisories",
+                               side_effect=ghsa.GhsaError("GitHub answered 503")):
+            board = repo_board.build_board({"categories": ["bac"]}, force=True)
+        self.assertTrue(board["cached"])
+        self.assertEqual(len(board["repos"]), 2)
+        self.assertIn("could not be reached", board["warnings"][0])
+
+    def test_an_unreachable_github_with_no_kept_board_is_a_502(self):
+        with mock.patch.object(ghsa, "fetch_advisories",
+                               side_effect=ghsa.GhsaError("GitHub answered 503")), \
+             self.assertRaises(repo_board.BoardError) as caught:
+            repo_board.build_board({"categories": ["bac"]})
+        self.assertEqual(caught.exception.status, 502)
+
+
+class TestTheQuestionIsChecked(unittest.TestCase):
+    def test_a_board_needs_a_bug_class(self):
+        for body in ({}, {"categories": []}, {"categories": "bac"}, {"categories": [1, 2]}):
+            with self.subTest(body=body), self.assertRaises(repo_board.BoardError):
+                repo_board.parse_board_query(body)
+
+    def test_the_vocabulary_is_the_one_a_search_uses(self):
+        categories, ecosystem, years, limit = repo_board.parse_board_query(
+            {"categories": ["bac", "cwe:639"], "ecosystem": "maven", "years": 5, "limit": 10})
+        self.assertEqual(categories, ["bac", "cwe:639"])
+        self.assertEqual((ecosystem, years, limit), ("maven", 5, 10))
+
+    def test_an_ecosystem_nobody_supports_is_refused(self):
+        with self.assertRaises(repo_board.BoardError):
+            repo_board.parse_board_query({"categories": ["bac"], "ecosystem": "cobol"})
+
+    def test_a_window_and_a_row_count_are_bounded(self):
+        for body in ({"years": 0}, {"years": 99}, {"years": "3"}, {"years": True},
+                     {"limit": 0}, {"limit": 10_000}, {"limit": "20"}, {"limit": True}):
+            with self.subTest(body=body), self.assertRaises(repo_board.BoardError):
+                repo_board.parse_board_query({"categories": ["bac"], **body})
+
+    def test_a_whole_number_that_arrived_as_json_is_accepted(self):
+        _c, _e, years, limit = repo_board.parse_board_query(
+            {"categories": ["bac"], "years": 5.0, "limit": 10.0})
+        self.assertEqual((years, limit), (5, 10))
+
+    def test_the_defaults_are_the_documented_ones(self):
+        _c, ecosystem, years, limit = repo_board.parse_board_query({"categories": ["bac"]})
+        self.assertEqual((ecosystem, years, limit),
+                         ("any", repo_board.ranking.DEFAULT_YEARS, repo_board.DEFAULT_LIMIT))
+
+
+class TestTheAiCountCoversEveryClassAsked(unittest.TestCase):
+    def test_a_match_in_any_requested_class_counts(self):
+        flat = repo_board.aggregate_verdicts({
+            "bac": {"GHSA-1": {"is_match": False}, "GHSA-2": {"is_match": True}},
+            "sqli": {"GHSA-1": {"is_match": True}},
+        })
+        self.assertEqual(flat, {"GHSA-1": {"is_match": True}, "GHSA-2": {"is_match": True}})
+
+    def test_an_advisory_no_class_matched_is_still_counted_as_scored(self):
+        flat = repo_board.aggregate_verdicts({"bac": {"GHSA-1": {"is_match": False}}})
+        self.assertEqual(flat, {"GHSA-1": {"is_match": False}})
+
+    def test_nothing_scored_is_nothing_claimed(self):
+        self.assertEqual(repo_board.aggregate_verdicts({}), {})
+        self.assertEqual(repo_board.aggregate_verdicts({"bac": {}}), {})
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

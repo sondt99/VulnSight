@@ -375,12 +375,10 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
         [("app.py",
           '        if request.endpoint in ("api_search", "api_jobs_create"):\n'
           '            limiter = app.config.get("SEARCH_LIMITER")\n'
-          '        elif request.endpoint in ("api_ai_classify", "api_ai_test"):\n'
-          '            limiter = app.config.get("AI_LIMITER")',
+          '        elif request.endpoint == "api_repos":',
           '        if request.path in ("/api/search", "/api/jobs"):\n'
           '            limiter = app.config.get("SEARCH_LIMITER")\n'
-          '        elif request.path in ("/api/ai/classify", "/api/ai/test"):\n'
-          '            limiter = app.config.get("AI_LIMITER")')],
+          '        elif request.path == "/api/repos":')],
         "test_app",
     ),
     (

@@ -1868,6 +1868,93 @@ class TestConditionalRequestsFollowTheSpec(_AppCase):
                                 "the 304 dropped Cache-Control")
 
 
+class TestTheRepositoryBoard(_AppCase):
+    """Which project to look at, rather than which advisories match."""
+
+    def setUp(self):
+        super().setUp()
+        self._make()
+
+    def _raw(self, ghsa_id, repo, severity="high"):
+        return dict(SAMPLE, ghsa_id=ghsa_id, cve_id=None, severity=severity,
+                    identifiers=[], source_code_location=f"https://{repo}")
+
+    def _board(self, body=None, found=None, **kwargs):
+        rows = found if found is not None else [
+            self._raw("GHSA-a1", "github.com/busy/one"),
+            self._raw("GHSA-a2", "github.com/busy/one", "critical"),
+            self._raw("GHSA-b1", "github.com/quiet/two"),
+        ]
+        with mock.patch("modules.ghsa_client.fetch_advisories", return_value=rows):
+            return self.client.post("/api/v1/repos", json=body or {"categories": ["bac"]},
+                                    **kwargs)
+
+    def test_it_ranks_the_repositories_behind_a_bug_class(self):
+        r = self._board()
+        self.assertEqual(r.status_code, 200)
+        board = r.get_json()
+        self.assertEqual([row["repo"] for row in board["repos"]],
+                         ["github.com/busy/one", "github.com/quiet/two"])
+        self.assertEqual(board["repos"][0]["advisories"], 2)
+        self.assertEqual(board["repos"][0]["url"], "https://github.com/busy/one")
+        self.assertFalse(board["cached"])
+
+    def test_a_second_ask_is_served_from_the_kept_board(self):
+        self._board()
+        with mock.patch("modules.ghsa_client.fetch_advisories") as walk:
+            again = self.client.post("/api/v1/repos", json={"categories": ["bac"]})
+        self.assertTrue(again.get_json()["cached"])
+        walk.assert_not_called()
+
+    def test_a_refresh_walks_github_again(self):
+        self._board()
+        r = self._board({"categories": ["bac"], "refresh": True},
+                        found=[self._raw("GHSA-z1", "github.com/fresh/three")])
+        self.assertEqual([row["repo"] for row in r.get_json()["repos"]],
+                         ["github.com/fresh/three"])
+
+    def test_a_question_it_cannot_answer_is_a_400_naming_the_reason(self):
+        for body in ({}, {"categories": []}, {"categories": ["bac"], "ecosystem": "cobol"},
+                     {"categories": ["bac"], "years": 0}, {"categories": ["bac"], "limit": 0}):
+            with self.subTest(body=body):
+                r = self.client.post("/api/v1/repos", json=body)
+                self.assertEqual(r.status_code, 400)
+                self.assertIn("error", r.get_json())
+
+    def test_an_unreachable_github_with_nothing_kept_is_a_502(self):
+        with mock.patch("modules.ghsa_client.fetch_advisories",
+                        side_effect=ghsa.GhsaError("GitHub answered 503")):
+            r = self.client.post("/api/v1/repos", json={"categories": ["bac"]})
+        self.assertEqual(r.status_code, 502)
+        self.assertEqual(r.get_json()["error"], "GHSA fetch failed.")
+
+    def test_it_needs_credentials_like_every_other_endpoint(self):
+        anonymous = self._make(signed_in=False)
+        self.assertEqual(
+            anonymous.post("/api/v1/repos", json={"categories": ["bac"]}).status_code, 401)
+
+    def test_serving_a_kept_board_is_not_rate_limited_but_refreshing_is(self):
+        """A read of one row costs nothing; a walk spends the budget the
+        search bucket exists to protect."""
+        self._board()
+        client = self._make({"VULNSIGHT_SEARCH_RATE": "1", "VULNSIGHT_RATE_LIMIT": "on"})
+        for _ in range(3):
+            self.assertEqual(
+                client.post("/api/v1/repos", json={"categories": ["bac"]}).status_code, 200)
+        with mock.patch("modules.ghsa_client.fetch_advisories", return_value=[]):
+            first = client.post("/api/v1/repos", json={"categories": ["bac"], "refresh": True})
+            second = client.post("/api/v1/repos", json={"categories": ["bac"], "refresh": True})
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(second.status_code, 429)
+
+    def test_both_the_versioned_and_legacy_paths_answer(self):
+        self._board()
+        for path in ("/api/repos", "/api/v1/repos"):
+            with self.subTest(path=path):
+                self.assertEqual(
+                    self.client.post(path, json={"categories": ["bac"]}).status_code, 200)
+
+
 class TestTokensAreManagedFromTheBrowser(_AppCase):
     """Minting, listing and revoking are the one part of the API a bearer
     token cannot reach. A token is pasted into scripts and CI, so it is the

@@ -447,6 +447,10 @@ def normalize(adv: dict) -> dict:
         "packages": packages,
         "ecosystems": sorted({p["ecosystem"] for p in packages if p.get("ecosystem")}),
         "html_url": adv.get("html_url"),
+        # The project the bug is in, as GitHub states it. Kept because a
+        # bug class says what mistake was made and this says who keeps
+        # making it, which is what a repository ranking is counted on.
+        "source_repo": adv.get("source_code_location"),
         "references": [r for r in (adv.get("references") or []) if isinstance(r, str)],
         "published_at": adv.get("published_at"),
         "updated_at": adv.get("updated_at"),

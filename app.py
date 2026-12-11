@@ -39,6 +39,7 @@ from modules import (
     jobs,
     openapi,
     osv_client,
+    repo_board,
     search_service,
     security,
 )
@@ -380,6 +381,13 @@ def create_app():
         # endpoint a free way around the very limit it exists to work with.
         if request.endpoint in ("api_search", "api_jobs_create"):
             limiter = app.config.get("SEARCH_LIMITER")
+        elif request.endpoint == "api_repos":
+            # Serving a kept board is a read of one row and is not limited.
+            # Refreshing one walks GHSA, which is exactly what the search
+            # bucket exists to protect, so it spends from that one.
+            asked = request.get_json(silent=True)
+            if isinstance(asked, dict) and asked.get("refresh"):
+                limiter = app.config.get("SEARCH_LIMITER")
         elif request.endpoint in ("api_ai_classify", "api_ai_test"):
             limiter = app.config.get("AI_LIMITER")
         if limiter is None:
@@ -709,6 +717,27 @@ def create_app():
             "supported": list(osv_client.ECOSYSTEM_MAP.keys()),
             "cached": osv_client.cache_status(),
         })
+
+    @app.route("/api/repos", methods=["POST"])
+    @app.route("/api/v1/repos", methods=["POST"])
+    def api_repos():
+        """Repositories ranked by how often a bug class comes back in them.
+
+        POST, not GET, because it takes the same category vocabulary a
+        search does, and that is a list: a GET would have to spell it in a
+        query string and then agree with /search about the spelling. It
+        reads rather than writes, so it is not rate limited with the
+        search; a build it cannot serve from the kept board walks GHSA,
+        which the search bucket is there to protect, so that path is.
+        """
+        body, error = _json_object()
+        if error:
+            return error
+        assert body is not None
+        try:
+            return jsonify(repo_board.build_board(body, force=bool(body.get("refresh"))))
+        except repo_board.BoardError as e:
+            return jsonify({"error": e.public_message}), e.status
 
     # ------------------------------------------------------------- tokens
     # Minting, listing and revoking are the one part of the API a bearer

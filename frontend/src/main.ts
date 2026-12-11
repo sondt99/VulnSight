@@ -19,6 +19,8 @@ import {
 } from './render.ts';
 import { csvCell, esc, publishedWindow } from './text.ts';
 import { setupTokens } from './access.ts';
+import { boardHtml, countNote } from './board.ts';
+import type { Board } from './board.ts';
 import {
   $, $$, $maybe, ApiError, PENDING_QUERY_KEY, apiPost, download, isTyping, redirectToSignIn,
   storage, toast, trapTab,
@@ -404,15 +406,93 @@ function recordHistoryMatches(matches: number): void {
 
 // --- Results view --------------------------------------------------------------------
 
-function setView(view: 'browse' | 'results'): void {
+function setView(view: 'browse' | 'results' | 'board'): void {
   $('#workspace').dataset['view'] = view;
   $('#browse').hidden = view !== 'browse';
   $('#results-view').hidden = view !== 'results';
+  $('#board-view').hidden = view !== 'board';
   // The register is a way to change the question, not a dead end: the
   // results it was opened from stay one click away.
   const back = $('#results-back');
   back.hidden = view !== 'browse' || !meta;
   if (meta) back.textContent = `Back to the ${meta.count} result${meta.count === 1 ? '' : 's'}`;
+}
+
+// --- The repository board ---------------------------------------------------
+
+let board: Board | null = null;
+
+/** The board answers the question the query bar is set to, so it is read
+ * from there rather than kept: changing the class and reopening the board
+ * must not show the previous one's ranking under the new one's heading. */
+function boardQuery(): { categories: string[]; ecosystem: string; years: number } {
+  return {
+    categories: selectedCategories(),
+    ecosystem: select('ecosystem').value,
+    years: Number($<HTMLSelectElement>('#board-years').value) || 3,
+  };
+}
+
+async function loadBoard(refresh = false): Promise<void> {
+  const query = boardQuery();
+  if (!query.categories.length) {
+    toast('Pick a bug class or a CWE first', 'error');
+    return;
+  }
+  const list = $('#board-list');
+  const refreshButton = $<HTMLButtonElement>('#board-refresh');
+  list.setAttribute('aria-busy', 'true');
+  refreshButton.disabled = true;
+  $('#board-count').textContent = refresh
+    ? 'Walking GHSA for this bug class. This takes a couple of minutes.'
+    : 'Loading.';
+  try {
+    board = await apiPost<Board>('/api/repos', { ...query, refresh }, sessionEnded);
+    list.innerHTML = boardHtml(board, window.location.origin);
+    $('#board-count').textContent = countNote(board);
+    for (const warning of board.warnings) toast(warning, 'error');
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 401) return;
+    board = null;
+    const message = e instanceof Error ? e.message : String(e);
+    list.innerHTML = boardHtml(null, window.location.origin, message);
+    $('#board-count').textContent = '';
+  } finally {
+    list.setAttribute('aria-busy', 'false');
+    refreshButton.disabled = false;
+  }
+}
+
+/** The advisories behind one row, in the list the rest of the page uses. */
+async function openRepo(repo: string): Promise<void> {
+  const row = board?.repos.find((r) => r.repo === repo);
+  if (!row) return;
+  setView('results');
+  await search({ categories: boardQuery().categories, sources: ['ghsa'], affects: '' });
+  items = items.filter((a) => row.advisory_ids.includes(a.advisory_id));
+  render();
+  $('#summary').textContent = `${items.length} advisor${items.length === 1 ? 'y' : 'ies'} in ${repo}`;
+}
+
+function wireBoard(): void {
+  $('#board-btn').addEventListener('click', () => {
+    setView('board');
+    $<HTMLButtonElement>('#board-back').textContent = meta ? 'Back to results' : 'Back to bug classes';
+    $('#board-sub').textContent =
+      'Ranked by how often this bug class comes back in them. '
+      + 'Open one to read the advisories behind it.';
+    void loadBoard();
+  });
+  // Back to wherever the board was opened from: before any search that is
+  // the register, and "Back to results" on an empty result list is a lie.
+  $('#board-back').addEventListener('click', () => setView(meta ? 'results' : 'browse'));
+  $('#board-refresh').addEventListener('click', () => { void loadBoard(true); });
+  $('#board-years').addEventListener('change', () => { void loadBoard(); });
+  $('#board-list').addEventListener('click', (event) => {
+    const button = (event.target instanceof Element ? event.target : null)
+      ?.closest<HTMLButtonElement>('[data-open]');
+    if (button?.dataset['open']) void openRepo(button.dataset['open']);
+  });
 }
 
 function setBusy(busy: boolean): void {
@@ -859,6 +939,7 @@ function wire(): void {
     rowElement(selectedId)?.focus();
   });
   $maybe('#ai-test')?.addEventListener('click', () => { void testAI(); });
+  wireBoard();
   setupTokens(sessionEnded);
 
   input('only_match').addEventListener('change', async (e) => {

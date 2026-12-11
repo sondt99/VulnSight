@@ -2418,6 +2418,123 @@ class TestThePageKeepsItsPolicy(UITestCase):
         self.assertEqual(self.errors, [])
 
 
+class TestTheRepositoryBoard(UITestCase):
+    """Which project to look at. The page has to be able to ask for it
+    before a search has been run, because that is when the question is
+    asked, and what it shows has to be the question the bar is set to."""
+
+    BOARD = {
+        "query": {"categories": ["bac"], "ecosystem": "any", "years": 3},
+        "repos": [
+            {"repo": "github.com/busy/one", "url": "https://github.com/busy/one",
+             "advisories": 27, "confirmed": 9, "scored": 10, "worst_severity": "critical",
+             "last_published": "2026-10-21", "top_cwes": ["639", "862"],
+             "advisory_ids": ["GHSA-0000-0000-0000"]},
+            {"repo": "github.com/quiet/two", "url": "https://github.com/quiet/two",
+             "advisories": 4, "confirmed": 0, "scored": 0, "worst_severity": "high",
+             "last_published": None, "top_cwes": [], "advisory_ids": []},
+        ],
+        "total_repos": 2, "advisories": 31, "truncated": False,
+        "built_at": 1800000000.0, "age_hours": 3.0, "cached": True, "warnings": [],
+    }
+
+    def route_board(self, page=None, board=None, record=None):
+        (page or self.page).route("**/api/repos", lambda route: route.fulfill(
+            status=200, content_type="application/json",
+            body=json.dumps(board if board is not None else self.BOARD)))
+        if record is not None:
+            record.clear()
+            (page or self.page).on("request", lambda r: r.url.endswith("/api/repos")
+                                   and record.append(r.post_data_json))
+
+    def open_board(self):
+        self.page.click("#board-btn")
+        self.page.wait_for_selector("#board-list .board-row")
+
+    def test_it_can_be_asked_for_before_any_search(self):
+        """The question comes first; the results do not have to."""
+        self.open(records=[])
+        self.open_board()
+        self.assertEqual(self.page.locator("#board-list .board-row").count(), 2)
+        self.assertIn("27", self.page.text_content("#board-list") or "")
+
+    def test_each_row_links_to_the_repository(self):
+        self.open()
+        self.open_board()
+        link = self.page.locator("#board-list .board-row a").first
+        self.assertEqual(link.get_attribute("href"), "https://github.com/busy/one")
+        self.assertEqual(link.get_attribute("rel"), "noopener noreferrer")
+
+    def test_it_says_what_it_counted_and_how_old_it_is(self):
+        self.open()
+        self.open_board()
+        said = self.page.text_content("#board-count") or ""
+        self.assertIn("2 repositories", said)
+        self.assertIn("31 advisories", said)
+        self.assertIn("3 hours ago", said)
+
+    def test_it_asks_about_the_class_the_query_bar_is_set_to(self):
+        sent: list = []
+        self.open()
+        self.route_board(record=sent)
+        self.open_board()
+        self.assertEqual(sent[-1]["categories"], ["bac"])
+        self.assertEqual(sent[-1]["years"], 3)
+        self.assertFalse(sent[-1]["refresh"])
+
+    def test_the_window_changes_what_is_asked_for(self):
+        sent: list = []
+        self.open()
+        self.route_board(record=sent)
+        self.open_board()
+        self.page.select_option("#board-years", "10")
+        self.page.wait_for_function("() => true")
+        self.page.wait_for_timeout(300)
+        self.assertEqual(sent[-1]["years"], 10)
+
+    def test_only_refresh_asks_for_a_fresh_walk(self):
+        sent: list = []
+        self.open()
+        self.route_board(record=sent)
+        self.open_board()
+        self.page.click("#board-refresh")
+        self.page.wait_for_timeout(300)
+        self.assertTrue(sent[-1]["refresh"], "Refresh served the kept board")
+
+    def test_back_returns_to_where_it_was_opened_from(self):
+        """Before a search there are no results to go back to, and a button
+        that says there are is a lie."""
+        self.open()
+        self.open_board()
+        self.assertEqual((self.page.text_content("#board-back") or "").strip(),
+                         "Back to bug classes")
+        self.page.click("#board-back")
+        self.assertTrue(self.page.is_visible("#browse"))
+
+        self.search_and_wait()
+        self.open_board()
+        self.assertEqual((self.page.text_content("#board-back") or "").strip(),
+                         "Back to results")
+        self.page.click("#board-back")
+        self.assertTrue(self.page.is_visible("#results-view"))
+
+    def test_a_board_it_cannot_build_says_why_in_place_of_rows(self):
+        # The 502 is this test's own doing, and the browser logs every
+        # failed request to the console.
+        self.tolerated_errors.append("Failed to load resource")
+        self.open()
+        self.page.route("**/api/repos", lambda route: route.fulfill(
+            status=502, content_type="application/json",
+            body=json.dumps({"error": "GHSA fetch failed."})))
+        self.page.click("#board-btn")
+        self.page.wait_for_selector("#board-list .board-empty")
+        self.assertIn("GHSA fetch failed.", self.page.text_content("#board-list") or "")
+
+    def setUp(self):
+        super().setUp()
+        self.route_board()
+
+
 class TestApiTokensFromThePage(UITestCase):
     """A signed-in person mints a token from the top bar, sees it once with
     a command that runs, and can revoke it; nobody needs the command line.

@@ -398,7 +398,10 @@ def canonical_severity(value: object) -> str:
     return "unknown"
 
 
-def _severity_rank(value: object) -> int:
+def severity_rank(value: object) -> int:
+    """How bad a severity is, as an order. Public because the repository
+    ranking reports the worst severity per repository and must order
+    them the same way a search does."""
     return _SEVERITY_RANK[canonical_severity(value)]
 
 
@@ -597,7 +600,7 @@ def _merge_group(records: list[dict]) -> dict:
     severity_by_source = {
         source: canonical_severity(max(
             (record.get("severity") or "unknown" for record in group),
-            key=_severity_rank,
+            key=severity_rank,
         ))
         for source, group in source_records.items()
     }
@@ -617,7 +620,7 @@ def _merge_group(records: list[dict]) -> dict:
     # rather than whichever one source happened to supply both. That is why a
     # row can read "HIGH / 5.8"; severity_by_source and cvss_by_source carry
     # the attribution for anyone auditing it.
-    merged["severity"] = max(severity_by_source.values(), key=_severity_rank)
+    merged["severity"] = max(severity_by_source.values(), key=severity_rank)
     if cvss_by_source:
         merged["cvss_score"] = max(cvss_by_source.values())
 
@@ -662,7 +665,10 @@ def _merge_group(records: list[dict]) -> dict:
     # base with description "" merged with an NVD record carrying a full one
     # produced "", and the text sat unreachable under source_records. Base
     # first, then the first source that actually has something.
-    for key in ("summary", "description", "html_url"):
+    # source_repo among them: only GHSA states one, so a row whose base
+    # record came from OSV or NVD would name no repository at all, and
+    # drop out of a ranking the GHSA half of it belongs in.
+    for key in ("summary", "description", "html_url", "source_repo"):
         if not merged.get(key):
             merged[key] = next(
                 (record.get(key) for record in records if record.get(key)),

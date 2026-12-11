@@ -338,12 +338,33 @@ CREATE INDEX api_tokens_live_idx ON api_tokens (token_hash, expires_at)
 """
 
 
+# A ranking is built from every advisory of a bug class, not the page a
+# search returns, so building one walks GHSA for as long as it takes. That
+# is not a thing to do inside a page load, and the answer barely moves from
+# day to day: advisories are published, not retracted. So a built board is
+# kept and re-served until an operator asks for a fresh one, or it ages out.
+#
+# The row is the whole board, as JSON. It is read and written whole, never
+# queried into, and it is derived data: nothing else references it, and
+# losing the table costs one rebuild.
+_V5_REPO_RANKINGS = """
+CREATE TABLE repo_rankings (
+    query_key  text PRIMARY KEY,
+    query      json NOT NULL,
+    board      json NOT NULL,
+    advisories integer NOT NULL,
+    built_at   double precision NOT NULL
+);
+"""
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "initial schema", _V1_INITIAL),
     Migration(2, "rate limit function", _V2_RATE_LIMIT_FUNCTION),
     Migration(3, "timeouts; rate limit prune without deadlocks",
               _V3_TIMEOUTS_AND_RATE_LIMIT_PRUNE),
     Migration(4, "api tokens expire", _V4_API_TOKEN_EXPIRY),
+    Migration(5, "cached repository rankings", _V5_REPO_RANKINGS),
 )
 
 #: Every application table, for maintenance and the test harness. Order is
@@ -361,4 +382,5 @@ TABLES: tuple[str, ...] = (
     "user_sessions",
     "api_tokens",
     "rate_limit_hits",
+    "repo_rankings",
 )

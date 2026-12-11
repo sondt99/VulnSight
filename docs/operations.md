@@ -150,6 +150,11 @@ has to as well:
   the OSV ingest and migrations lift them with `SET LOCAL`, which ends with
   the transaction.
 
+**Repository boards.** Migration 5 adds `repo_rankings`, one row per
+question asked. It is derived data: nothing references it, and dropping the
+table costs one rebuild per question. A row is rebuilt on request after a
+week.
+
 **Token expiry.** Migration 4 gives `api_tokens` an `expires_at`. Tokens made before it keep a null expiry, meaning until revoked, as they always did; new ones last 90 days unless told otherwise.
 
 **Timeouts.** Migration 3 sets `statement_timeout = 30s` and `lock_timeout =
