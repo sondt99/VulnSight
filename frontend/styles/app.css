@@ -1413,6 +1413,89 @@
     font-weight: 400;
   }
 
+  /* The repository board, read down a column rather than a row at a time.
+     Four cells at every width, so adding a fact later cannot wrap one into
+     another's column: rank, the name with its notes under it, the numbers,
+     and the way in. */
+  .board-list {
+    border-top: 1px solid var(--vs-rule);
+  }
+
+  .board-row {
+    display: grid;
+    grid-template-columns: 2rem minmax(0, 1fr) auto;
+    align-items: baseline;
+    gap: 0.35rem 1rem;
+    padding: 0.75rem 0;
+    border-bottom: 1px solid var(--vs-rule);
+  }
+
+  /* Tabular figures, not the mono face: a rank is a number to line up, not
+     a code to copy, and the mono face here would be texture. */
+  .board-rank {
+    color: var(--vs-muted);
+    font-size: var(--text-meta);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+  }
+
+  .board-main {
+    display: grid;
+    gap: 0.2rem;
+    min-width: 0;
+  }
+
+  .board-name {
+    overflow-wrap: anywhere;
+    font-weight: 600;
+  }
+
+  .board-notes {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.15rem 0.75rem;
+    color: var(--vs-muted);
+    font-size: var(--text-meta);
+  }
+
+  .board-metrics {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    grid-column: 2;
+    white-space: nowrap;
+  }
+
+  .board-open {
+    grid-row: 1 / span 2;
+    grid-column: 3;
+    align-self: center;
+  }
+
+  /* Wide enough for the numbers to sit beside the name instead of under it. */
+  @media (width >= 48rem) {
+    .board-row {
+      grid-template-columns: 2rem minmax(0, 1fr) auto auto;
+      row-gap: 0;
+    }
+
+    .board-metrics {
+      grid-column: 3;
+      justify-content: flex-end;
+      min-width: 12rem;
+    }
+
+    .board-open {
+      grid-row: 1;
+      grid-column: 4;
+    }
+  }
+
+  .board-empty {
+    padding: 1rem 0;
+    color: var(--vs-muted);
+  }
+
   .token-empty {
     padding: 0.75rem 0;
     color: var(--vs-muted);

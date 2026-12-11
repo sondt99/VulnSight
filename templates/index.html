@@ -121,12 +121,15 @@
         </button>
       </div>
 
-      <div class="flex items-center gap-2">
+      <div class="flex flex-wrap items-center gap-2">
         <button class="btn btn-primary" id="search-btn" type="button" title="Search the selected sources. No AI calls.">
           <span>Search</span><kbd class="hidden sm:inline" id="search-kbd">Ctrl ↵</kbd>
         </button>
         <button class="btn" id="auto-btn" type="button" title="Search with the best sources for this ecosystem, then classify the results with AI after you confirm the cost">
           Search and classify with AI
+        </button>
+        <button class="btn" id="board-btn" type="button" title="Which repositories this bug class keeps coming back in">
+          Repositories
         </button>
       </div>
     </div>
@@ -134,6 +137,34 @@
 
   <main class="mx-auto max-w-[100rem]" id="workspace" data-view="browse">
     <!-- Browse: the bug classes themselves are the opening screen. -->
+    <!-- Which repositories a bug class keeps coming back in. A search says
+         which advisories match; this says which project to look at. -->
+    <div class="px-4 py-8 lg:px-6" id="board-view" hidden>
+      <div class="mx-auto max-w-[70rem]">
+        <div class="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h2 class="font-serif text-display">Repositories</h2>
+            <p class="mt-1 text-muted" id="board-sub">Ranked by how often this bug class comes back in them.</p>
+          </div>
+          <div class="flex flex-wrap items-end gap-2">
+            <div class="w-36">
+              <label class="field-label" for="board-years">Window</label>
+              <select class="select" id="board-years">
+                <option value="1">1 year</option>
+                <option value="3" selected>3 years</option>
+                <option value="5">5 years</option>
+                <option value="10">10 years</option>
+              </select>
+            </div>
+            <button class="btn" id="board-refresh" type="button">Refresh</button>
+            <button class="btn btn-quiet" id="board-back" type="button">Back to results</button>
+          </div>
+        </div>
+        <p class="mt-3 text-meta text-muted" id="board-count" role="status" aria-live="polite"></p>
+        <ul class="board-list mt-4" id="board-list" aria-label="Repositories" aria-busy="false"></ul>
+      </div>
+    </div>
+
     <div class="px-4 py-8 lg:px-6" id="browse">
       <div class="max-w-3xl">
         <h2 class="font-serif text-display tracking-tight">Search by how the bug works, not by its title.</h2>

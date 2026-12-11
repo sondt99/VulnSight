@@ -992,6 +992,54 @@
     });
   }
 
+  // frontend/src/board.ts
+  function aiNote(repo) {
+    return repo.scored ? `${repo.confirmed} of ${repo.scored}` : "not scored";
+  }
+  function ageNote(board2) {
+    if (!board2.cached) return "built just now";
+    const hours = board2.age_hours;
+    if (hours < 1) return "built less than an hour ago";
+    if (hours < 24) return `built ${Math.floor(hours)} hour${hours < 2 ? "" : "s"} ago`;
+    const days = Math.floor(hours / 24);
+    return `built ${days} day${days === 1 ? "" : "s"} ago`;
+  }
+  function countNote(board2) {
+    const repos = `${board2.total_repos} repositor${board2.total_repos === 1 ? "y" : "ies"}`;
+    const scope = board2.truncated ? `the ${board2.advisories} most recent advisories` : `${board2.advisories} advisor${board2.advisories === 1 ? "y" : "ies"}`;
+    return `${repos} across ${scope}, ${ageNote(board2)}`;
+  }
+  function boardRowHtml(repo, rank, origin) {
+    const severity = /^(low|medium|high|critical)$/.test(repo.worst_severity) ? repo.worst_severity : "unknown";
+    const notes = [
+      `AI ${aiNote(repo)}`,
+      repo.last_published ? `last ${repo.last_published}` : "undated",
+      ...repo.top_cwes.map((c) => `CWE-${c}`)
+    ];
+    return [
+      `<li class="board-row" data-repo="${esc(repo.repo)}">`,
+      `<span class="board-rank">${rank}</span>`,
+      '<span class="board-main">',
+      `<a class="board-name" href="${safeUrl(repo.url, origin)}" target="_blank" rel="noopener noreferrer">${esc(repo.repo)}</a>`,
+      `<span class="board-notes">${notes.map((n) => `<span>${esc(n)}</span>`).join("")}</span>`,
+      "</span>",
+      '<span class="board-metrics">',
+      `<b>${repo.advisories}</b> advisor${repo.advisories === 1 ? "y" : "ies"}`,
+      `<span class="sev" data-sev="${esc(severity)}">${esc(severity)}</span>`,
+      "</span>",
+      `<button class="btn btn-quiet board-open" type="button" data-open="${esc(repo.repo)}">Advisories</button>`,
+      "</li>"
+    ].join("");
+  }
+  function boardHtml(board2, origin, error) {
+    if (error) return `<li class="board-empty">${esc(error)}</li>`;
+    if (!board2) return "";
+    if (!board2.repos.length) {
+      return '<li class="board-empty">No repository could be identified for this bug class. Widen the window, or pick another class.</li>';
+    }
+    return board2.repos.map((repo, index) => boardRowHtml(repo, index + 1, origin)).join("");
+  }
+
   // frontend/src/main.ts
   var BOOT = window.BOOT;
   var CLASSES = BOOT.CLASSES;
@@ -1300,9 +1348,73 @@
     $("#workspace").dataset["view"] = view;
     $("#browse").hidden = view !== "browse";
     $("#results-view").hidden = view !== "results";
+    $("#board-view").hidden = view !== "board";
     const back = $("#results-back");
     back.hidden = view !== "browse" || !meta;
     if (meta) back.textContent = `Back to the ${meta.count} result${meta.count === 1 ? "" : "s"}`;
+  }
+  var board = null;
+  function boardQuery() {
+    return {
+      categories: selectedCategories(),
+      ecosystem: select("ecosystem").value,
+      years: Number($("#board-years").value) || 3
+    };
+  }
+  async function loadBoard(refresh = false) {
+    const query = boardQuery();
+    if (!query.categories.length) {
+      toast("Pick a bug class or a CWE first", "error");
+      return;
+    }
+    const list = $("#board-list");
+    const refreshButton = $("#board-refresh");
+    list.setAttribute("aria-busy", "true");
+    refreshButton.disabled = true;
+    $("#board-count").textContent = refresh ? "Walking GHSA for this bug class. This takes a couple of minutes." : "Loading.";
+    try {
+      board = await apiPost("/api/repos", { ...query, refresh }, sessionEnded);
+      list.innerHTML = boardHtml(board, window.location.origin);
+      $("#board-count").textContent = countNote(board);
+      for (const warning of board.warnings) toast(warning, "error");
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) return;
+      board = null;
+      const message2 = e instanceof Error ? e.message : String(e);
+      list.innerHTML = boardHtml(null, window.location.origin, message2);
+      $("#board-count").textContent = "";
+    } finally {
+      list.setAttribute("aria-busy", "false");
+      refreshButton.disabled = false;
+    }
+  }
+  async function openRepo(repo) {
+    const row = board?.repos.find((r) => r.repo === repo);
+    if (!row) return;
+    setView("results");
+    await search({ categories: boardQuery().categories, sources: ["ghsa"], affects: "" });
+    items = items.filter((a) => row.advisory_ids.includes(a.advisory_id));
+    render();
+    $("#summary").textContent = `${items.length} advisor${items.length === 1 ? "y" : "ies"} in ${repo}`;
+  }
+  function wireBoard() {
+    $("#board-btn").addEventListener("click", () => {
+      setView("board");
+      $("#board-back").textContent = meta ? "Back to results" : "Back to bug classes";
+      $("#board-sub").textContent = "Ranked by how often this bug class comes back in them. Open one to read the advisories behind it.";
+      void loadBoard();
+    });
+    $("#board-back").addEventListener("click", () => setView(meta ? "results" : "browse"));
+    $("#board-refresh").addEventListener("click", () => {
+      void loadBoard(true);
+    });
+    $("#board-years").addEventListener("change", () => {
+      void loadBoard();
+    });
+    $("#board-list").addEventListener("click", (event) => {
+      const button = (event.target instanceof Element ? event.target : null)?.closest("[data-open]");
+      if (button?.dataset["open"]) void openRepo(button.dataset["open"]);
+    });
   }
   function setBusy(busy) {
     $("#results").setAttribute("aria-busy", String(busy));
@@ -1697,6 +1809,7 @@
     $maybe("#ai-test")?.addEventListener("click", () => {
       void testAI();
     });
+    wireBoard();
     setupTokens(sessionEnded);
     input("only_match").addEventListener("change", async (e) => {
       const box = e.target;
