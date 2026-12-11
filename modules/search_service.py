@@ -662,7 +662,10 @@ def _merge_group(records: list[dict]) -> dict:
     # base with description "" merged with an NVD record carrying a full one
     # produced "", and the text sat unreachable under source_records. Base
     # first, then the first source that actually has something.
-    for key in ("summary", "description", "html_url"):
+    # source_repo among them: only GHSA states one, so a row whose base
+    # record came from OSV or NVD would name no repository at all, and
+    # drop out of a ranking the GHSA half of it belongs in.
+    for key in ("summary", "description", "html_url", "source_repo"):
         if not merged.get(key):
             merged[key] = next(
                 (record.get(key) for record in records if record.get(key)),

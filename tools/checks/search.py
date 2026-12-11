@@ -50,7 +50,7 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
     (
         "an empty base record erases another source's description",
         [("modules/search_service.py",
-          '    for key in ("summary", "description", "html_url"):\n'
+          '    for key in ("summary", "description", "html_url", "source_repo"):\n'
           "        if not merged.get(key):\n"
           "            merged[key] = next(\n"
           "                (record.get(key) for record in records if record.get(key)),\n"
