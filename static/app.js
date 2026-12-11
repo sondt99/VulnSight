@@ -879,7 +879,14 @@
       `<li class="token-row${live ? "" : " token-row-done"}" data-token="${token.id}">`,
       `<span class="token-label">${esc(token.label)}</span>`,
       `<span class="token-note">${esc(notes.join(". "))}</span>`,
-      live ? `<button class="btn btn-quiet token-revoke" type="button" data-revoke="${token.id}" aria-label="Revoke ${esc(token.label)}">Revoke</button>` : "",
+      '<span class="token-actions">',
+      live ? `<button class="btn btn-quiet" type="button" data-revoke="${token.id}" aria-label="Revoke ${esc(token.label)}">Revoke</button>` : "",
+      // Delete is offered on every row, live included: revoking ends a token
+      // and keeps its record, deleting throws the record away, and a person
+      // who wants it gone wants it gone. The password is asked for either
+      // way, and for a live one the confirmation says it stops working too.
+      `<button class="btn btn-quiet" type="button" data-delete="${token.id}" data-live="${live}" aria-label="Delete ${esc(token.label)}">Delete</button>`,
+      "</span>",
       "</li>"
     ].join("");
   }
@@ -953,6 +960,34 @@
       }
       await refresh();
     };
+    const remove = async (button) => {
+      const id = button.dataset["delete"] ?? "";
+      if (!/^\d+$/.test(id)) return;
+      const ask = $maybe("#token-delete-dialog");
+      const field = $maybe("#token-delete-password");
+      if (!ask || !field || typeof ask.showModal !== "function") return;
+      const live = button.dataset["live"] === "true";
+      const error = $("#token-delete-error");
+      $("#token-delete-body").textContent = live ? "This token still works. Deleting it stops it working and removes its record, including when it was last used. This cannot be undone." : "This removes the token and its record, including when it was last used. This cannot be undone.";
+      error.hidden = true;
+      field.value = "";
+      ask.showModal();
+      field.focus();
+      const answer = await new Promise((resolve) => {
+        ask.addEventListener("close", () => resolve(ask.returnValue), { once: true });
+      });
+      const password = field.value;
+      field.value = "";
+      if (answer !== "confirm" || !password) return;
+      try {
+        await apiPost(`/api/v1/tokens/${id}/delete`, { password }, onUnauthorized);
+        toast("Token deleted", "ok");
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 401) return;
+        toast(message(e), "error");
+      }
+      await refresh();
+    };
     const copy = async (button) => {
       const source = $maybe(`#${button.dataset.copy ?? ""}`);
       const text = source?.textContent ?? "";
@@ -985,6 +1020,11 @@
       const revokeButton = target?.closest("[data-revoke]");
       if (revokeButton) {
         void revoke(revokeButton);
+        return;
+      }
+      const deleteButton = target?.closest("[data-delete]");
+      if (deleteButton) {
+        void remove(deleteButton);
         return;
       }
       const copyButton = target?.closest("[data-copy]");

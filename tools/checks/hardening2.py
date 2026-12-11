@@ -313,6 +313,51 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
           "    kept = None if force else read_board(key)")],
         "test_repo_board",
     ),
+    # --- deleting a token --------------------------------------------------
+    (
+        # Deleting throws away the record of a credential. A borrowed
+        # unlocked browser may revoke, which leaves the evidence; it must
+        # not be able to erase it.
+        "a token is deleted without the password",
+        [("app.py",
+          "        if not accounts.password_matches(person, password):",
+          "        if False:")],
+        "test_app",
+    ),
+    (
+        # It takes a password, so it is a place to guess one.
+        "guessing the password here costs nothing",
+        [("app.py",
+          "        if not accounts.password_matches(person, password):\n"
+          "            if limiter is not None:\n"
+          "                limiter.allow(key)",
+          "        if not accounts.password_matches(person, password):\n"
+          "            if False:\n"
+          "                limiter.allow(key)")],
+        "test_app",
+    ),
+    (
+        # Each process caches a token lookup for 30 seconds, so a deleted
+        # token would keep working for that long on every other worker.
+        "a deleted token keeps working while the lookup cache holds it",
+        [("modules/accounts.py",
+          "        deleted = bool(cur.rowcount)\n    _forget_all()\n    return deleted",
+          "        deleted = bool(cur.rowcount)\n    return deleted")],
+        "test_accounts",
+    ),
+    (
+        # The password is read fresh, so one changed in another browser
+        # takes effect here at once.
+        "the password check trusts a disabled account",
+        [("modules/accounts.py",
+          '    if row is None or not row["is_active"]:\n'
+          '        crypto.burn_password_check(password or "")\n'
+          "        return False",
+          '    if row is None:\n'
+          '        crypto.burn_password_check(password or "")\n'
+          "        return False")],
+        "test_accounts",
+    ),
     # --- API tokens minted from the browser -------------------------------
     (
         # A token is the credential most likely to leak. If it could mint

@@ -2105,6 +2105,93 @@ class TestTokensAreManagedFromTheBrowser(_AppCase):
         self.assertEqual(r.status_code, 403)
         self.assertEqual(len(accounts.list_api_tokens()), 0)
 
+    def test_deleting_needs_the_password_and_removes_the_record(self):
+        """Revoking ends a token and keeps its record; deleting throws the
+        record away, so it asks who you are again."""
+        person = self.client
+        minted = person.post("/api/v1/tokens", json={"label": "nightly cron"}).get_json()["token"]
+        token_id = person.get("/api/v1/tokens").get_json()["tokens"][0]["id"]
+
+        refused = person.post(f"/api/v1/tokens/{token_id}/delete", json={"password": "wrong"})
+        self.assertEqual(refused.status_code, 403)
+        self.assertEqual(refused.get_json()["error"], "Incorrect password.")
+        self.assertEqual(len(accounts.list_api_tokens()), 1, "a wrong password deleted it")
+
+        done = person.post(f"/api/v1/tokens/{token_id}/delete", json={"password": PASSWORD})
+        self.assertEqual(done.status_code, 200)
+        self.assertEqual(done.get_json(), {"deleted": token_id})
+        self.assertEqual(accounts.list_api_tokens(), [])
+
+        holder = self._make(signed_in=False)
+        self.assertEqual(
+            holder.get("/api/v1/osv/status",
+                       headers={"Authorization": f"Bearer {minted}"}).status_code, 401)
+
+    def test_deleting_without_a_password_says_so_rather_than_deleting(self):
+        person = self.client
+        person.post("/api/v1/tokens", json={"label": "nightly cron"})
+        token_id = person.get("/api/v1/tokens").get_json()["tokens"][0]["id"]
+        for body in ({}, {"password": ""}, {"password": None}, {"password": 1}):
+            with self.subTest(body=body):
+                r = person.post(f"/api/v1/tokens/{token_id}/delete", json=body)
+                self.assertEqual(r.status_code, 400)
+        self.assertEqual(len(accounts.list_api_tokens()), 1)
+
+    def test_a_token_cannot_delete_tokens(self):
+        person = self.client
+        minted = person.post("/api/v1/tokens", json={"label": "nightly cron"}).get_json()["token"]
+        token_id = person.get("/api/v1/tokens").get_json()["tokens"][0]["id"]
+        holder = self._make(signed_in=False)
+        r = holder.post(f"/api/v1/tokens/{token_id}/delete",
+                        headers={"Authorization": f"Bearer {minted}"},
+                        json={"password": PASSWORD})
+        self.assertEqual(r.status_code, 403)
+        self.assertEqual(len(accounts.list_api_tokens()), 1)
+
+    def test_deleting_a_token_that_is_gone_is_a_404(self):
+        r = self.client.post("/api/v1/tokens/9999/delete", json={"password": PASSWORD})
+        self.assertEqual(r.status_code, 404)
+
+    def test_a_revoked_token_can_be_deleted(self):
+        person = self.client
+        person.post("/api/v1/tokens", json={"label": "nightly cron"})
+        token_id = person.get("/api/v1/tokens").get_json()["tokens"][0]["id"]
+        person.post(f"/api/v1/tokens/{token_id}/revoke")
+        self.assertEqual(
+            person.post(f"/api/v1/tokens/{token_id}/delete",
+                        json={"password": PASSWORD}).status_code, 200)
+        self.assertEqual(accounts.list_api_tokens(), [])
+
+    def test_guessing_the_password_here_spends_the_sign_in_budget(self):
+        """It takes a password, so it is a place to guess one, and a limit
+        of its own would hand a guesser a second budget."""
+        client = self._make({"VULNSIGHT_LOGIN_RATE": "2", "VULNSIGHT_RATE_LIMIT": "on"})
+        client.post("/api/v1/tokens", json={"label": "nightly cron"})
+        token_id = client.get("/api/v1/tokens").get_json()["tokens"][0]["id"]
+        for _ in range(2):
+            self.assertEqual(
+                client.post(f"/api/v1/tokens/{token_id}/delete",
+                            json={"password": "wrong"}).status_code, 403)
+        refused = client.post(f"/api/v1/tokens/{token_id}/delete", json={"password": "wrong"})
+        self.assertEqual(refused.status_code, 429)
+        self.assertTrue(refused.headers.get("Retry-After"))
+        # And the sign-in form is now refused too, because it is one budget.
+        self.assertEqual(client.post("/login", data={"email": EMAIL, "password": PASSWORD}).status_code, 429)
+
+    def test_deleting_several_tokens_does_not_lock_the_person_out(self):
+        """Only failures are counted, as on the sign-in form: a few
+        successful deletes must not cost someone their own sign-in."""
+        client = self._make({"VULNSIGHT_LOGIN_RATE": "2", "VULNSIGHT_RATE_LIMIT": "on"})
+        for n in range(4):
+            client.post("/api/v1/tokens", json={"label": f"token {n}"})
+        for row in client.get("/api/v1/tokens").get_json()["tokens"]:
+            self.assertEqual(
+                client.post(f"/api/v1/tokens/{row['id']}/delete",
+                            json={"password": PASSWORD}).status_code, 200)
+        self.assertEqual(accounts.list_api_tokens(), [])
+        self.assertIn(client.post("/login", data={"email": EMAIL, "password": PASSWORD}).status_code,
+                      (302, 303), "deleting tokens spent the sign-in budget")
+
     def test_both_the_versioned_and_legacy_paths_answer(self):
         self.assertEqual(self.client.get("/api/tokens").status_code, 200)
         self.assertEqual(self.client.get("/api/v1/tokens").status_code, 200)

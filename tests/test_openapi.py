@@ -289,6 +289,18 @@ class TestSpecMatchesRealResponses(_AppCase):
         self.assertEqual(validate(body, schema), [])
         self.assertEqual(body["repos"][0]["repo"], "github.com/acme/thing")
 
+    def test_deleting_a_token_answers_as_the_spec_says(self):
+        person = self.person()
+        person.post("/api/v1/tokens", json={"label": "nightly cron"})
+        token_id = person.get("/api/v1/tokens").get_json()["tokens"][0]["id"]
+        documented = set(self.spec["paths"]["/api/v1/tokens/{token_id}/delete"]["post"]["responses"])
+        for status, body in ((400, {}), (403, {"password": "wrong"})):
+            with self.subTest(status=status):
+                r = person.post(f"/api/v1/tokens/{token_id}/delete", json=body)
+                self.assertEqual(r.status_code, status)
+                self.assertIn(str(status), documented)
+        self.assertEqual(validate(r.get_json(), self.spec["components"]["schemas"]["Error"]), [])
+
     def test_real_token_responses_validate(self):
         schemas = self.spec["components"]["schemas"]
         person = self.person()

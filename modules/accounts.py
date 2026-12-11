@@ -324,6 +324,39 @@ def revoke_api_token(token_id: int) -> bool:
     return revoked
 
 
+def delete_api_token(token_id: int) -> bool:
+    """Remove a token's row entirely. True when there was one to remove.
+
+    Revoking keeps the record: who made it, what used it, when it stopped.
+    Deleting throws that away, which is why the caller asks for a password
+    first. The lookup cache is cleared either way, so a deleted token stops
+    being accepted at once rather than within 30 seconds.
+    """
+    with db.autocommit() as conn:
+        cur = conn.execute("DELETE FROM api_tokens WHERE id = %s", (token_id,))
+        deleted = bool(cur.rowcount)
+    _forget_all()
+    return deleted
+
+
+def password_matches(user: User, password: str) -> bool:
+    """Whether this is the signed-in person's own password.
+
+    For re-authenticating a step that cannot be undone. It costs the same
+    scrypt evaluation whatever the answer, and reads the hash fresh rather
+    than trusting the session, so a password changed in another browser
+    takes effect here immediately.
+    """
+    with db.autocommit() as conn:
+        row = conn.execute(
+            "SELECT password_hash, is_active FROM users WHERE id = %s", (user.id,)
+        ).fetchone()
+    if row is None or not row["is_active"]:
+        crypto.burn_password_check(password or "")
+        return False
+    return crypto.verify_password(password or "", row["password_hash"])
+
+
 def list_api_tokens(*, live_only: bool = False) -> list[dict]:
     """Every token, or only the ones a request would still be accepted with.
 

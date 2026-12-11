@@ -2627,6 +2627,66 @@ class TestApiTokensFromThePage(UITestCase):
         self.page.wait_for_selector("#token-list .token-row-done")
         self.assertEqual(self._call_with(token), 401)
 
+    def _delete_first(self, password):
+        """The first row's Delete, through the dialog. Rows are newest
+        first, so it is the token the calling test just minted."""
+        self.page.click("#token-list [data-delete]")
+        self.page.wait_for_selector("#token-delete-dialog[open]")
+        self.page.fill("#token-delete-password", password)
+        self.page.click("#token-delete-confirm")
+        self.page.wait_for_timeout(600)
+
+    def _labels(self):
+        return [t["label"] for t in accounts.list_api_tokens()]
+
+    def test_deleting_asks_for_the_password_and_then_removes_the_row(self):
+        self._mint("to be deleted")
+        self.page.wait_for_selector("#token-list .token-row")
+        self._delete_first(E2E_PASSWORD)
+        self.assertNotIn("to be deleted", self.page.text_content("#token-list") or "")
+        self.assertNotIn("to be deleted", self._labels(), "the row is gone but the record is not")
+
+    def test_a_wrong_password_keeps_the_token(self):
+        # The 403 is this test's doing, and the browser logs every failed
+        # request to the console.
+        self.tolerated_errors.append("Failed to load resource")
+        token = self._mint("kept through a wrong password")
+        self.page.wait_for_selector("#token-list .token-row")
+        self._delete_first("not the password")
+        self.assertIn("kept through a wrong password", self._labels())
+        self.assertEqual(self._call_with(token), 200, "a refused delete ended the token")
+
+    def test_cancelling_deletes_nothing(self):
+        self._mint("kept through a cancel")
+        self.page.wait_for_selector("#token-list .token-row")
+        self.page.click("#token-list [data-delete]")
+        self.page.wait_for_selector("#token-delete-dialog[open]")
+        self.page.fill("#token-delete-password", E2E_PASSWORD)
+        self.page.click("#token-delete-dialog button[value=cancel]")
+        self.page.wait_for_timeout(400)
+        self.assertIn("kept through a cancel", self._labels())
+
+    def test_the_password_field_is_emptied_between_opens(self):
+        """It is a password sitting in the DOM of a page that stays open."""
+        self._mint("one")
+        self.page.wait_for_selector("#token-list .token-row")
+        self.page.click("#token-list [data-delete]")
+        self.page.wait_for_selector("#token-delete-dialog[open]")
+        self.page.fill("#token-delete-password", "typed and abandoned")
+        self.page.click("#token-delete-dialog button[value=cancel]")
+        self.page.wait_for_timeout(300)
+        self.page.click("#token-list [data-delete]")
+        self.page.wait_for_selector("#token-delete-dialog[open]")
+        self.assertEqual(self.page.input_value("#token-delete-password"), "")
+
+    def test_the_confirmation_says_a_live_token_stops_working(self):
+        self._mint("live one")
+        self.page.wait_for_selector("#token-list .token-row")
+        self.page.click("#token-list [data-delete]")
+        self.page.wait_for_selector("#token-delete-dialog[open]")
+        self.assertIn("stops it working", self.page.text_content("#token-delete-body") or "")
+        self.page.click("#token-delete-dialog button[value=cancel]")
+
     def test_a_label_is_asked_for_before_anything_is_sent(self):
         before = len(accounts.list_api_tokens())
         self.open()

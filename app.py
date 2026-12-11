@@ -844,6 +844,49 @@ def create_app():
         return jsonify({"token": token, "shown_once": True,
                         "snippets": _snippets(token)}), 201
 
+    @app.route("/api/tokens/<int:token_id>/delete", methods=["POST"])
+    @app.route("/api/v1/tokens/<int:token_id>/delete", methods=["POST"])
+    def api_tokens_delete(token_id: int):
+        """Remove a token's row, after the person proves it is them.
+
+        Revoking ends a token and keeps the record of it. Deleting throws
+        the record away and cannot be undone, so it asks for the password
+        again: a borrowed unlocked browser can revoke, which is recoverable
+        in the sense that the record survives, but should not be able to
+        erase the evidence that a token ever existed.
+        """
+        person, error = _signed_in_person()
+        if error:
+            return error
+        body, error = _json_object()
+        if error:
+            return error
+        assert body is not None
+        password = body.get("password")
+        if not isinstance(password, str) or not password:
+            return jsonify({"error": "Enter your password to delete a token."}), 400
+        # The same bucket a sign-in spends, because it is the same guess at
+        # the same password: a limit of its own would hand a guesser a
+        # second budget. Like sign-in, only a *failure* is counted, so
+        # deleting several tokens in a row cannot lock anyone out.
+        limiter = (app.config.get("LOGIN_LIMITER")
+                   if app.config.get("RATE_LIMIT_ENABLED", True) else None)
+        key = security.client_key(request.remote_addr,
+                                  request.headers.get("X-Forwarded-For"))
+        if limiter is not None and limiter.exhausted(key):
+            response = jsonify({"error": "Too many failed attempts. "
+                                         "Wait a few minutes and try again."})
+            response.headers["Retry-After"] = str(limiter.window_seconds)
+            return response, 429
+        if not accounts.password_matches(person, password):
+            if limiter is not None:
+                limiter.allow(key)
+            # The same message a sign-in gives, for the same reason.
+            return jsonify({"error": "Incorrect password."}), 403
+        if not accounts.delete_api_token(token_id):
+            return jsonify({"error": "No such token."}), 404
+        return jsonify({"deleted": token_id})
+
     @app.route("/api/tokens/<int:token_id>/revoke", methods=["POST"])
     @app.route("/api/v1/tokens/<int:token_id>/revoke", methods=["POST"])
     def api_tokens_revoke(token_id: int):

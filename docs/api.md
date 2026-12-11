@@ -12,7 +12,8 @@ whose response shape is held stable.
 The unversioned aliases (`/api/meta`, `/api/cwes`, `/api/osv/status`,
 `/api/search`, `/api/jobs`, `/api/jobs/<job_id>`, `/api/ai/classify`,
 `/api/ai/test`, `/api/openapi.json`, `/api/tokens`,
-`/api/tokens/<int:token_id>/revoke`, `/api/repos`) are kept indefinitely, with no
+`/api/tokens/<int:token_id>/revoke`,
+`/api/tokens/<int:token_id>/delete`, `/api/repos`) are kept indefinitely, with no
 deprecation planned. The UI
 still uses them. Both spellings hit the same handler, share the same rate-limit
 bucket, and return byte-identical payloads.
@@ -608,6 +609,23 @@ to 365, or `null` for until revoked. Answers `201`:
 The snippets are composed by the server, which knows the host the caller
 reached it on, and because no browser source may contain the name of the
 auth header. Behind a TLS-terminating proxy they say `https`.
+
+## `POST /api/v1/tokens/<int:token_id>/delete`
+
+```json
+{"password": "your own"}
+```
+
+Removes the token **and its record**: who made it, what used it, when it
+stopped. Revoking keeps all of that; this throws it away and cannot be
+undone, which is why it asks for the signed-in account's password again. A
+live token is deleted too, and stops working at once.
+
+`200 {"deleted": 3}`, `403` for a wrong password, `404` when there is no
+such token. A wrong password spends from the same budget a failed sign-in
+does, because it is the same guess at the same password, and past it the
+answer is `429` with `Retry-After`; a successful delete spends nothing, so
+clearing out a list of old tokens cannot lock you out of signing in.
 
 ## `POST /api/v1/tokens/<int:token_id>/revoke`
 
