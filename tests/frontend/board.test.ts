@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { ageNote, aiNote, boardHtml, boardRowHtml, countNote } from '../../frontend/src/board.ts';
+import { ageNote, aiNote, boardHtml, boardRowHtml, countNote, kindNote } from '../../frontend/src/board.ts';
 import type { Board, BoardRepo } from '../../frontend/src/board.ts';
 
 const ORIGIN = 'https://vulnsight.test';
@@ -11,6 +11,8 @@ const ORIGIN = 'https://vulnsight.test';
 function repo(over: Partial<BoardRepo> = {}): BoardRepo {
   return {
     repo: 'github.com/acme/thing',
+    kind: 'library',
+    kind_reason: 'its description says "framework"',
     url: 'https://github.com/acme/thing',
     advisories: 12,
     confirmed: 9,
@@ -25,9 +27,10 @@ function repo(over: Partial<BoardRepo> = {}): BoardRepo {
 
 function board(over: Partial<Board> = {}): Board {
   return {
-    query: { categories: ['bac'], ecosystem: 'any', years: 3 },
+    query: { categories: ['bac'], ecosystem: 'any', years: 3, kinds: [] },
     repos: [repo()],
     total_repos: 1,
+    total_repos_unfiltered: 1,
     advisories: 40,
     truncated: false,
     built_at: 1_800_000_000,
@@ -92,6 +95,33 @@ describe('what a row shows', () => {
       assert.ok(!html.includes(url), html);
       assert.match(html, /href="#"/);
     }
+  });
+});
+
+describe('what a repository is', () => {
+  test('the kind is a word on the row, and the evidence is its title', () => {
+    const html = boardRowHtml(repo({ kind: 'library', kind_reason: 'tagged "sdk"' }), 1, ORIGIN);
+    assert.match(html, /<span>library<\/span>/);
+    assert.match(html, /data-kind="library"/);
+    assert.match(html, /title="tagged &quot;sdk&quot;"/);
+  });
+
+  test('unknown is left off the row rather than printed as a label', () => {
+    const html = boardRowHtml(repo({ kind: 'unknown', kind_reason: 'nothing says' }), 1, ORIGIN);
+    assert.ok(!html.includes('<span>unknown</span>'), html);
+    assert.match(html, /data-kind="unknown"/, 'the filter still needs to see it');
+    assert.match(html, /title="nothing says"/);
+  });
+
+  test('a kind nobody defined is not printed', () => {
+    assert.equal(kindNote(repo({ kind: 'something-else' })), '');
+  });
+
+  test('the count line says the filter cut the board', () => {
+    assert.match(countNote(board({
+      query: { categories: ['bac'], ecosystem: 'any', years: 3, kinds: ['library'] },
+      total_repos: 14, total_repos_unfiltered: 52,
+    })), /^14 of 52 repositories /);
   });
 });
 

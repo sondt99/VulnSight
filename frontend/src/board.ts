@@ -9,6 +9,8 @@ import { esc, safeUrl } from './text.ts';
 
 export interface BoardRepo {
   repo: string;
+  kind: string;
+  kind_reason: string;
   url: string;
   advisories: number;
   confirmed: number;
@@ -20,9 +22,10 @@ export interface BoardRepo {
 }
 
 export interface Board {
-  query: { categories: string[]; ecosystem: string; years: number };
+  query: { categories: string[]; ecosystem: string; years: number; kinds: string[] };
   repos: BoardRepo[];
   total_repos: number;
+  total_repos_unfiltered: number;
   advisories: number;
   truncated: boolean;
   built_at: number;
@@ -51,11 +54,27 @@ export function ageNote(board: Board): string {
  * one: a truncated board ranks the newest N advisories, not all of them,
  * and a reader who does not know that reads a weaker claim as a stronger. */
 export function countNote(board: Board): string {
-  const repos = `${board.total_repos} repositor${board.total_repos === 1 ? 'y' : 'ies'}`;
+  const kinds = board.query.kinds ?? [];
+  const repos = kinds.length
+    ? `${board.total_repos} of ${board.total_repos_unfiltered} repositories`
+    : `${board.total_repos} repositor${board.total_repos === 1 ? 'y' : 'ies'}`;
   const scope = board.truncated
     ? `the ${board.advisories} most recent advisories`
     : `${board.advisories} advisor${board.advisories === 1 ? 'y' : 'ies'}`;
   return `${repos} across ${scope}, ${ageNote(board)}`;
+}
+
+/** What a kind is worth saying. `unknown` is left off the row: a label
+ * that says nothing is noise in a column read down, and the reason is on
+ * the title of the row for anyone who wants it. */
+const KIND_WORDS: Record<string, string> = {
+  library: 'library',
+  application: 'application',
+  plugin: 'plugin',
+};
+
+export function kindNote(repo: BoardRepo): string {
+  return KIND_WORDS[repo.kind] ?? '';
 }
 
 export function boardRowHtml(repo: BoardRepo, rank: number, origin: string): string {
@@ -65,16 +84,18 @@ export function boardRowHtml(repo: BoardRepo, rank: number, origin: string): str
   // fact needs the column count to match the fact count, and the first fact
   // added after that wraps into the rank's column.
   const notes = [
+    kindNote(repo),
     `AI ${aiNote(repo)}`,
     repo.last_published ? `last ${repo.last_published}` : 'undated',
     ...repo.top_cwes.map((c) => `CWE-${c}`),
   ];
   return [
-    `<li class="board-row" data-repo="${esc(repo.repo)}">`,
+    `<li class="board-row" data-repo="${esc(repo.repo)}" data-kind="${esc(repo.kind)}"`
+    + ` title="${esc(repo.kind_reason)}">`,
     `<span class="board-rank">${rank}</span>`,
     '<span class="board-main">',
     `<a class="board-name" href="${safeUrl(repo.url, origin)}" target="_blank" rel="noopener noreferrer">${esc(repo.repo)}</a>`,
-    `<span class="board-notes">${notes.map((n) => `<span>${esc(n)}</span>`).join('')}</span>`,
+    `<span class="board-notes">${notes.filter(Boolean).map((n) => `<span>${esc(n)}</span>`).join('')}</span>`,
     '</span>',
     '<span class="board-metrics">',
     `<b>${repo.advisories}</b> advisor${repo.advisories === 1 ? 'y' : 'ies'}`,

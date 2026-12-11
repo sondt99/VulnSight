@@ -147,6 +147,16 @@
             <p class="mt-1 text-muted" id="board-sub">Ranked by how often this bug class comes back in them.</p>
           </div>
           <div class="flex flex-wrap items-end gap-2">
+            <div class="w-40">
+              <label class="field-label" for="board-kind">Kind</label>
+              <select class="select" id="board-kind">
+                <option value="">Any kind</option>
+                <option value="library">Libraries</option>
+                <option value="application">Applications</option>
+                <option value="plugin">Plugins</option>
+                <option value="unknown">Unclassified</option>
+              </select>
+            </div>
             <div class="w-36">
               <label class="field-label" for="board-years">Window</label>
               <select class="select" id="board-years">
