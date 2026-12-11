@@ -1,7 +1,7 @@
 # Testing
 
 ```bash
-.venv/bin/python -m unittest discover -s tests        # 1411 tests: 1258 offline + 153 browser
+.venv/bin/python -m unittest discover -s tests        # 1413 tests: 1260 offline + 153 browser
 .venv/bin/python -m unittest discover -s tests -v     # with names
 .venv/bin/python tests/test_app.py                    # a single file
 ```
@@ -33,7 +33,7 @@ GHSA, NVD, OSV and the AI provider are all mocked.
 | `test_jobs.py` | 51 | job lifecycle, orphan reconciliation by heartbeat across processes, error redaction, pruning, queue depth |
 | `test_ghsa_client.py` | 45 | where the token comes from, the request, retries, cursor pagination, `Link` parsing |
 | `test_generate_cwe_catalog.py` | 24 | generated Python compiles, and XML attributes cannot inject code |
-| `test_docs.py` | 21 | doc/code agreement: quoted numbers, routes, env vars, links, counts, the design doc's tokens against `frontend/styles/app.css` |
+| `test_docs.py` | 23 | doc/code agreement: quoted numbers, routes, env vars, links, counts, the design doc's tokens against `frontend/styles/app.css` |
 | `test_deployment.py` | 54 | Dockerfile, compose, entrypoint and run.sh: compose's own `db` service, refusing to start without `DATABASE_URL`, `*_FILE` secrets, the user it drops to, exact pins, head parity |
 | `test_cleanup_stays_clean.py` | 65 | the fixes no revert can reach: dead code gone, extractions callable, caches consulted |
 | `test_records.py` | 16 | the shared per-record guard: one bad advisory costs one advisory |
@@ -323,7 +323,7 @@ not test the broken behaviour.
 .venv/bin/python tools/revert_checks.py cooldown   # one, by label
 ```
 
-For each of 285 named bugs it re-introduces the bug in the working tree, runs the
+For each of 292 named bugs it re-introduces the bug in the working tree, runs the
 test module that should notice, and requires the suite to go **red**, then
 restores the file. A revert that leaves the suite green means that fix is not
 covered, whatever any summary claims. It runs in a disposable copy of the tree, so your checkout is never

@@ -47,13 +47,16 @@ class TestWhatSitsAtRankOne(unittest.TestCase):
     def test_a_tie_goes_to_the_one_that_happened_most_recently(self):
         """Between two projects with the same count, the live one is the
         better target."""
+        # Named so that sorting by name would put the stale one first: with
+        # "live" and "old" the alphabet agreed with recency, and the test
+        # passed with the tie-break removed.
         rows = ranking.rank_repos([
-            record("github.com/old/one", published="2024-02-01T00:00:00Z"),
-            record("github.com/old/one", published="2024-03-01T00:00:00Z"),
-            record("github.com/live/two", published="2026-11-02T00:00:00Z"),
-            record("github.com/live/two", published="2025-01-01T00:00:00Z"),
+            record("github.com/aaa/stale", published="2024-02-01T00:00:00Z"),
+            record("github.com/aaa/stale", published="2024-03-01T00:00:00Z"),
+            record("github.com/zzz/live", published="2026-11-02T00:00:00Z"),
+            record("github.com/zzz/live", published="2025-01-01T00:00:00Z"),
         ], now=NOW)
-        self.assertEqual(names(rows), ["github.com/live/two", "github.com/old/one"])
+        self.assertEqual(names(rows), ["github.com/zzz/live", "github.com/aaa/stale"])
         self.assertEqual(rows[0]["last_published"], "2026-11-02")
 
     def test_severity_is_reported_and_not_ranked_on(self):

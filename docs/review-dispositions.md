@@ -28,12 +28,12 @@ checkout; the numbers are from the last run.
 
 | What | Command | Result |
 |---|---|---|
-| Tests | `python -m unittest discover -s tests -p "test_*.py"` | 1411 pass |
+| Tests | `python -m unittest discover -s tests -p "test_*.py"` | 1413 pass |
 | Frontend | `npm ci && npm run check` (types, eslint, stylelint, node tests, build drift) | pass |
 | Lint | `ruff check .` | clean |
 | Types | `pyright` | 0 errors |
 | Coverage | `python -m coverage run -m unittest discover -s tests && python -m coverage report` | 91% (branch) |
-| **Fixes are really locked** | `python tools/revert_checks.py` | **285/285 caught** |
+| **Fixes are really locked** | `python tools/revert_checks.py` | **292/292 caught** |
 
 The `caught` figure is read from `docs/revert-results.json`, which
 `tools/revert_checks.py` writes when it runs the whole battery.
@@ -50,7 +50,7 @@ module unpatched first now and reports `BASELINE RED` instead.
 The last row is the one that matters. A green suite says nothing about
 *which* fixes it defends: the suite was green before these fixes too, because
 it did not test the broken behaviour. `tools/revert_checks.py` re-introduces
-each of 285 named bugs in the working tree, runs the test module that is
+each of 292 named bugs in the working tree, runs the test module that is
 supposed to notice, and requires it to go **red**. A fix whose revert leaves
 the suite green is not covered, whatever this table says; that check found
 three such gaps on its first run, and they were closed rather than argued
@@ -299,7 +299,7 @@ must report all of them caught.
 
 <!-- begin generated check index -->
 
-## The 285 checks, by area
+## The 292 checks, by area
 
 Generated from `tools/checks/` by `tools/sync_check_counts.py`; a
 test fails if it drifts. Each line is a bug that was really in this
@@ -419,7 +419,7 @@ codebase and the test module that now refuses to let it back in.
 | a failing later page discards the advisories already fetched | `tests/test_ghsa_client.py` |
 | EPSS is queried with the publisher's casing | `tests/test_epss_client.py` |
 
-### CWE taxonomy and the browser code (19)
+### CWE taxonomy and the browser code (20)
 
 | Reverting this | is caught by |
 |---|---|
@@ -440,6 +440,7 @@ codebase and the test module that now refuses to let it back in.
 | Enter commits an option nothing highlighted | `tests/test_ui_e2e.py` |
 | an empty listbox row stops being presentational | `tests/test_frontend_unit.py` |
 | toasts stop sharing one live region | `tests/test_ui_e2e.py` |
+| the board row hands the grid one cell per fact again | `tests/test_frontend_js.py` |
 | a revoked token still offers Revoke | `tests/test_frontend_unit.py` |
 | reopening the tokens dialog shows the last secret again | `tests/test_ui_e2e.py` |
 
@@ -494,7 +495,7 @@ codebase and the test module that now refuses to let it back in.
 | a conditional request with a tag list re-serves the whole body | `tests/test_app.py` |
 | a 304 drops the validators that make the next request conditional | `tests/test_app.py` |
 
-### Deployment, the published contract, and tools that could not fail (29)
+### Deployment, the published contract, and tools that could not fail (35)
 
 | Reverting this | is caught by |
 |---|---|
@@ -522,6 +523,12 @@ codebase and the test module that now refuses to let it back in.
 | the catalog generator accepts a truncated catalog | `tests/test_generate_cwe_catalog.py` |
 | the forbidden keyword trap comes back | `tests/test_cwe_categories.py` |
 | the overflows keyword trap comes back | `tests/test_cwe_categories.py` |
+| a forge page that is not a repository is ranked again | `tests/test_repos.py` |
+| a lookalike host passes for the forge again | `tests/test_repos.py` |
+| an inferred repository outranks the one the publisher stated | `tests/test_repos.py` |
+| the board counts advisories from outside its own window | `tests/test_ranking.py` |
+| a tie on the board stops going to the most recent | `tests/test_ranking.py` |
+| a failed refresh loses the board it was refreshing | `tests/test_repo_board.py` |
 | a token can mint and revoke tokens | `tests/test_app.py` |
 | an expired token is still accepted | `tests/test_accounts.py` |
 | a token minted without a lifetime lasts forever | `tests/test_accounts.py` |
