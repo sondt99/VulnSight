@@ -213,6 +213,57 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
           '                    "overflows"],')],
         "test_cwe_categories",
     ),
+    # --- the repository board ----------------------------------------------
+    (
+        # github.com/advisories/GHSA-x is in nearly every record's
+        # references; read as a repository it tops every board.
+        "a forge page that is not a repository is ranked again",
+        [("modules/repos.py",
+          '    if owner in NOT_AN_OWNER or name in (".", ".."):',
+          "    if False:")],
+        "test_repos",
+    ),
+    (
+        "a lookalike host passes for the forge again",
+        [("modules/repos.py",
+          '    host = HOSTS.get(match["host"].lower())',
+          '    host = match["host"].lower()')],
+        "test_repos",
+    ),
+    (
+        # A reference can point at a fork, a write-up's own repository or
+        # the reporter's proof of concept.
+        "an inferred repository outranks the one the publisher stated",
+        [("modules/repos.py",
+          '    stated = parse_repo_url(advisory.get("source_repo"))\n    if stated:\n        return stated\n',
+          "")],
+        "test_repos",
+    ),
+    (
+        "the board counts advisories from outside its own window",
+        [("modules/ranking.py",
+          "        if when is not None and when < cutoff:\n            continue\n",
+          "")],
+        "test_ranking",
+    ),
+    (
+        # Between two projects with the same count, the live one is the
+        # better target; without the tie-break the order is the dict's.
+        "a tie on the board stops going to the most recent",
+        [("modules/ranking.py",
+          "        key=lambda r: (-r.advisories, _recency_key(r), -severity_rank(r.worst), r.repo),",
+          "        key=lambda r: (-r.advisories, r.repo),")],
+        "test_ranking",
+    ),
+    (
+        # A refresh that cannot reach GitHub must still have the board the
+        # operator already had.
+        "a failed refresh loses the board it was refreshing",
+        [("modules/repo_board.py",
+          "    kept = read_board(key)",
+          "    kept = None if force else read_board(key)")],
+        "test_repo_board",
+    ),
     # --- API tokens minted from the browser -------------------------------
     (
         # A token is the credential most likely to leak. If it could mint

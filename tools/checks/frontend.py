@@ -171,6 +171,16 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
           "")],
         "test_ui_e2e",
     ),
+    # --- the repository board ----------------------------------------------
+    (
+        # Eight facts handed to a six-column grid wrapped the CWEs under the
+        # rank and put the button mid-row.
+        "the board row hands the grid one cell per fact again",
+        [("frontend/src/board.ts",
+          "    `<span class=\"board-notes\">${notes.map((n) => `<span>${esc(n)}</span>`).join('')}</span>`,",
+          "    ...notes.map((n) => `<span class=\"board-note\">${esc(n)}</span>`),")],
+        "test_frontend_js",
+    ),
     # --- API tokens dialog ------------------------------------------------
     (
         "a revoked token still offers Revoke",
