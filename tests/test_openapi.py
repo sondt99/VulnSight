@@ -280,6 +280,15 @@ class TestSpecMatchesRealResponses(_AppCase):
                 time.sleep(0.01)
         self.assertIn("done", seen)
 
+    def test_a_real_board_validates(self):
+        schema = self.spec["components"]["schemas"]["RepoBoard"]
+        raw = dict(SAMPLE, ghsa_id="GHSA-board-1", identifiers=[],
+                   source_code_location="https://github.com/acme/thing")
+        with mock.patch("modules.ghsa_client.fetch_advisories", return_value=[raw]):
+            body = self.client.post("/api/v1/repos", json={"categories": ["bac"]}).get_json()
+        self.assertEqual(validate(body, schema), [])
+        self.assertEqual(body["repos"][0]["repo"], "github.com/acme/thing")
+
     def test_real_token_responses_validate(self):
         schemas = self.spec["components"]["schemas"]
         person = self.person()
@@ -332,13 +341,13 @@ class TestEveryStatusTheHandlersSendIsDocumented(_AppCase):
 
     def test_a_request_with_no_json_content_type_is_a_documented_415(self):
         for path in ("/api/v1/search", "/api/v1/ai/classify", "/api/v1/ai/test",
-                     "/api/v1/jobs", "/api/v1/tokens"):
+                     "/api/v1/jobs", "/api/v1/tokens", "/api/v1/repos"):
             with self.subTest(path=path):
                 self._assert_documented(path, 415, data="not json")
 
     def test_a_non_object_json_body_is_a_documented_400(self):
         for path in ("/api/v1/search", "/api/v1/ai/classify", "/api/v1/ai/test",
-                     "/api/v1/jobs", "/api/v1/tokens"):
+                     "/api/v1/jobs", "/api/v1/tokens", "/api/v1/repos"):
             with self.subTest(path=path):
                 self._assert_documented(path, 400, data="[1, 2, 3]",
                                         content_type="application/json")

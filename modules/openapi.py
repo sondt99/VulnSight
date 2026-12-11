@@ -21,6 +21,8 @@ from __future__ import annotations
 import functools
 
 from .accounts import DEFAULT_TOKEN_DAYS, MAX_LABEL_LENGTH, MAX_TOKEN_DAYS
+from .ranking import DEFAULT_YEARS as DEFAULT_BOARD_YEARS, MAX_YEARS as MAX_BOARD_YEARS
+from .repo_board import DEFAULT_LIMIT as DEFAULT_BOARD_LIMIT, MAX_LIMIT as MAX_BOARD_LIMIT
 from .config import MAX_AI_BATCH, MAX_AI_CALLS_PER_REQUEST
 from .cwe_categories import CATEGORIES, ECOSYSTEMS, SEVERITIES
 from .search_service import (DEFAULT_MAX_RESULTS, MAX_AFFECTS_LENGTH,
@@ -345,6 +347,67 @@ _CLASSIFY_RESPONSE = {
 # Job and SearchResponse. The registry was decoration.
 _SESSION_SCHEME = "vulnsightSession"
 
+_BOARD_REPO = {
+    "type": "object",
+    "required": ["repo", "url", "advisories", "confirmed", "scored",
+                 "worst_severity", "last_published", "top_cwes", "advisory_ids"],
+    "properties": {
+        "repo": {"type": "string", "description": "host/owner/name, lower-cased."},
+        "url": {"type": "string"},
+        "advisories": {"type": "integer", "description": "What the rank is on."},
+        "confirmed": {"type": "integer",
+                      "description": "Of `scored`, how many the model placed in one "
+                                     "of the classes asked about."},
+        "scored": {"type": "integer",
+                   "description": "How many the model has been run on. 0 means it "
+                                  "has not, not that it disagreed."},
+        "worst_severity": {"type": "string",
+                           "enum": ["unknown", "low", "medium", "high", "critical"]},
+        "last_published": {"type": "string", "nullable": True,
+                           "description": "The most recent advisory, as a date."},
+        "top_cwes": {"type": "array", "items": {"type": "string"}},
+        "advisory_ids": {"type": "array", "items": {"type": "string"},
+                         "description": "The advisories behind the row."},
+    },
+}
+
+_BOARD_REQUEST = {
+    "type": "object",
+    "required": ["categories"],
+    "properties": {
+        "categories": {"type": "array", "items": {"type": "string"}, "minItems": 1,
+                       "description": "The same vocabulary a search takes."},
+        "ecosystem": {"type": "string", "enum": ["any", *ECOSYSTEMS], "default": "any"},
+        "years": {"type": "integer", "minimum": 1, "maximum": MAX_BOARD_YEARS,
+                  "default": DEFAULT_BOARD_YEARS,
+                  "description": "How far back to count."},
+        "limit": {"type": "integer", "minimum": 1, "maximum": MAX_BOARD_LIMIT,
+                  "default": DEFAULT_BOARD_LIMIT},
+        "refresh": {"type": "boolean", "default": False,
+                    "description": "Walk GHSA again instead of serving the kept "
+                                   "board. Spends from the search rate limit."},
+    },
+}
+
+_BOARD = {
+    "type": "object",
+    "required": ["query", "repos", "total_repos", "advisories", "truncated",
+                 "built_at", "age_hours", "cached", "warnings"],
+    "properties": {
+        "query": {"type": "object"},
+        "repos": {"type": "array", "items": _ref_to("BoardRepo")},
+        "total_repos": {"type": "integer", "description": "Before `limit` cut them."},
+        "advisories": {"type": "integer", "description": "How many were counted."},
+        "truncated": {"type": "boolean",
+                      "description": "The walk hit its ceiling, so the board ranks "
+                                     "the most recent advisories rather than all."},
+        "built_at": {"type": "number"},
+        "age_hours": {"type": "number"},
+        "cached": {"type": "boolean"},
+        "warnings": {"type": "array", "items": {"type": "string"}},
+    },
+}
+
 _API_TOKEN = {
     "type": "object",
     "required": ["id", "label", "state", "created_at", "created_by",
@@ -458,6 +521,9 @@ _COMPONENTS: tuple[tuple[str, dict], ...] = (
     ("TokenList", _TOKEN_LIST),
     ("MintRequest", _MINT_REQUEST),
     ("MintedToken", _MINTED),
+    ("RepoBoard", _BOARD),
+    ("BoardRepo", _BOARD_REPO),
+    ("BoardRequest", _BOARD_REQUEST),
 )
 for _name, _schema in _COMPONENTS:
     _component(_name, _schema)
@@ -739,6 +805,32 @@ def build_spec(server_url: str = "/") -> dict:
                         "401": _ERROR_RESPONSE,
                         "415": _ERROR_RESPONSE,
                         "429": _ERROR_RESPONSE,
+                    },
+                }
+            },
+            "/api/v1/repos": {
+                "post": {
+                    "operationId": "rankRepositories",
+                    "summary": "Repositories ranked by how often a bug class recurs",
+                    "description": (
+                        "A search says which advisories match a class; this says "
+                        "which project to look at. Ranked by the count inside the "
+                        "window, ties broken by the most recent advisory. Severity "
+                        "is reported, not ranked on.\n\n"
+                        "Built from a walk of GHSA, so the answer is kept and "
+                        "re-served for a week; `age_hours` says how old it is and "
+                        "`refresh` asks for a fresh one. POST rather than GET "
+                        "because it takes the same list of classes a search does."
+                    ),
+                    "security": [{_TOKEN_SCHEME: []}],
+                    "requestBody": _json_body(_BOARD_REQUEST),
+                    "responses": {
+                        "200": _json_response("The board", _BOARD),
+                        "400": _ERROR_RESPONSE,
+                        "401": _ERROR_RESPONSE,
+                        "415": _ERROR_RESPONSE,
+                        "429": _ERROR_RESPONSE,
+                        "502": _ERROR_RESPONSE,
                     },
                 }
             },

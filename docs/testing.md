@@ -1,7 +1,7 @@
 # Testing
 
 ```bash
-.venv/bin/python -m unittest discover -s tests        # 1342 tests: 1197 offline + 145 browser
+.venv/bin/python -m unittest discover -s tests        # 1411 tests: 1258 offline + 153 browser
 .venv/bin/python -m unittest discover -s tests -v     # with names
 .venv/bin/python tests/test_app.py                    # a single file
 ```
@@ -17,14 +17,17 @@ GHSA, NVD, OSV and the AI provider are all mocked.
 | File | Tests | Covers |
 |---|---|---|
 | `test_search_service.py` | 107 | query parsing, merge/dedupe, sort, filters, per-source degradation |
+| `test_repos.py` | 12 | which repository an advisory is about: forge URLs, pages that are not repositories, one project spelled two ways |
+| `test_ranking.py` | 19 | the order a board is read in: count, then recency; severity reported and not ranked on; the window |
+| `test_repo_board.py` | 21 | a board is built, kept, re-served and refreshed, and says how old it is |
 | `test_ai_classifier.py` | 134 | prompt fence, verdict aggregation, key rotation, cooldowns kept in the database, the stored provider winning over the environment, cost cap |
-| `test_app.py` | 127 | routes, guards, `/api/v1` aliases, job endpoints, JSON errors; every element `frontend/src` looks up is on the page once, the pages carry nothing the CSP refuses and every asset they name is served; sign-in, the session cookie, bearer tokens, the auth check on every route, `503` when the database drops mid-request |
+| `test_app.py` | 135 | routes, guards, `/api/v1` aliases, job endpoints, JSON errors; every element `frontend/src` looks up is on the page once, the pages carry nothing the CSP refuses and every asset they name is served; sign-in, the session cookie, bearer tokens, the auth check on every route, `503` when the database drops mid-request |
 | `test_cwe_categories.py` | 47 | taxonomy invariants, `cwe:<id>`, picker catalog, keyword precision |
 | `test_security.py` | 42 | CSRF origin check, token parsing and comparison, the shared rate limiter and its in-process fallback, proxy trust, the debug guard |
 | `test_nvd_client.py` | 48 | date windowing, normalisation, rate-limit and 403 handling |
 | `test_http_retry.py` | 32 | the one retry policy: backoff, `Retry-After`, deadlines, what retries |
 | `test_osv_client.py` | 54 | normalisation, download cap, ingest as a diff, the compression dictionary, keyword tags, paged newest-first queries, the stale-index fallback, a read across an ingest |
-| `test_ui_e2e.py` | 145 | the real UI in a browser; *optional*, see below |
+| `test_ui_e2e.py` | 153 | the real UI in a browser; *optional*, see below |
 | `test_cache.py` | 21 | advisories and AI verdicts in PostgreSQL: upserts, batched reads, fingerprinted verdicts across categories |
 | `test_doc_sync_tools.py` | 34 | the module-map, bug-class and testing-doc generators: rewrite, `--check`, alignment, failure paths |
 | `test_jobs.py` | 51 | job lifecycle, orphan reconciliation by heartbeat across processes, error redaction, pruning, queue depth |
@@ -36,7 +39,7 @@ GHSA, NVD, OSV and the AI provider are all mocked.
 | `test_records.py` | 16 | the shared per-record guard: one bad advisory costs one advisory |
 | `test_cvss.py` | 12 | v3.0/3.1 base scores against spec vectors |
 | `test_epss_client.py` | 23 | batching, malformed responses |
-| `test_openapi.py` | 24 | spec/route agreement, and real responses against the schemas |
+| `test_openapi.py` | 25 | spec/route agreement, and real responses against the schemas |
 | `test_config.py` | 9 | `.env` parsing and its quirks, loaded before any module derives a constant from it |
 | `test_query_filters.py` | 9 | shared published/affects/severity predicates |
 | `test_frontend_js.py` | 39 | the frontend toolchain (tsc over the sources and over the unit tests, eslint, stylelint, build drift), skipped only without Node; and the design rules no linter states, read from `app.css`, the templates and `frontend/src` |
@@ -118,7 +121,7 @@ a third-party dependency and it **skips itself** unless both pieces are present:
 ```bash
 pip install -r requirements-dev.txt
 playwright install chromium          # or rely on a system Chrome
-.venv/bin/python -m unittest discover -s tests    # the 145 e2e tests join in
+.venv/bin/python -m unittest discover -s tests    # the 153 e2e tests join in
 ```
 
 Hiding the import makes every class in that module report itself skipped,
@@ -146,6 +149,7 @@ test corresponds to a defect that actually shipped:
 | `TestTheFinder` | alias → CWE with its full official name, exact-id ranking, a match highlighted before any key, `Enter` (and `Ctrl`+`Enter`) adds without searching, `Esc` keeps the text, the list closes on `Tab`, a picked entry says `added`, the "no matches" row is not an option |
 | `TestKeyboardShortcuts` | `/` focuses the finder without typing a slash, but is a character in any other field and leaves a select alone; `Ctrl`+`Enter` runs the free search and spends nothing; `J`/`K` do nothing while typing |
 | `TestToastsShareOneLiveRegion` | every toast lands in one named live region, so two at once do not compete |
+| `TestTheRepositoryBoard` | the board can be asked for before any search, each row links to the repository, it says what it counted and how old it is, the window and Refresh change what is asked for, Back returns to where it was opened from, and a board it cannot build says why |
 | `TestApiTokensFromThePage` | a token minted from the top bar works from a separate client with no session, the command shown carries it and this host, the list never repeats the secret and reopening forgets it, revoking from the list ends it |
 | `TestTheRegister` | every class is on the opening screen with its CWE count; the register, the chips and the sheet's checkboxes never disagree; a second click removes, focus stays on the entry, it works from the keyboard, and a search replaces it with results |
 | `TestChips` | removing a chip keeps keyboard focus on the chips and drops it from the query; classes and CWEs are sent as one list |
@@ -319,7 +323,7 @@ not test the broken behaviour.
 .venv/bin/python tools/revert_checks.py cooldown   # one, by label
 ```
 
-For each of 285 named bugs it re-introduces the bug in the working tree, runs the
+For each of 292 named bugs it re-introduces the bug in the working tree, runs the
 test module that should notice, and requires the suite to go **red**, then
 restores the file. A revert that leaves the suite green means that fix is not
 covered, whatever any summary claims. It runs in a disposable copy of the tree, so your checkout is never

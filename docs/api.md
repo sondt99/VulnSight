@@ -12,7 +12,7 @@ whose response shape is held stable.
 The unversioned aliases (`/api/meta`, `/api/cwes`, `/api/osv/status`,
 `/api/search`, `/api/jobs`, `/api/jobs/<job_id>`, `/api/ai/classify`,
 `/api/ai/test`, `/api/openapi.json`, `/api/tokens`,
-`/api/tokens/<int:token_id>/revoke`) are kept indefinitely, with no
+`/api/tokens/<int:token_id>/revoke`, `/api/repos`) are kept indefinitely, with no
 deprecation planned. The UI
 still uses them. Both spellings hit the same handler, share the same rate-limit
 bucket, and return byte-identical payloads.
@@ -471,6 +471,71 @@ without classifying anything. With no provider configured it answers:
 ```json
 {"ok": true, "model": "glm-4", "reply": "…"}
 ```
+
+## `POST /api/v1/repos`
+
+Repositories ranked by how often a bug class comes back in them. A search
+says which advisories match; this says which project to look at.
+
+```json
+{"categories": ["bac"], "ecosystem": "maven", "years": 3, "limit": 50, "refresh": false}
+```
+
+`categories` takes the vocabulary a search takes, so what the board counts
+is what a search of the same class returns. `years` is 1 to 20 (default 3),
+`limit` 1 to 200 (default 50).
+
+```jsonc
+{
+  "query": {"categories": ["bac"], "ecosystem": "maven", "years": 3},
+  "repos": [{
+    "repo": "github.com/go-gitea/gitea",
+    "url": "https://github.com/go-gitea/gitea",
+    "advisories": 68,          // what the rank is on
+    "confirmed": 34, "scored": 36,   // of the ones the AI was run on
+    "worst_severity": "critical",
+    "last_published": "2026-10-02",
+    "top_cwes": ["863", "284", "200"],
+    "advisory_ids": ["GHSA-…"]       // the advisories behind the row
+  }],
+  "total_repos": 1099,        // before `limit` cut them
+  "advisories": 5000,         // how many were counted
+  "truncated": true,          // the walk hit its ceiling
+  "built_at": 1800000000.0, "age_hours": 3.0, "cached": true,
+  "warnings": []
+}
+```
+
+**Ranked by the count inside the window**, because that is the evidence the
+mistake is habitual rather than one bad week. Ties break on the most recent
+advisory. Severity is reported and not ranked on: one critical in an
+abandoned project is not a better target than five highs in one still
+shipping.
+
+**`scored` is how many the model was run on**, and `confirmed` how many of
+those it placed in one of the classes asked about. `0` and `0` means it has
+not been run, not that it disagreed.
+
+**`truncated` means the walk hit its ceiling** of 5,000 advisories, so the
+board ranks the most recent ones rather than all of them. It is a weaker
+claim than an untruncated board and reads the same, which is why it is
+reported.
+
+GHSA only. It is the source that states which repository an advisory is
+about and whose CWE tags are curated rather than inferred; a board built
+from OSV's untagged records would rank repositories by how often the
+keyword matcher fired.
+
+**It is deliberately stale.** Building one walks GHSA for minutes, so the
+result is kept for a week and re-served; `age_hours` says how old it is.
+`"refresh": true` walks again, and only that spends from the
+[search rate limit](configuration.md#rate-limiting). A refresh that cannot
+reach GitHub serves the board you already had, with a warning, rather than
+losing it.
+
+Errors: the same `400`s a search gives for the categories and ecosystem,
+plus `The window is 1 to 20 years.` and `The row count is 1 to 200.`;
+`502 GHSA fetch failed.` when nothing is kept and GitHub cannot be reached.
 
 ## `GET /api/v1/tokens`
 
