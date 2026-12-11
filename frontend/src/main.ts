@@ -425,11 +425,13 @@ let board: Board | null = null;
 /** The board answers the question the query bar is set to, so it is read
  * from there rather than kept: changing the class and reopening the board
  * must not show the previous one's ranking under the new one's heading. */
-function boardQuery(): { categories: string[]; ecosystem: string; years: number } {
+function boardQuery(): { categories: string[]; ecosystem: string; years: number; kinds: string[] } {
+  const kind = $<HTMLSelectElement>('#board-kind').value;
   return {
     categories: selectedCategories(),
     ecosystem: select('ecosystem').value,
     years: Number($<HTMLSelectElement>('#board-years').value) || 3,
+    kinds: kind ? [kind] : [],
   };
 }
 
@@ -487,7 +489,9 @@ function wireBoard(): void {
   // the register, and "Back to results" on an empty result list is a lie.
   $('#board-back').addEventListener('click', () => setView(meta ? 'results' : 'browse'));
   $('#board-refresh').addEventListener('click', () => { void loadBoard(true); });
-  $('#board-years').addEventListener('change', () => { void loadBoard(); });
+  for (const id of ['#board-years', '#board-kind']) {
+    $(id).addEventListener('change', () => { void loadBoard(); });
+  }
   $('#board-list').addEventListener('click', (event) => {
     const button = (event.target instanceof Element ? event.target : null)
       ?.closest<HTMLButtonElement>('[data-open]');

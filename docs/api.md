@@ -478,7 +478,8 @@ Repositories ranked by how often a bug class comes back in them. A search
 says which advisories match; this says which project to look at.
 
 ```json
-{"categories": ["bac"], "ecosystem": "maven", "years": 3, "limit": 50, "refresh": false}
+{"categories": ["bac"], "ecosystem": "maven", "years": 3, "limit": 50,
+ "kinds": ["library"], "refresh": false}
 ```
 
 `categories` takes the vocabulary a search takes, so what the board counts
@@ -495,10 +496,13 @@ is what a search of the same class returns. `years` is 1 to 20 (default 3),
     "confirmed": 34, "scored": 36,   // of the ones the AI was run on
     "worst_severity": "critical",
     "last_published": "2026-10-02",
+    "kind": "application",           // library | application | plugin | unknown
+    "kind_reason": "its description says \"platform\"",
     "top_cwes": ["863", "284", "200"],
     "advisory_ids": ["GHSA-…"]       // the advisories behind the row
   }],
-  "total_repos": 1099,        // before `limit` cut them
+  "total_repos": 1099,        // after `kinds`, before `limit` cut them
+  "total_repos_unfiltered": 1099,
   "advisories": 5000,         // how many were counted
   "truncated": true,          // the walk hit its ceiling
   "built_at": 1800000000.0, "age_hours": 3.0, "cached": true,
@@ -515,6 +519,25 @@ shipping.
 **`scored` is how many the model was run on**, and `confirmed` how many of
 those it placed in one of the classes asked about. `0` and `0` means it has
 not been run, not that it disagreed.
+
+**`kind` is how the code reaches you**, which is the distinction that
+decides what a finding means: a `library` arrives as a dependency, so a bug
+in it is in everything that depends on it; an `application` is deployed, so
+the bug is in that deployment; a `plugin` extends another product. A
+framework, an SDK and a client are all `library`, because all three arrive
+the same way.
+
+It is read from what the project says about itself: the package coordinate
+its ecosystem made it use, then its topics, then its description, then its
+name. `kind_reason` quotes the evidence, so a label can be disagreed with
+on its evidence rather than taken on faith, and a project that says nothing
+is `unknown` rather than assigned a default. Measured against the 26
+repositories of a real SSRF board: 21 right, 0 wrong, 5 unknown.
+
+`kinds` serves only those kinds, filtered before `limit`, so asking for 10
+libraries gives ten libraries. It does not build a second board:
+`total_repos` is what survived the filter and `total_repos_unfiltered` what
+there was.
 
 **`truncated` means the walk hit its ceiling** of 5,000 advisories, so the
 board ranks the most recent ones rather than all of them. It is a weaker

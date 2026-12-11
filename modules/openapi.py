@@ -23,6 +23,7 @@ import functools
 from .accounts import DEFAULT_TOKEN_DAYS, MAX_LABEL_LENGTH, MAX_TOKEN_DAYS
 from .ranking import DEFAULT_YEARS as DEFAULT_BOARD_YEARS, MAX_YEARS as MAX_BOARD_YEARS
 from .repo_board import DEFAULT_LIMIT as DEFAULT_BOARD_LIMIT, MAX_LIMIT as MAX_BOARD_LIMIT
+from .repo_kind import KINDS as BOARD_KINDS
 from .config import MAX_AI_BATCH, MAX_AI_CALLS_PER_REQUEST
 from .cwe_categories import CATEGORIES, ECOSYSTEMS, SEVERITIES
 from .search_service import (DEFAULT_MAX_RESULTS, MAX_AFFECTS_LENGTH,
@@ -365,6 +366,13 @@ _BOARD_REPO = {
                            "enum": ["unknown", "low", "medium", "high", "critical"]},
         "last_published": {"type": "string", "nullable": True,
                            "description": "The most recent advisory, as a date."},
+        "kind": {"type": "string", "enum": list(BOARD_KINDS),
+                 "description": "How the code reaches you: a library arrives as a "
+                                "dependency, an application is deployed, a plugin "
+                                "extends another product. `unknown` means the "
+                                "project does not say."},
+        "kind_reason": {"type": "string",
+                        "description": "The sentence the kind was read from."},
         "top_cwes": {"type": "array", "items": {"type": "string"}},
         "advisory_ids": {"type": "array", "items": {"type": "string"},
                          "description": "The advisories behind the row."},
@@ -383,6 +391,9 @@ _BOARD_REQUEST = {
                   "description": "How far back to count."},
         "limit": {"type": "integer", "minimum": 1, "maximum": MAX_BOARD_LIMIT,
                   "default": DEFAULT_BOARD_LIMIT},
+        "kinds": {"type": "array", "items": {"type": "string", "enum": list(BOARD_KINDS)},
+                  "description": "Serve only these kinds. Filtered before `limit`, "
+                                 "so asking for 10 libraries gives ten libraries."},
         "refresh": {"type": "boolean", "default": False,
                     "description": "Walk GHSA again instead of serving the kept "
                                    "board. Spends from the search rate limit."},
@@ -391,12 +402,16 @@ _BOARD_REQUEST = {
 
 _BOARD = {
     "type": "object",
-    "required": ["query", "repos", "total_repos", "advisories", "truncated",
-                 "built_at", "age_hours", "cached", "warnings"],
+    "required": ["query", "repos", "total_repos", "total_repos_unfiltered",
+                 "advisories", "truncated", "built_at", "age_hours", "cached",
+                 "warnings"],
     "properties": {
         "query": {"type": "object"},
         "repos": {"type": "array", "items": _ref_to("BoardRepo")},
-        "total_repos": {"type": "integer", "description": "Before `limit` cut them."},
+        "total_repos": {"type": "integer",
+                        "description": "After `kinds`, before `limit` cut them."},
+        "total_repos_unfiltered": {"type": "integer",
+                                   "description": "Before `kinds` cut them."},
         "advisories": {"type": "integer", "description": "How many were counted."},
         "truncated": {"type": "boolean",
                       "description": "The walk hit its ceiling, so the board ranks "

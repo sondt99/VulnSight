@@ -1005,23 +1005,33 @@
     return `built ${days} day${days === 1 ? "" : "s"} ago`;
   }
   function countNote(board2) {
-    const repos = `${board2.total_repos} repositor${board2.total_repos === 1 ? "y" : "ies"}`;
+    const kinds = board2.query.kinds ?? [];
+    const repos = kinds.length ? `${board2.total_repos} of ${board2.total_repos_unfiltered} repositories` : `${board2.total_repos} repositor${board2.total_repos === 1 ? "y" : "ies"}`;
     const scope = board2.truncated ? `the ${board2.advisories} most recent advisories` : `${board2.advisories} advisor${board2.advisories === 1 ? "y" : "ies"}`;
     return `${repos} across ${scope}, ${ageNote(board2)}`;
+  }
+  var KIND_WORDS = {
+    library: "library",
+    application: "application",
+    plugin: "plugin"
+  };
+  function kindNote(repo) {
+    return KIND_WORDS[repo.kind] ?? "";
   }
   function boardRowHtml(repo, rank, origin) {
     const severity = /^(low|medium|high|critical)$/.test(repo.worst_severity) ? repo.worst_severity : "unknown";
     const notes = [
+      kindNote(repo),
       `AI ${aiNote(repo)}`,
       repo.last_published ? `last ${repo.last_published}` : "undated",
       ...repo.top_cwes.map((c) => `CWE-${c}`)
     ];
     return [
-      `<li class="board-row" data-repo="${esc(repo.repo)}">`,
+      `<li class="board-row" data-repo="${esc(repo.repo)}" data-kind="${esc(repo.kind)}" title="${esc(repo.kind_reason)}">`,
       `<span class="board-rank">${rank}</span>`,
       '<span class="board-main">',
       `<a class="board-name" href="${safeUrl(repo.url, origin)}" target="_blank" rel="noopener noreferrer">${esc(repo.repo)}</a>`,
-      `<span class="board-notes">${notes.map((n) => `<span>${esc(n)}</span>`).join("")}</span>`,
+      `<span class="board-notes">${notes.filter(Boolean).map((n) => `<span>${esc(n)}</span>`).join("")}</span>`,
       "</span>",
       '<span class="board-metrics">',
       `<b>${repo.advisories}</b> advisor${repo.advisories === 1 ? "y" : "ies"}`,
@@ -1355,10 +1365,12 @@
   }
   var board = null;
   function boardQuery() {
+    const kind = $("#board-kind").value;
     return {
       categories: selectedCategories(),
       ecosystem: select("ecosystem").value,
-      years: Number($("#board-years").value) || 3
+      years: Number($("#board-years").value) || 3,
+      kinds: kind ? [kind] : []
     };
   }
   async function loadBoard(refresh = false) {
@@ -1408,9 +1420,11 @@
     $("#board-refresh").addEventListener("click", () => {
       void loadBoard(true);
     });
-    $("#board-years").addEventListener("change", () => {
-      void loadBoard();
-    });
+    for (const id of ["#board-years", "#board-kind"]) {
+      $(id).addEventListener("change", () => {
+        void loadBoard();
+      });
+    }
     $("#board-list").addEventListener("click", (event) => {
       const button = (event.target instanceof Element ? event.target : null)?.closest("[data-open]");
       if (button?.dataset["open"]) void openRepo(button.dataset["open"]);
