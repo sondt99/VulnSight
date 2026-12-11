@@ -25,7 +25,7 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
         [("modules/search_service.py",
           "        source: canonical_severity(max(\n"
           '            (record.get("severity") or "unknown" for record in group),\n'
-          "            key=_severity_rank,\n"
+          "            key=severity_rank,\n"
           "        ))\n        for source, group in source_records.items()",
           '        record.get("source", "?"): canonical_severity(record.get("severity"))\n'
           "        for record in records")],
