@@ -127,6 +127,24 @@ def parse_board_query(body: dict) -> tuple[list[str], str, int, int]:
 
 
 def read_board(key: str) -> dict | None:
+    """The kept board, or None when there is not one to be had.
+
+    A board is worth building without a database to keep it in: the walk
+    is the expensive part and the answer is the same. So a database that
+    cannot be reached costs the caller the cache, not the answer, exactly
+    as it does for a search.
+    """
+    try:
+        return _read_board(key)
+    except db.DatabaseNotConfigured:
+        return None
+    except Exception:
+        logger.warning("board cache read failed; building this one fresh",
+                       exc_info=True)
+        return None
+
+
+def _read_board(key: str) -> dict | None:
     with db.autocommit() as conn:
         row = conn.execute(
             "SELECT board, advisories, built_at FROM repo_rankings WHERE query_key = %s",
@@ -142,6 +160,24 @@ def read_board(key: str) -> dict | None:
 
 
 def write_board(key: str, query: dict, rows: list[dict], advisories: int) -> float:
+    """Keeps the board, and returns when it was built either way.
+
+    The timestamp is the caller's answer to "how old is this", so it is
+    returned even when the keeping failed: the board in hand was still
+    built just now, and saying otherwise would be a lie about the only
+    number a reader uses to judge it.
+    """
+    try:
+        return _write_board(key, query, rows, advisories)
+    except db.DatabaseNotConfigured:
+        return time.time()
+    except Exception:
+        logger.warning("board cache write failed; returning this board uncached",
+                       exc_info=True)
+        return time.time()
+
+
+def _write_board(key: str, query: dict, rows: list[dict], advisories: int) -> float:
     built_at = time.time()
     with db.autocommit() as conn:
         conn.execute(
@@ -208,9 +244,21 @@ def build_board(body: dict, *, force: bool = False) -> dict:
                             "so this is the board as it was last built.")
         raise BoardError("GHSA fetch failed.", 502) from e
 
-    cache.upsert_advisories(found)
-    verdicts = aggregate_verdicts(
-        cache.get_cached_verdicts([r["advisory_id"] for r in found], categories))
+    try:
+        cache.upsert_advisories(found)
+    except Exception:
+        logger.warning("advisory cache write failed; the board is still built "
+                       "from what was fetched", exc_info=True)
+    try:
+        verdicts = aggregate_verdicts(
+            cache.get_cached_verdicts([r["advisory_id"] for r in found], categories))
+    except Exception:
+        # Verdicts are what the AI confirmed earlier. Without them a row
+        # shows no "ai" figure, which _payload already renders as "not
+        # scored"; the counts and the ranking do not depend on them.
+        logger.warning("verdict lookup failed; the board is built without "
+                       "the AI column", exc_info=True)
+        verdicts = {}
     rows = ranking.rank_repos(found, years=years, verdicts=verdicts)
     classify_rows(rows, packages_by_repo(found, rows))
     built_at = write_board(key, query, rows, len(found))

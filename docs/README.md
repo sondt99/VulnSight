@@ -36,6 +36,8 @@ Start at the top if you are new; each page is self-contained otherwise.
 - **[Using the API](api-guide.md)**: the five things people do from a script,
   each one a command to paste: a token, a search, a repository ranking, the
   AI pass, and a queued query.
+- **[Command line](cli.md)**: `search` and `repos` from a terminal, against the
+  same engine the web UI runs on, with no server to start and no token to mint.
 - **[HTTP API](api.md)**: every endpoint with request/response shapes, useful
   for scripting the tool without the UI.
 - **[Scripting and CI](automation.md)**: driving it from cron or a pipeline:

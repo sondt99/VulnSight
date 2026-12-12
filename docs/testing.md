@@ -1,7 +1,7 @@
 # Testing
 
 ```bash
-.venv/bin/python -m unittest discover -s tests        # 1461 tests: 1300 offline + 161 browser
+.venv/bin/python -m unittest discover -s tests        # 1494 tests: 1333 offline + 161 browser
 .venv/bin/python -m unittest discover -s tests -v     # with names
 .venv/bin/python tests/test_app.py                    # a single file
 ```
@@ -19,7 +19,8 @@ GHSA, NVD, OSV and the AI provider are all mocked.
 | `test_search_service.py` | 107 | query parsing, merge/dedupe, sort, filters, per-source degradation |
 | `test_repos.py` | 12 | which repository an advisory is about: forge URLs, pages that are not repositories, one project spelled two ways |
 | `test_ranking.py` | 19 | the order a board is read in: count, then recency; severity reported and not ranked on; the window |
-| `test_repo_board.py` | 29 | a board is built, kept, re-served and refreshed, and says how old it is |
+| `test_repo_board.py` | 34 | a board is built, kept, re-served and refreshed, and says how old it is |
+| `test_cli.py` | 28 | the terminal commands: what they print, what reaches the service, and that a bad day ends in a sentence |
 | `test_repo_kind.py` | 18 | what a repository is, read from its own words: the two readings that look obvious and are wrong |
 | `test_ai_classifier.py` | 134 | prompt fence, verdict aggregation, key rotation, cooldowns kept in the database, the stored provider winning over the environment, cost cap |
 | `test_app.py` | 142 | routes, guards, `/api/v1` aliases, job endpoints, JSON errors; every element `frontend/src` looks up is on the page once, the pages carry nothing the CSP refuses and every asset they name is served; sign-in, the session cookie, bearer tokens, the auth check on every route, `503` when the database drops mid-request |
