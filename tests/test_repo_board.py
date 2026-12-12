@@ -329,5 +329,65 @@ class TestABoardSurvivesLosingItsDatabase(unittest.TestCase):
         self.assertTrue(all(r["scored"] == 0 for r in board["repos"]))
 
 
+class TestABoardKeptBeforeAFactExisted(BoardTestCase):
+    """A kept board outlives the code that built it.
+
+    The board is kept for a week, so the week after a fact is added to it
+    every question is answered from rows that never carried that fact.
+    Filtering on one of those rows answers "none", which reads as "there
+    are none of those" rather than "this board predates the question".
+    """
+
+    def kept_without_kinds(self):
+        """A board in the shape the code wrote before kinds existed."""
+        self.build()
+        key = repo_board.query_key(["bac"], "any", repo_board.ranking.DEFAULT_YEARS)
+        kept = repo_board.read_board(key)
+        stripped = [{k: v for k, v in row.items() if k != "kind"} for row in kept["repos"]]
+        repo_board.write_board(key, {"categories": ["bac"], "ecosystem": "any",
+                                     "years": repo_board.ranking.DEFAULT_YEARS},
+                               stripped, kept["advisories"])
+        return key
+
+    def test_it_is_rebuilt_rather_than_served(self):
+        self.kept_without_kinds()
+        board = self.build()
+        self.assertFalse(board["cached"], "a board missing a fact was served as current")
+        self.assertTrue(all("kind" in row for row in board["repos"]))
+
+    def test_filtering_it_does_not_answer_none(self):
+        """The bug this exists for: 0 of 55 repositories, from a board that
+        was never asked the question."""
+        self.kept_without_kinds()
+        board = self.build({"categories": ["bac"], "kinds": ["library"]})
+        self.assertFalse(board["cached"])
+        self.assertTrue(all("kind" in row for row in board["repos"]))
+
+    def test_a_board_carrying_every_fact_is_still_served_from_what_was_kept(self):
+        """The rebuild has to be about the missing fact and nothing else, or
+        every board is rebuilt on every request."""
+        self.build()
+        board = self.build()
+        self.assertTrue(board["cached"], "a complete board was rebuilt for no reason")
+
+    def test_it_is_still_better_than_nothing_when_ghsa_is_down(self):
+        """An old board is still true about everything up to the day it was
+        built, so losing GitHub must not lose it."""
+        self.kept_without_kinds()
+        with mock.patch.object(ghsa, "fetch_advisories",
+                               side_effect=ghsa.GhsaError("rate limited")):
+            board = repo_board.build_board({"categories": ["bac"]})
+        self.assertTrue(board["repos"], "the kept board was thrown away")
+        self.assertTrue(board["cached"])
+
+    def test_a_filter_it_cannot_answer_says_so_rather_than_answering_none(self):
+        self.kept_without_kinds()
+        with mock.patch.object(ghsa, "fetch_advisories",
+                               side_effect=ghsa.GhsaError("rate limited")):
+            board = repo_board.build_board({"categories": ["bac"], "kinds": ["library"]})
+        self.assertTrue(board["repos"], "a filter it cannot answer emptied the board")
+        self.assertIn("cannot be filtered by kind", " ".join(board["warnings"]))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

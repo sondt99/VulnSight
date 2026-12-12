@@ -31,7 +31,7 @@ modules/
   search_service.py       1114   the pipeline: parse -> fetch -> merge -> sort -> enrich
   repos.py                  89   which repository an advisory is about
   ranking.py               152   repositories ranked by how often a class recurs
-  repo_board.py            318   building, keeping and re-serving a board
+  repo_board.py            341   building, keeping and re-serving a board
   repo_kind.py             172   what a repository is: library, application, plugin
   cli.py                   213   searching and ranking from a terminal
   query_filters.py         167   one filter vocabulary, applied after the merge
