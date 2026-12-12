@@ -28,12 +28,12 @@ checkout; the numbers are from the last run.
 
 | What | Command | Result |
 |---|---|---|
-| Tests | `python -m unittest discover -s tests -p "test_*.py"` | 1496 pass |
+| Tests | `python -m unittest discover -s tests -p "test_*.py"` | 1501 pass |
 | Frontend | `npm ci && npm run check` (types, eslint, stylelint, node tests, build drift) | pass |
 | Lint | `ruff check .` | clean |
 | Types | `pyright` | 0 errors |
 | Coverage | `python -m coverage run -m unittest discover -s tests && python -m coverage report` | 91% (branch) |
-| **Fixes are really locked** | `python tools/revert_checks.py` | **305/305 caught** (2026-12-12) |
+| **Fixes are really locked** | `python tools/revert_checks.py` | **307/307 caught** (2026-12-12) |
 
 The `caught` figure is read from `docs/revert-results.json`, which
 `tools/revert_checks.py` writes when it runs the whole battery.
@@ -50,7 +50,7 @@ module unpatched first now and reports `BASELINE RED` instead.
 The last row is the one that matters. A green suite says nothing about
 *which* fixes it defends: the suite was green before these fixes too, because
 it did not test the broken behaviour. `tools/revert_checks.py` re-introduces
-each of 305 named bugs in the working tree, runs the test module that is
+each of 307 named bugs in the working tree, runs the test module that is
 supposed to notice, and requires it to go **red**. A fix whose revert leaves
 the suite green is not covered, whatever this table says; that check found
 three such gaps on its first run, and they were closed rather than argued
@@ -299,7 +299,7 @@ must report all of them caught.
 
 <!-- begin generated check index -->
 
-## The 305 checks, by area
+## The 307 checks, by area
 
 Generated from `tools/checks/` by `tools/sync_check_counts.py`; a
 test fails if it drifts. Each line is a bug that was really in this
@@ -495,7 +495,7 @@ codebase and the test module that now refuses to let it back in.
 | a conditional request with a tag list re-serves the whole body | `tests/test_app.py` |
 | a 304 drops the validators that make the next request conditional | `tests/test_app.py` |
 
-### Deployment, the published contract, and tools that could not fail (48)
+### Deployment, the published contract, and tools that could not fail (50)
 
 | Reverting this | is caught by |
 |---|---|
@@ -528,6 +528,8 @@ codebase and the test module that now refuses to let it back in.
 | the json output stops being the payload itself | `tests/test_cli.py` |
 | a row nothing scored is printed as a zero | `tests/test_cli.py` |
 | a refused question still prints to stdout | `tests/test_cli.py` |
+| a board kept before a fact existed is served as current | `tests/test_repo_board.py` |
+| an old board answers a filter it was never asked | `tests/test_repo_board.py` |
 | a tool for building applications is read as one again | `tests/test_repo_kind.py` |
 | prose outranks the package coordinate again | `tests/test_repo_kind.py` |
 | the kind filter runs after the row limit again | `tests/test_repo_board.py` |

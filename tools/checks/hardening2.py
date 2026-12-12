@@ -259,6 +259,24 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
           '        print(f"error: {e.public_message}")\n        return 1')],
         "test_cli",
     ),
+    (
+        # The board is kept a week, so the week after a fact is added every
+        # question is answered from rows that never carried it.
+        "a board kept before a fact existed is served as current",
+        [("modules/repo_board.py",
+          "    if not force and fresh and _carries_every_fact(kept[\"repos\"]):",
+          "    if not force and fresh:")],
+        "test_repo_board",
+    ),
+    (
+        # Filtering rows that were never classified answers "none", which
+        # reads as "there are none of those".
+        "an old board answers a filter it was never asked",
+        [("modules/repo_board.py",
+          "            if kinds and not _carries_every_fact(kept[\"repos\"]):",
+          "            if False:")],
+        "test_repo_board",
+    ),
     # --- what a repository is ----------------------------------------------
     (
         # "Build cross-platform web apps" describes a tool for building

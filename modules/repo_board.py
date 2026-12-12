@@ -126,6 +126,19 @@ def parse_board_query(body: dict) -> tuple[list[str], str, int, int]:
     return categories, ecosystem, years, limit, kinds
 
 
+#: What a row has to carry for a kept board to answer today's questions.
+#: A board kept before a fact existed has rows without it, and serving one
+#: answers a filter on that fact with silence. Listed rather than
+#: versioned by hand, because the number nobody remembers to raise is the
+#: one that makes this silent again.
+REQUIRED_ROW_FACTS = ("repo", "advisories", "worst_severity", "kind")
+
+
+def _carries_every_fact(rows: list[dict]) -> bool:
+    """Whether a kept board can still answer what is asked of boards now."""
+    return all(fact in row for row in rows for fact in REQUIRED_ROW_FACTS)
+
+
 def read_board(key: str) -> dict | None:
     """The kept board, or None when there is not one to be had.
 
@@ -228,7 +241,8 @@ def build_board(body: dict, *, force: bool = False) -> dict:
     # board an operator already had is the worst answer to "give me a
     # fresher one".
     kept = read_board(key)
-    if not force and kept is not None and time.time() - kept["built_at"] < MAX_AGE_SECONDS:
+    fresh = kept is not None and time.time() - kept["built_at"] < MAX_AGE_SECONDS
+    if not force and fresh and _carries_every_fact(kept["repos"]):
         return _payload(query, kept["repos"], kept["advisories"], kept["built_at"],
                         limit, kinds, cached=True)
 
@@ -239,9 +253,18 @@ def build_board(body: dict, *, force: bool = False) -> dict:
         # A kept board, however old, beats an error page: it is still true
         # about everything up to the day it was built.
         if kept is not None:
+            warning = ("GHSA could not be reached, so this is the board as it "
+                       "was last built.")
+            if kinds and not _carries_every_fact(kept["repos"]):
+                # Filtering rows that were never classified answers "none",
+                # which reads as "there are none of those" rather than
+                # "this board predates the question".
+                warning += (" It was built before repositories were "
+                            "classified, so it cannot be filtered by kind, "
+                            "and every row it has is shown.")
+                kinds = []
             return _payload(query, kept["repos"], kept["advisories"], kept["built_at"],
-                            limit, kinds, cached=True, warning="GHSA could not be reached, "
-                            "so this is the board as it was last built.")
+                            limit, kinds, cached=True, warning=warning)
         raise BoardError("GHSA fetch failed.", 502) from e
 
     try:
