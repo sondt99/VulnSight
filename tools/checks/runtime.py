@@ -481,6 +481,18 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
         "test_cleanup_stays_clean",
     ),
     (
+        # A whole run against drifted docs measures one check less than it
+        # reports: test_docs asserts those figures, so it is red before
+        # anything is reverted. That is how one run cost an hour and came
+        # back 308 of 309.
+        "a whole run starts against documents that have drifted",
+        [("tools/revert_checks.py",
+          '    if not wanted and not results_are_partial \\\n'
+          '            and "--stale-docs-ok" not in argv:',
+          '    if "--stale-docs-ok" in argv:')],
+        "test_cleanup_stays_clean",
+    ),
+    (
         "the revert harness stops checking a green baseline",
         [("tools/revert_checks.py",
           "        return {module: suite_is_green(module, tree) for module in modules}",

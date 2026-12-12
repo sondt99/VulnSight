@@ -51,17 +51,21 @@ fails either is reported UNCLEAN REVERT and counts as not caught: the edit
 is wrong, and nothing about the guard was measured.
 
 A whole run publishes what it measured to docs/revert-results.json, which
-`tools/sync_check_counts.py` quotes and `tests/test_docs.py` checks. That
-makes adding or removing a check a two-pass operation: the first run is
-against a tree whose recorded figure is stale, so the modules that assert
-on it are legitimately red and their own checks come back BASELINE RED.
-Run it again after committing the new results and they measure normally.
-Two runs is the honest cost of a document that quotes a measurement rather
-than asserting one.
+`tools/sync_check_counts.py` quotes and `tests/test_docs.py` checks. The
+quoted figure carries the run's own denominator and date, so a record taken
+before a check was added reads as what it is and leaves that module green.
+What is not survivable is drift in the figures the generators derive from
+the code: tests/test_docs.py asserts those, so the module is red at
+baseline and the check routed to it is never measured. A whole run
+therefore asks the generators first and refuses to start on a drifted
+tree.
 """
 from __future__ import annotations
 
+import contextlib
 import fnmatch
+import importlib
+import io
 import json
 import os
 import pathlib
@@ -138,6 +142,37 @@ CHECKS = all_checks()
 
 # What the last whole-battery run actually measured.
 RESULTS_PATH = REPO / "docs" / "revert-results.json"
+
+
+# The generators behind the derived figures in docs/. tests/test_docs.py
+# runs every one of them in --check mode, so a document any of them would
+# rewrite is a red test module.
+DOC_GENERATORS = (
+    "tools.sync_module_map",
+    "tools.sync_bug_classes_doc",
+    "tools.sync_testing_doc",
+    "tools.sync_check_counts",
+    "tools.sync_cwe_catalog_doc",
+)
+
+
+def stale_docs() -> list[str]:
+    """The doc generators that would rewrite a document right now.
+
+    Asked before a whole run, because a run against drifted docs is an hour
+    spent to measure one check less than it reports. tests/test_docs.py
+    asserts those figures, so that module is red before a single revert is
+    made, and the check routed to it comes back BASELINE RED rather than
+    measured. That is exactly how 309 checks once produced a 308/309 record
+    that no gate would accept. The generators take milliseconds; ask them.
+    """
+    stale = []
+    for name in DOC_GENERATORS:
+        tool = importlib.import_module(name)
+        with contextlib.redirect_stdout(io.StringIO()):
+            if tool.main(["--check"]) != 0:
+                stale.append(name.replace(".", "/") + ".py")
+    return stale
 
 
 def _ignore(_dir: str, names: list[str]) -> set[str]:
@@ -476,6 +511,24 @@ def main(argv: list[str]) -> int:
         print(f"running in {tree}")
 
     results_are_partial = len(checks) != len(CHECKS)
+    # The same condition the publishing step below uses: a run that will
+    # write the record is the run that has to be able to measure
+    # everything. A label filter publishes nothing, so holding it to
+    # this would only make trying one check the slow way.
+    if not wanted and not results_are_partial \
+            and "--stale-docs-ok" not in argv:
+        stale = stale_docs()
+        if stale:
+            print("the generated figures in docs/ have drifted, so "
+                  "tests/test_docs.py is red before anything is reverted "
+                  "and the check routed to it cannot be measured. Run:",
+                  file=sys.stderr)
+            for name in stale:
+                print(f"  python {name}", file=sys.stderr)
+            print("then commit, and start the run again "
+                  "(--stale-docs-ok runs anyway).", file=sys.stderr)
+            return 2
+
     started = time.monotonic()
     try:
         results, unrestored = run_checks(checks, tree, jobs=jobs)

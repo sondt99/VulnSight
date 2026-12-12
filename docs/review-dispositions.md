@@ -28,7 +28,7 @@ checkout; the numbers are from the last run.
 
 | What | Command | Result |
 |---|---|---|
-| Tests | `python -m unittest discover -s tests -p "test_*.py"` | 1505 pass |
+| Tests | `python -m unittest discover -s tests -p "test_*.py"` | 1508 pass |
 | Frontend | `npm ci && npm run check` (types, eslint, stylelint, node tests, build drift) | pass |
 | Lint | `ruff check .` | clean |
 | Types | `pyright` | 0 errors |
@@ -50,7 +50,7 @@ module unpatched first now and reports `BASELINE RED` instead.
 The last row is the one that matters. A green suite says nothing about
 *which* fixes it defends: the suite was green before these fixes too, because
 it did not test the broken behaviour. `tools/revert_checks.py` re-introduces
-each of 307 named bugs in the working tree, runs the test module that is
+each of 310 named bugs in the working tree, runs the test module that is
 supposed to notice, and requires it to go **red**. A fix whose revert leaves
 the suite green is not covered, whatever this table says; that check found
 three such gaps on its first run, and they were closed rather than argued
@@ -299,7 +299,7 @@ must report all of them caught.
 
 <!-- begin generated check index -->
 
-## The 307 checks, by area
+## The 310 checks, by area
 
 Generated from `tools/checks/` by `tools/sync_check_counts.py`; a
 test fails if it drifts. Each line is a bug that was really in this
@@ -335,7 +335,7 @@ codebase and the test module that now refuses to let it back in.
 | app.js loses its scope wrapper | `tests/test_frontend_js.py` |
 | module-map drift test stops deriving | `tests/test_docs.py` |
 
-### HTTP layer, jobs, cache, config, AI classifier (46)
+### HTTP layer, jobs, cache, config, AI classifier (49)
 
 | Reverting this | is caught by |
 |---|---|
@@ -374,6 +374,9 @@ codebase and the test module that now refuses to let it back in.
 | an advised Retry-After of zero cancels the backoff again | `tests/test_http_retry.py` |
 | a bad later GHSA page discards the pages already fetched | `tests/test_ghsa_client.py` |
 | the rce prefilter trap comes back | `tests/test_cwe_categories.py` |
+| a timed-out suite is reported as a caught revert again | `tests/test_cleanup_stays_clean.py` |
+| a timeout stops being counted in the published record | `tests/test_cleanup_stays_clean.py` |
+| a whole run starts against documents that have drifted | `tests/test_cleanup_stays_clean.py` |
 | the revert harness stops checking a green baseline | `tests/test_cleanup_stays_clean.py` |
 | the sandbox copies the operator's .env into /tmp again | `tests/test_cleanup_stays_clean.py` |
 | the sandboxed suite inherits an exported production DATABASE_URL | `tests/test_cleanup_stays_clean.py` |

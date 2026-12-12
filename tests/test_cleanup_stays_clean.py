@@ -17,8 +17,10 @@ they exist so that no row in the disposition table rests on nothing.
 """
 
 import ast
+import contextlib
 import hashlib
 import inspect
+import io
 import os
 import subprocess
 import pathlib
@@ -879,6 +881,72 @@ class TestTheHarnessCannotReportAnUnmeasuredPass(unittest.TestCase):
             self.assertIsNotNone(recorded)
             assert recorded is not None
             self.assertEqual(recorded["caught"], 2)
+
+    def _throwaway_sandbox(self):
+        """What `sandbox()` hands back: a tree whose parent the run deletes."""
+        tmp = tempfile.mkdtemp(prefix="revert-preflight-test-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        tree = pathlib.Path(tmp) / "box" / "tree"
+        tree.mkdir(parents=True)
+        return tree
+
+    def test_a_whole_run_will_not_start_while_a_generated_figure_has_drifted(self):
+        """tests/test_docs.py asserts the figures the generators derive, so a
+        tree that has drifted makes that module red before a single revert is
+        made, and the check routed to it comes back BASELINE RED rather than
+        measured. The battery costs an hour and the generators cost
+        milliseconds, so the cheap question is asked first."""
+        from tools import revert_checks
+
+        started = []
+        with mock.patch.object(revert_checks, "stale_docs",
+                               lambda: ["tools/sync_check_counts.py"]), \
+                mock.patch.object(
+                    revert_checks, "run_checks",
+                    lambda *a, **k: started.append(a) or ([], [])), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            status = revert_checks.main(["revert_checks.py"])
+
+        self.assertEqual(status, 2)
+        self.assertEqual(started, [],
+                         "an hour of reverts started against drifted docs")
+        self.assertIn("sync_check_counts.py", err.getvalue(),
+                      "the refusal does not name the generator to run")
+
+    def test_a_label_filtered_run_is_not_held_to_the_docs(self):
+        """A filtered run publishes nothing, so no stale figure can come out
+        of it. Refusing it would only make trying one check the slow way."""
+        from tools import revert_checks
+
+        label = revert_checks.CHECKS[0][0]
+        measured = [(label, "caught", "test_subject")]
+        with mock.patch.object(revert_checks, "stale_docs",
+                               lambda: ["tools/sync_check_counts.py"]), \
+                mock.patch.object(revert_checks, "sandbox",
+                                  lambda repo: self._throwaway_sandbox()), \
+                mock.patch.object(revert_checks, "run_checks",
+                                  lambda *a, **k: (measured, [])), \
+                contextlib.redirect_stdout(io.StringIO()):
+            status = revert_checks.main(["revert_checks.py", label])
+        self.assertEqual(status, 0)
+
+    def test_the_question_it_asks_is_the_one_the_suite_asks(self):
+        """`stale_docs` is worth nothing if it polls a different set of
+        generators than tests/test_docs.py does: the run would start, and
+        the module would be red anyway."""
+        from tools import revert_checks
+
+        asked = set(revert_checks.DOC_GENERATORS)
+        source = pathlib.Path(ROOT, "tests", "test_docs.py").read_text(
+            encoding="utf-8")
+        block = source[source.index("def test_the_sync_tools_agree"):]
+        block = block[:block.index("for tool in (") + 400]
+        for name in asked:
+            with self.subTest(generator=name):
+                self.assertIn(name.split(".")[-1], block,
+                              f"{name} is polled before a run but is not one "
+                              "of the generators tests/test_docs.py checks")
+        self.assertGreaterEqual(len(asked), 5)
 
     # The "did the last run actually measure everything?" gate deliberately
     # does NOT live here. Fifteen checks route to this module, so the harness

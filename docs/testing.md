@@ -1,7 +1,7 @@
 # Testing
 
 ```bash
-.venv/bin/python -m unittest discover -s tests        # 1505 tests: 1344 offline + 161 browser
+.venv/bin/python -m unittest discover -s tests        # 1508 tests: 1347 offline + 161 browser
 .venv/bin/python -m unittest discover -s tests -v     # with names
 .venv/bin/python tests/test_app.py                    # a single file
 ```
@@ -37,7 +37,7 @@ GHSA, NVD, OSV and the AI provider are all mocked.
 | `test_generate_cwe_catalog.py` | 24 | generated Python compiles, and XML attributes cannot inject code |
 | `test_docs.py` | 23 | doc/code agreement: quoted numbers, routes, env vars, links, counts, the design doc's tokens against `frontend/styles/app.css` |
 | `test_deployment.py` | 54 | Dockerfile, compose, entrypoint and run.sh: compose's own `db` service, refusing to start without `DATABASE_URL`, `*_FILE` secrets, the user it drops to, exact pins, head parity |
-| `test_cleanup_stays_clean.py` | 69 | the fixes no revert can reach: dead code gone, extractions callable, caches consulted |
+| `test_cleanup_stays_clean.py` | 72 | the fixes no revert can reach: dead code gone, extractions callable, caches consulted |
 | `test_records.py` | 18 | the shared per-record guard: one bad advisory costs one advisory |
 | `test_cvss.py` | 12 | v3.0/3.1 base scores against spec vectors |
 | `test_epss_client.py` | 23 | batching, malformed responses |
@@ -325,7 +325,7 @@ not test the broken behaviour.
 .venv/bin/python tools/revert_checks.py cooldown   # one, by label
 ```
 
-For each of 307 named bugs it re-introduces the bug in the working tree, runs the
+For each of 310 named bugs it re-introduces the bug in the working tree, runs the
 test module that should notice, and requires the suite to go **red**, then
 restores the file. A revert that leaves the suite green means that fix is not
 covered, whatever any summary claims. A revert whose module runs out of
@@ -341,7 +341,14 @@ that exists lives in `tests/test_records.py`, where nothing is routed. It
 used to take two runs of about 55 minutes each, because `test_docs`
 asserted that gate as well, which left it red at baseline for the whole of
 the first run, which scored the one check routed to it as unmeasured, which
-is precisely what the gate then refused to record. It runs in a disposable copy of the tree, so your checkout is never
+is precisely what the gate then refused to record. One figure still has
+to be current before the run and not after it: the counts the generators
+in `tools/` derive from the code, which `tests/test_docs.py` asserts. A
+tree that has drifted makes that module red at baseline, so a whole run
+asks every generator first and refuses to start until they agree, naming
+the ones to run. That refusal costs milliseconds and saved an hour the
+first time it was missing, when 310 checks came back as 309 measured and
+one `BASELINE RED`. `--stale-docs-ok` runs anyway. It runs in a disposable copy of the tree, so your checkout is never
 modified. That is not a nicety: the first version edited tracked files in
 place and restored them afterwards, which is correct in isolation and wrong
 the moment anything else reads the repo. During one long run a

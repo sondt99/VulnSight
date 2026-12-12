@@ -74,7 +74,7 @@ tools/
   generate_cwe_catalog.py  352   regenerates modules/cwe_catalog.py from MITRE XML
   sync_check_counts.py     215   rewrites the revert-check figures and their index
   sync_cwe_catalog_doc.py  147   rewrites the CWE catalog figures in three docs
-  revert_checks.py         516   reverts each fix, asserts the suite goes red
+  revert_checks.py         569   reverts each fix, asserts the suite goes red
   sync_bug_classes_doc.py   95   rewrites the class tables in bug-classes.md
   sync_module_map.py       146   rewrites the line counts in this very table
   sync_testing_doc.py      148   rewrites the per-file test counts in testing.md
