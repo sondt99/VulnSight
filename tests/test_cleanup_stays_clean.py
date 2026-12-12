@@ -17,8 +17,10 @@ they exist so that no row in the disposition table rests on nothing.
 """
 
 import ast
+import contextlib
 import hashlib
 import inspect
+import io
 import os
 import subprocess
 import pathlib
@@ -58,6 +60,21 @@ def _reverted_files() -> set[str]:
     """
     raw = os.environ.get("VULNSIGHT_REVERTED_FILES", "")
     return {path for path in raw.split(os.pathsep) if path}
+
+
+def as_outcome(predicate):
+    """Drive the three-way suite runner from a test written in booleans.
+
+    These tests care about which tree a run saw and in what order, not
+    about timeouts, so they keep saying True or False and this turns that
+    into the runner's own vocabulary.
+    """
+    from tools import revert_checks
+
+    def outcome(module, tree, **kwargs):
+        return revert_checks.GREEN if predicate(module, tree, **kwargs) else revert_checks.RED
+
+    return outcome
 
 
 class TestDeadCodeStaysDeleted(unittest.TestCase):
@@ -637,8 +654,8 @@ class TestTheHarnessCannotReportAnUnmeasuredPass(unittest.TestCase):
         from tools import revert_checks
 
         tree = self._toy_tree()
-        with mock.patch.object(revert_checks, "suite_is_green",
-                               lambda module, t, **_: False):
+        with mock.patch.object(revert_checks, "suite_outcome",
+                               as_outcome(lambda module, t, **_: False)):
             results, unrestored = revert_checks.run_checks(
                 [("a label", [("subject.py", "VALUE = 1", "VALUE = 2")],
                   "test_subject")], tree)
@@ -662,7 +679,7 @@ class TestTheHarnessCannotReportAnUnmeasuredPass(unittest.TestCase):
                    [("subject.py", "VALUE = 1", f"VALUE = {n + 2}")],
                    "test_subject")
                   for n in range(3)]
-        with mock.patch.object(revert_checks, "suite_is_green", green):
+        with mock.patch.object(revert_checks, "suite_outcome", as_outcome(green)):
             results, _ = revert_checks.run_checks(checks, tree)
         self.assertEqual([s for _, s, _ in results], ["caught"] * 3)
         self.assertEqual(seen.count("test_subject"), 4,
@@ -686,7 +703,7 @@ class TestTheHarnessCannotReportAnUnmeasuredPass(unittest.TestCase):
 
         checks = [(f"check {n}", [("subject.py", "VALUE = 1", f"VALUE = {n + 2}")],
                    f"test_subject_{n}") for n in range(6)]
-        with mock.patch.object(revert_checks, "suite_is_green", green):
+        with mock.patch.object(revert_checks, "suite_outcome", as_outcome(green)):
             results, unrestored = revert_checks.run_checks(checks, tree, jobs=3)
         self.assertEqual([label for label, _, _ in results], [c[0] for c in checks],
                          "results must come back in the checks' order")
@@ -714,7 +731,7 @@ class TestTheHarnessCannotReportAnUnmeasuredPass(unittest.TestCase):
             return True
 
         modules = [f"test_m{n}" for n in range(4)]
-        with mock.patch.object(revert_checks, "suite_is_green", green):
+        with mock.patch.object(revert_checks, "suite_outcome", as_outcome(green)):
             baseline = revert_checks._baselines(modules, tree, jobs=4)
         self.assertEqual(baseline, dict.fromkeys(modules, True))
         self.assertEqual(len(set(trees)), 4, "every parallel baseline needs its own copy")
@@ -765,17 +782,79 @@ class TestTheHarnessCannotReportAnUnmeasuredPass(unittest.TestCase):
         self.assertEqual(env.get("PATH"), os.environ.get("PATH"),
                          "the rest of the environment must still get through")
 
-    def test_a_suite_that_never_finishes_is_red_not_the_end_of_the_run(self):
+    def test_a_suite_that_never_finishes_is_not_the_end_of_the_run(self):
         """An uncaught timeout ended the battery and discarded every result
         measured before it."""
         from tools import revert_checks
 
-        def hang(*args, **kwargs):
-            raise subprocess.TimeoutExpired(args[0], 900)
-
-        with mock.patch("tools.revert_checks.subprocess.run", hang), \
+        with mock.patch("tools.revert_checks.subprocess.run", self._hang), \
              mock.patch("sys.stderr"):
             self.assertFalse(revert_checks.suite_is_green("test_x", pathlib.Path(ROOT)))
+
+    @staticmethod
+    def _hang(*args, **kwargs):
+        from tools import revert_checks
+        raise subprocess.TimeoutExpired(args[0], revert_checks.SUITE_TIMEOUT)
+
+    def test_a_timed_out_suite_is_not_reported_as_a_caught_revert(self):
+        """The bug: a suite that ran out of time neither passed nor failed,
+        and the harness read "not green" as "the revert was caught". Every
+        battery run of 12 December had one of these in its perfect score.
+        """
+        from tools import revert_checks
+
+        tree = self._toy_tree()
+        check = ("a label", [("subject.py", "VALUE = 1", "VALUE = 2")], "test_subject")
+        with mock.patch.object(revert_checks, "suite_outcome",
+                               lambda module, t, **kw:
+                               revert_checks.TIMEOUT if kw.get("reverted")
+                               else revert_checks.GREEN):
+            results, _ = revert_checks.run_checks([check], tree)
+        self.assertEqual([status for _, status, _ in results], ["TIMED OUT"],
+                         "a timeout laundered into 'caught'")
+
+    def test_a_timeout_names_the_check_it_happened_under(self):
+        """`(test_ui_e2e did not finish within 900s)` named 29 possible
+        checks, so the one that was never measured could not be found."""
+        from tools import revert_checks
+
+        said = []
+        with mock.patch("tools.revert_checks.subprocess.run", self._hang), \
+             mock.patch("builtins.print", lambda *a, **k: said.append(" ".join(map(str, a)))):
+            revert_checks.suite_outcome("test_x", pathlib.Path(ROOT),
+                                        reverted=("the guard in question", []))
+        self.assertIn("the guard in question", " ".join(said))
+
+    def test_the_record_counts_every_way_a_check_can_go_unmeasured(self):
+        """The gate in test_records can only refuse what the record admits
+        to, so a status that stops being counted silently joins the caught
+        figure."""
+        from tools import revert_checks
+
+        statuses = ["caught", "BASELINE RED", "ANCHOR MISSING",
+                    "UNCLEAN REVERT", "TIMED OUT"]
+        record = revert_checks.summarise(
+            [(f"check {n}", status, "test_m") for n, status in enumerate(statuses)])
+        self.assertEqual(record["checked"], 5)
+        self.assertEqual(record["caught"], 1)
+        for key in ("baseline_red", "anchor_missing", "unclean_revert", "timed_out"):
+            with self.subTest(key=key):
+                self.assertEqual(record[key], 1, f"{key} is not counted in the record")
+
+    def test_a_timeout_is_counted_apart_from_a_failure(self):
+        """The record has to carry it, or the gate in test_records cannot
+        refuse a run that contains one."""
+        from tools import revert_checks
+
+        tree = self._toy_tree()
+        check = ("a label", [("subject.py", "VALUE = 1", "VALUE = 2")], "test_subject")
+        with mock.patch.object(revert_checks, "suite_outcome",
+                               lambda module, t, **kw:
+                               revert_checks.TIMEOUT if kw.get("reverted")
+                               else revert_checks.GREEN):
+            results, _ = revert_checks.run_checks([check], tree)
+        self.assertEqual(sum(1 for _, s, _ in results if s == "caught"), 0,
+                         "a timed-out check must not be in the caught figure")
 
     def test_the_caught_figure_is_a_measurement_and_not_a_literal(self):
         """sync_check_counts.py must refuse to write a figure when no run
@@ -802,6 +881,72 @@ class TestTheHarnessCannotReportAnUnmeasuredPass(unittest.TestCase):
             self.assertIsNotNone(recorded)
             assert recorded is not None
             self.assertEqual(recorded["caught"], 2)
+
+    def _throwaway_sandbox(self):
+        """What `sandbox()` hands back: a tree whose parent the run deletes."""
+        tmp = tempfile.mkdtemp(prefix="revert-preflight-test-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        tree = pathlib.Path(tmp) / "box" / "tree"
+        tree.mkdir(parents=True)
+        return tree
+
+    def test_a_whole_run_will_not_start_while_a_generated_figure_has_drifted(self):
+        """tests/test_docs.py asserts the figures the generators derive, so a
+        tree that has drifted makes that module red before a single revert is
+        made, and the check routed to it comes back BASELINE RED rather than
+        measured. The battery costs an hour and the generators cost
+        milliseconds, so the cheap question is asked first."""
+        from tools import revert_checks
+
+        started = []
+        with mock.patch.object(revert_checks, "stale_docs",
+                               lambda: ["tools/sync_check_counts.py"]), \
+                mock.patch.object(
+                    revert_checks, "run_checks",
+                    lambda *a, **k: started.append(a) or ([], [])), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            status = revert_checks.main(["revert_checks.py"])
+
+        self.assertEqual(status, 2)
+        self.assertEqual(started, [],
+                         "an hour of reverts started against drifted docs")
+        self.assertIn("sync_check_counts.py", err.getvalue(),
+                      "the refusal does not name the generator to run")
+
+    def test_a_label_filtered_run_is_not_held_to_the_docs(self):
+        """A filtered run publishes nothing, so no stale figure can come out
+        of it. Refusing it would only make trying one check the slow way."""
+        from tools import revert_checks
+
+        label = revert_checks.CHECKS[0][0]
+        measured = [(label, "caught", "test_subject")]
+        with mock.patch.object(revert_checks, "stale_docs",
+                               lambda: ["tools/sync_check_counts.py"]), \
+                mock.patch.object(revert_checks, "sandbox",
+                                  lambda repo: self._throwaway_sandbox()), \
+                mock.patch.object(revert_checks, "run_checks",
+                                  lambda *a, **k: (measured, [])), \
+                contextlib.redirect_stdout(io.StringIO()):
+            status = revert_checks.main(["revert_checks.py", label])
+        self.assertEqual(status, 0)
+
+    def test_the_question_it_asks_is_the_one_the_suite_asks(self):
+        """`stale_docs` is worth nothing if it polls a different set of
+        generators than tests/test_docs.py does: the run would start, and
+        the module would be red anyway."""
+        from tools import revert_checks
+
+        asked = set(revert_checks.DOC_GENERATORS)
+        source = pathlib.Path(ROOT, "tests", "test_docs.py").read_text(
+            encoding="utf-8")
+        block = source[source.index("def test_the_sync_tools_agree"):]
+        block = block[:block.index("for tool in (") + 400]
+        for name in asked:
+            with self.subTest(generator=name):
+                self.assertIn(name.split(".")[-1], block,
+                              f"{name} is polled before a run but is not one "
+                              "of the generators tests/test_docs.py checks")
+        self.assertGreaterEqual(len(asked), 5)
 
     # The "did the last run actually measure everything?" gate deliberately
     # does NOT live here. Fifteen checks route to this module, so the harness
@@ -864,7 +1009,7 @@ class TestAFrontendRevertIsMeasuredAgainstItsOwnBuild(unittest.TestCase):
             builds.append(run_tree)
             return self._build(run_tree)
 
-        with mock.patch.object(revert_checks, "suite_is_green", green), \
+        with mock.patch.object(revert_checks, "suite_outcome", as_outcome(green)), \
              mock.patch.object(revert_checks, "_frontend_gate", return_value=None), \
              mock.patch.object(revert_checks, "_rebuild", build):
             results, unrestored = revert_checks.run_checks([self._check()], tree)
@@ -891,7 +1036,7 @@ class TestAFrontendRevertIsMeasuredAgainstItsOwnBuild(unittest.TestCase):
             runs.append((run_tree / self.SOURCE).read_text(encoding="utf-8"))
             return True
 
-        with mock.patch.object(revert_checks, "suite_is_green", green), \
+        with mock.patch.object(revert_checks, "suite_outcome", as_outcome(green)), \
              mock.patch.object(revert_checks, "_frontend_gate", return_value="eslint"), \
              mock.patch.object(revert_checks, "_rebuild", self._build), \
              mock.patch("sys.stderr"):
@@ -910,7 +1055,8 @@ class TestAFrontendRevertIsMeasuredAgainstItsOwnBuild(unittest.TestCase):
             (run_tree / "static" / "app.js").write_text("half a bundle", encoding="utf-8")
             return False
 
-        with mock.patch.object(revert_checks, "suite_is_green", return_value=True), \
+        with mock.patch.object(revert_checks, "suite_outcome",
+                               return_value=revert_checks.GREEN), \
              mock.patch.object(revert_checks, "_frontend_gate", return_value=None), \
              mock.patch.object(revert_checks, "_rebuild", broken_build), \
              mock.patch("sys.stderr"):
@@ -923,8 +1069,8 @@ class TestAFrontendRevertIsMeasuredAgainstItsOwnBuild(unittest.TestCase):
         from tools import revert_checks
 
         tree = self._toy_tree()
-        with mock.patch.object(revert_checks, "suite_is_green",
-                               side_effect=[True, False]), \
+        with mock.patch.object(revert_checks, "suite_outcome",
+                               side_effect=[revert_checks.GREEN, revert_checks.RED]), \
              mock.patch.object(revert_checks, "_frontend_gate") as gate, \
              mock.patch.object(revert_checks, "_rebuild") as build:
             results, _ = revert_checks.run_checks(

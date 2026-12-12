@@ -51,17 +51,21 @@ fails either is reported UNCLEAN REVERT and counts as not caught: the edit
 is wrong, and nothing about the guard was measured.
 
 A whole run publishes what it measured to docs/revert-results.json, which
-`tools/sync_check_counts.py` quotes and `tests/test_docs.py` checks. That
-makes adding or removing a check a two-pass operation: the first run is
-against a tree whose recorded figure is stale, so the modules that assert
-on it are legitimately red and their own checks come back BASELINE RED.
-Run it again after committing the new results and they measure normally.
-Two runs is the honest cost of a document that quotes a measurement rather
-than asserting one.
+`tools/sync_check_counts.py` quotes and `tests/test_docs.py` checks. The
+quoted figure carries the run's own denominator and date, so a record taken
+before a check was added reads as what it is and leaves that module green.
+What is not survivable is drift in the figures the generators derive from
+the code: tests/test_docs.py asserts those, so the module is red at
+baseline and the check routed to it is never measured. A whole run
+therefore asks the generators first and refuses to start on a drifted
+tree.
 """
 from __future__ import annotations
 
+import contextlib
 import fnmatch
+import importlib
+import io
 import json
 import os
 import pathlib
@@ -138,6 +142,37 @@ CHECKS = all_checks()
 
 # What the last whole-battery run actually measured.
 RESULTS_PATH = REPO / "docs" / "revert-results.json"
+
+
+# The generators behind the derived figures in docs/. tests/test_docs.py
+# runs every one of them in --check mode, so a document any of them would
+# rewrite is a red test module.
+DOC_GENERATORS = (
+    "tools.sync_module_map",
+    "tools.sync_bug_classes_doc",
+    "tools.sync_testing_doc",
+    "tools.sync_check_counts",
+    "tools.sync_cwe_catalog_doc",
+)
+
+
+def stale_docs() -> list[str]:
+    """The doc generators that would rewrite a document right now.
+
+    Asked before a whole run, because a run against drifted docs is an hour
+    spent to measure one check less than it reports. tests/test_docs.py
+    asserts those figures, so that module is red before a single revert is
+    made, and the check routed to it comes back BASELINE RED rather than
+    measured. That is exactly how 309 checks once produced a 308/309 record
+    that no gate would accept. The generators take milliseconds; ask them.
+    """
+    stale = []
+    for name in DOC_GENERATORS:
+        tool = importlib.import_module(name)
+        with contextlib.redirect_stdout(io.StringIO()):
+            if tool.main(["--check"]) != 0:
+                stale.append(name.replace(".", "/") + ".py")
+    return stale
 
 
 def _ignore(_dir: str, names: list[str]) -> set[str]:
@@ -248,10 +283,28 @@ def _rebuild(tree: pathlib.Path) -> bool:
     return _tool(BUILD, tree)
 
 
-def suite_is_green(module: str, cwd: pathlib.Path, *,
-                   reverted: tuple[str, list[str]] | None = None) -> bool:
-    """Run one test module; *reverted* is (label, edited paths) when a revert
-    is applied, and is passed on in REVERTED_CHECK_ENV / REVERTED_FILES_ENV."""
+#: How long one module gets. The browser suite takes about 240s alone, and
+#: the battery runs four at a time, so four browser revertscompeting for
+#: the machine is the worst case this has to clear. 900s did not clear it:
+#: every run of 12 December timed one out, and a timeout used to score as
+#: "caught".
+SUITE_TIMEOUT = 2400
+
+GREEN, RED, TIMEOUT = "green", "red", "timeout"
+
+
+def suite_outcome(module: str, cwd: pathlib.Path, *,
+                  reverted: tuple[str, list[str]] | None = None) -> str:
+    """Run one test module and say which of three things happened.
+
+    Three, not two. A suite that never finishes has not passed, but it has
+    not failed either: nothing about the guard was measured. Collapsing
+    that into "not green" is what let a timeout be reported as a caught
+    revert, which is the one thing this harness exists not to do.
+
+    *reverted* is (label, edited paths) when a revert is applied, and is
+    passed on in REVERTED_CHECK_ENV / REVERTED_FILES_ENV.
+    """
     env = _suite_env()
     if reverted is not None:
         env[REVERTED_CHECK_ENV] = reverted[0]
@@ -259,15 +312,22 @@ def suite_is_green(module: str, cwd: pathlib.Path, *,
     try:
         proc = subprocess.run(
             [PY, "-m", "unittest", "discover", "-s", "tests", "-p", module + ".py"],
-            capture_output=True, text=True, timeout=900, cwd=cwd, env=env,
+            capture_output=True, text=True, timeout=SUITE_TIMEOUT, cwd=cwd, env=env,
         )
     except subprocess.TimeoutExpired:
-        # A suite that never finishes is not green. Uncaught, one revert
-        # that deadlocks -- several now touch locks -- ended the whole
-        # battery and threw away every result measured before it.
-        print(f"  ({module} did not finish within 900s)", file=sys.stderr)
-        return False
-    return "\nOK" in proc.stderr
+        # Caught rather than left to propagate: uncaught, one revert that
+        # deadlocks -- several now touch locks -- ended the whole battery
+        # and threw away every result measured before it.
+        which = f"{module}, under {reverted[0]!r}" if reverted else module
+        print(f"  ({which} did not finish within {SUITE_TIMEOUT}s)", file=sys.stderr)
+        return TIMEOUT
+    return GREEN if "\nOK" in proc.stderr else RED
+
+
+def suite_is_green(module: str, cwd: pathlib.Path, *,
+                   reverted: tuple[str, list[str]] | None = None) -> bool:
+    """Whether the module passed. A timeout is not a pass."""
+    return suite_outcome(module, cwd, reverted=reverted) == GREEN
 
 
 def _baselines(modules: list[str], tree: pathlib.Path, jobs: int) -> dict[str, bool]:
@@ -292,6 +352,28 @@ def _baselines(modules: list[str], tree: pathlib.Path, jobs: int) -> dict[str, b
 
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         return dict(zip(modules, pool.map(measure, modules)))
+
+
+def summarise(results: list[tuple[str, str, str]]) -> dict:
+    """The published record of a run.
+
+    Every way a check can end without being measured is counted by name,
+    because the gate in tests/test_records.py can only refuse what the
+    record admits to. A status that stops being counted here is a status
+    that silently joins the caught figure.
+    """
+    def how_many(status: str) -> int:
+        return sum(1 for _, found, _ in results if found == status)
+
+    return {
+        "checked": len(results),
+        "caught": how_many("caught"),
+        "baseline_red": how_many("BASELINE RED"),
+        "anchor_missing": how_many("ANCHOR MISSING"),
+        "unclean_revert": how_many("UNCLEAN REVERT"),
+        "timed_out": how_many("TIMED OUT"),
+        "ran_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
 
 
 def _run_one(check, tree: pathlib.Path, baseline: dict[str, bool],
@@ -330,7 +412,7 @@ def _run_one(check, tree: pathlib.Path, baseline: dict[str, bool],
             if problem is not None:
                 print(f"  ({label}: the revert fails {problem})", file=sys.stderr)
                 return (label, "UNCLEAN REVERT", module)
-        green = suite_is_green(module, tree, reverted=(label, sorted(originals)))
+        outcome = suite_outcome(module, tree, reverted=(label, sorted(originals)))
     finally:
         for path, text in originals.items():
             (tree / path).write_text(text, encoding="utf-8")
@@ -340,7 +422,11 @@ def _run_one(check, tree: pathlib.Path, baseline: dict[str, bool],
             (tree / path).write_bytes(data)
             if (tree / path).read_bytes() != data:
                 unrestored.append(f"{path} (after: {label})")
-    return (label, "NOT CAUGHT" if green else "caught", module)
+    if outcome == TIMEOUT:
+        # Not "caught": the suite neither passed nor failed, so this guard
+        # was not measured and must not be counted as evidence of one.
+        return (label, "TIMED OUT", module)
+    return (label, "NOT CAUGHT" if outcome == GREEN else "caught", module)
 
 
 def run_checks(checks, tree: pathlib.Path, jobs: int = 1):
@@ -425,6 +511,24 @@ def main(argv: list[str]) -> int:
         print(f"running in {tree}")
 
     results_are_partial = len(checks) != len(CHECKS)
+    # The same condition the publishing step below uses: a run that will
+    # write the record is the run that has to be able to measure
+    # everything. A label filter publishes nothing, so holding it to
+    # this would only make trying one check the slow way.
+    if not wanted and not results_are_partial \
+            and "--stale-docs-ok" not in argv:
+        stale = stale_docs()
+        if stale:
+            print("the generated figures in docs/ have drifted, so "
+                  "tests/test_docs.py is red before anything is reverted "
+                  "and the check routed to it cannot be measured. Run:",
+                  file=sys.stderr)
+            for name in stale:
+                print(f"  python {name}", file=sys.stderr)
+            print("then commit, and start the run again "
+                  "(--stale-docs-ok runs anyway).", file=sys.stderr)
+            return 2
+
     started = time.monotonic()
     try:
         results, unrestored = run_checks(checks, tree, jobs=jobs)
@@ -447,14 +551,8 @@ def main(argv: list[str]) -> int:
     # had ever been run. A partial run (a label filter) is not evidence
     # about the whole battery, so it does not publish.
     if not wanted and not results_are_partial:
-        RESULTS_PATH.write_text(json.dumps({
-            "checked": len(results),
-            "caught": caught,
-            "baseline_red": sum(1 for _, s, _ in results if s == "BASELINE RED"),
-            "anchor_missing": sum(1 for _, s, _ in results if s == "ANCHOR MISSING"),
-            "unclean_revert": sum(1 for _, s, _ in results if s == "UNCLEAN REVERT"),
-            "ran_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        }, indent=2) + "\n", encoding="utf-8")
+        RESULTS_PATH.write_text(json.dumps(summarise(results), indent=2) + "\n",
+                                encoding="utf-8")
         print(f"wrote {RESULTS_PATH.relative_to(REPO)}")
 
     # Only reachable with --in-place; in a sandbox the tree is deleted.
