@@ -213,6 +213,52 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
           '                    "overflows"],')],
         "test_cwe_categories",
     ),
+    # --- the command line ---------------------------------------------------
+    (
+        # A board built without a cache was still built just now. Saying
+        # otherwise lies about the one number a reader judges it by.
+        "an unkept board reports the age of a board that was never kept",
+        [("modules/repo_board.py",
+          "    except db.DatabaseNotConfigured:\n        return time.time()",
+          "    except db.DatabaseNotConfigured:\n        return 0.0")],
+        "test_repo_board",
+    ),
+    (
+        # The walk is the expensive part and needs no database, so losing
+        # one must cost the cache rather than the answer.
+        "losing the database takes the board down with it",
+        [("modules/repo_board.py",
+          "    try:\n        return _read_board(key)\n    except db.DatabaseNotConfigured:\n        return None",
+          "    return _read_board(key)")],
+        "test_repo_board",
+    ),
+    (
+        # --json is the API's answer, not a second rendering of it; a demo
+        # and a script that disagree about a number are worse than neither.
+        "the json output stops being the payload itself",
+        [("modules/cli.py",
+          "        print(json.dumps(board, indent=2))",
+          '        print(json.dumps(board["repos"], indent=2))')],
+        "test_cli",
+    ),
+    (
+        # A row the AI never scored must not read as one it scored and
+        # confirmed nothing in.
+        "a row nothing scored is printed as a zero",
+        [("modules/cli.py",
+          "             (f\"{r['confirmed']}/{r['scored']}\" if r[\"scored\"] else \"-\"),",
+          "             f\"{r['confirmed']}/{r['scored']}\",")],
+        "test_cli",
+    ),
+    (
+        # An error is not an answer: a script that pipes stdout must not
+        # receive half a table when the question was refused.
+        "a refused question still prints to stdout",
+        [("modules/cli.py",
+          '        print(f"error: {e.public_message}", file=sys.stderr)\n        return 1',
+          '        print(f"error: {e.public_message}")\n        return 1')],
+        "test_cli",
+    ),
     # --- what a repository is ----------------------------------------------
     (
         # "Build cross-platform web apps" describes a tool for building
