@@ -283,5 +283,51 @@ class TestTheAiCountCoversEveryClassAsked(unittest.TestCase):
         self.assertEqual(repo_board.aggregate_verdicts({"bac": {}}), {})
 
 
+class TestABoardSurvivesLosingItsDatabase(unittest.TestCase):
+    """The walk is the expensive part and it needs no database. Losing the
+    place the board is kept should cost the caller the cache, not the
+    answer, which is what a search already does for its own cache.
+    """
+
+    def build_without_a_database(self, error):
+        with mock.patch.object(db, "autocommit", side_effect=error), \
+             mock.patch.object(ghsa, "fetch_advisories", return_value=FOUND), \
+             mock.patch.object(ghsa, "fetch_repo_facts", return_value=None), \
+             mock.patch.object(cache, "upsert_advisories", side_effect=error), \
+             mock.patch.object(cache, "get_cached_verdicts", side_effect=error):
+            return repo_board.build_board({"categories": ["bac"]})
+
+    def test_a_board_is_still_built_when_there_is_no_database_at_all(self):
+        board = self.build_without_a_database(
+            db.DatabaseNotConfigured("DATABASE_URL is not set"))
+        self.assertTrue(board["repos"], "the walk succeeded, so there is a board")
+        self.assertFalse(board["cached"])
+
+    def test_a_database_that_breaks_mid_flight_does_not_lose_the_board(self):
+        board = self.build_without_a_database(RuntimeError("connection reset"))
+        self.assertTrue(board["repos"])
+
+    def test_an_uncached_board_does_not_claim_to_be_older_than_it_is(self):
+        """`age_hours` is the one number a reader judges a board by, so an
+        unkept board must still say it was built just now."""
+        board = self.build_without_a_database(
+            db.DatabaseNotConfigured("DATABASE_URL is not set"))
+        self.assertLess(board["age_hours"], 0.1, "an unkept board claimed to be stale")
+
+    def test_the_ranking_is_still_a_ranking(self):
+        """Losing the cache must not quietly cost the ordering, which is
+        the only thing the board is for."""
+        board = self.build_without_a_database(
+            db.DatabaseNotConfigured("DATABASE_URL is not set"))
+        counts = [r["advisories"] for r in board["repos"]]
+        self.assertEqual(counts, sorted(counts, reverse=True), board["repos"])
+
+    def test_rows_without_verdicts_say_nothing_was_scored(self):
+        """A board built without the verdict table must not read as "the AI
+        looked and confirmed none"."""
+        board = self.build_without_a_database(RuntimeError("no such table"))
+        self.assertTrue(all(r["scored"] == 0 for r in board["repos"]))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

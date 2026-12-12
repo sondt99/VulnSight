@@ -1,7 +1,7 @@
 # Testing
 
 ```bash
-.venv/bin/python -m unittest discover -s tests        # 1461 tests: 1300 offline + 161 browser
+.venv/bin/python -m unittest discover -s tests        # 1496 tests: 1335 offline + 161 browser
 .venv/bin/python -m unittest discover -s tests -v     # with names
 .venv/bin/python tests/test_app.py                    # a single file
 ```
@@ -19,7 +19,8 @@ GHSA, NVD, OSV and the AI provider are all mocked.
 | `test_search_service.py` | 107 | query parsing, merge/dedupe, sort, filters, per-source degradation |
 | `test_repos.py` | 12 | which repository an advisory is about: forge URLs, pages that are not repositories, one project spelled two ways |
 | `test_ranking.py` | 19 | the order a board is read in: count, then recency; severity reported and not ranked on; the window |
-| `test_repo_board.py` | 29 | a board is built, kept, re-served and refreshed, and says how old it is |
+| `test_repo_board.py` | 34 | a board is built, kept, re-served and refreshed, and says how old it is |
+| `test_cli.py` | 28 | the terminal commands: what they print, what reaches the service, and that a bad day ends in a sentence |
 | `test_repo_kind.py` | 18 | what a repository is, read from its own words: the two readings that look obvious and are wrong |
 | `test_ai_classifier.py` | 134 | prompt fence, verdict aggregation, key rotation, cooldowns kept in the database, the stored provider winning over the environment, cost cap |
 | `test_app.py` | 142 | routes, guards, `/api/v1` aliases, job endpoints, JSON errors; every element `frontend/src` looks up is on the page once, the pages carry nothing the CSP refuses and every asset they name is served; sign-in, the session cookie, bearer tokens, the auth check on every route, `503` when the database drops mid-request |
@@ -37,7 +38,7 @@ GHSA, NVD, OSV and the AI provider are all mocked.
 | `test_docs.py` | 23 | doc/code agreement: quoted numbers, routes, env vars, links, counts, the design doc's tokens against `frontend/styles/app.css` |
 | `test_deployment.py` | 54 | Dockerfile, compose, entrypoint and run.sh: compose's own `db` service, refusing to start without `DATABASE_URL`, `*_FILE` secrets, the user it drops to, exact pins, head parity |
 | `test_cleanup_stays_clean.py` | 65 | the fixes no revert can reach: dead code gone, extractions callable, caches consulted |
-| `test_records.py` | 16 | the shared per-record guard: one bad advisory costs one advisory |
+| `test_records.py` | 18 | the shared per-record guard: one bad advisory costs one advisory |
 | `test_cvss.py` | 12 | v3.0/3.1 base scores against spec vectors |
 | `test_epss_client.py` | 23 | batching, malformed responses |
 | `test_openapi.py` | 26 | spec/route agreement, and real responses against the schemas |
@@ -324,10 +325,18 @@ not test the broken behaviour.
 .venv/bin/python tools/revert_checks.py cooldown   # one, by label
 ```
 
-For each of 300 named bugs it re-introduces the bug in the working tree, runs the
+For each of 305 named bugs it re-introduces the bug in the working tree, runs the
 test module that should notice, and requires the suite to go **red**, then
 restores the file. A revert that leaves the suite green means that fix is not
-covered, whatever any summary claims. It runs in a disposable copy of the tree, so your checkout is never
+covered, whatever any summary claims. One run is enough, however many
+checks were added: the recorded figure carries its own denominator and the
+date it was measured, so an older record reads as what it is rather than as
+a claim about today, and the gate that the record still covers every check
+that exists lives in `tests/test_records.py`, where nothing is routed. It
+used to take two runs of about 55 minutes each, because `test_docs`
+asserted that gate as well, which left it red at baseline for the whole of
+the first run, which scored the one check routed to it as unmeasured, which
+is precisely what the gate then refused to record. It runs in a disposable copy of the tree, so your checkout is never
 modified. That is not a nicety: the first version edited tracked files in
 place and restored them afterwards, which is correct in isolation and wrong
 the moment anything else reads the repo. During one long run a

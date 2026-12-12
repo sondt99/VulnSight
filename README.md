@@ -86,6 +86,7 @@ and AI verdicts across:
 | [Data sources](docs/data-sources.md) | GHSA / NVD / OSV / OSV-native, and honest coverage limits |
 | [AI classification](docs/ai-classification.md) | Prompt, verdict cache, key rotation, cost controls |
 | [Using the API](docs/api-guide.md) | Five things people do from a script, each a command to paste |
+| [Command line](docs/cli.md) | `search` and `repos` from a terminal, with no server and no token |
 | [HTTP API](docs/api.md) | Every endpoint, request and response shape |
 | [Scripting and CI](docs/automation.md) | Driving it from cron or a pipeline, and what will bite you |
 | [Architecture](docs/architecture.md) | Module map, the request and search pipelines, storage, and the latency design |
@@ -102,7 +103,7 @@ and AI verdicts across:
 .venv/bin/python -m unittest discover -s tests
 ```
 
-The 1300 offline tests need no network and no credentials, only a PostgreSQL
+The 1335 offline tests need no network and no credentials, only a PostgreSQL
 the harness can reach: it starts a throwaway Docker container, or uses the
 server named by `VULNSIGHT_TEST_DATABASE_URL`, and never the database in
 `.env`. The 161 browser tests in `tests/test_ui_e2e.py` skip themselves unless

@@ -31,8 +31,9 @@ modules/
   search_service.py       1114   the pipeline: parse -> fetch -> merge -> sort -> enrich
   repos.py                  89   which repository an advisory is about
   ranking.py               152   repositories ranked by how often a class recurs
-  repo_board.py            270   building, keeping and re-serving a board
+  repo_board.py            318   building, keeping and re-serving a board
   repo_kind.py             172   what a repository is: library, application, plugin
+  cli.py                   213   searching and ranking from a terminal
   query_filters.py         167   one filter vocabulary, applied after the merge
   records.py                69   per-record normalize guard shared by the clients
   http_retry.py            181   one retry/backoff policy for all four upstreams
@@ -71,7 +72,7 @@ tools/
   audit_tests.py           448   finds tests that can no longer fail
   design_audit.py          864   measures contrast/targets/focus in a real browser
   generate_cwe_catalog.py  352   regenerates modules/cwe_catalog.py from MITRE XML
-  sync_check_counts.py     208   rewrites the revert-check figures and their index
+  sync_check_counts.py     215   rewrites the revert-check figures and their index
   sync_cwe_catalog_doc.py  147   rewrites the CWE catalog figures in three docs
   revert_checks.py         471   reverts each fix, asserts the suite goes red
   sync_bug_classes_doc.py   95   rewrites the class tables in bug-classes.md

@@ -351,7 +351,8 @@ class TestDocsMatchTheCode(unittest.TestCase):
                     self.assertEqual(
                         int(claimed), total,
                         f"{name} says {claimed} named bugs; CHECKS has {total}")
-            for a, b in re.findall(r"\*\*(\d+)/(\d+) caught\*\*", text):
+            for a, b, when in re.findall(
+                    r"\*\*(\d+)/(\d+) caught\*\* \((\S+)\)", text):
                 stated += 1
                 with self.subTest(doc=name):
                     # Against the recorded run, not against (total, total).
@@ -366,14 +367,23 @@ class TestDocsMatchTheCode(unittest.TestCase):
                         "docs/revert-results.json is missing: run "
                         "`python tools/revert_checks.py` and commit it")
                     assert measured is not None
+                    # Against the record's own two numbers, and not against
+                    # today's check count. That the record still covers
+                    # today's checks is test_records' gate, and asserting
+                    # it here as well cost an entire second battery pass:
+                    # this module is red at baseline for the whole of the
+                    # first run, which scores the check routed to it as
+                    # BASELINE RED rather than measuring it, which in turn
+                    # is what test_records refuses to record. The duplicate
+                    # bought nothing, because the gate it copied blocks the
+                    # merge either way.
                     self.assertEqual(
-                        measured["checked"], total,
-                        f"the recorded run covered {measured['checked']} "
-                        f"check(s); CHECKS has {total}. Re-run the battery.")
-                    self.assertEqual(
-                        (int(a), int(b)), (measured["caught"], total),
-                        f"{name} claims {a}/{b}; the run measured "
-                        f"{measured['caught']}/{total}")
+                        (int(a), int(b), when),
+                        (measured["caught"], measured["checked"],
+                         str(measured.get("ran_at") or "")[:10]),
+                        f"{name} claims {a}/{b} on {when}; the run measured "
+                        f"{measured['caught']}/{measured['checked']} on "
+                        f"{str(measured.get('ran_at') or '')[:10]}")
         self.assertGreater(
             stated, 0,
             "no doc states the revert-check tally any more; this check is "
