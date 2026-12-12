@@ -72,7 +72,7 @@ tools/
   audit_tests.py           448   finds tests that can no longer fail
   design_audit.py          864   measures contrast/targets/focus in a real browser
   generate_cwe_catalog.py  352   regenerates modules/cwe_catalog.py from MITRE XML
-  sync_check_counts.py     208   rewrites the revert-check figures and their index
+  sync_check_counts.py     215   rewrites the revert-check figures and their index
   sync_cwe_catalog_doc.py  147   rewrites the CWE catalog figures in three docs
   revert_checks.py         471   reverts each fix, asserts the suite goes red
   sync_bug_classes_doc.py   95   rewrites the class tables in bug-classes.md

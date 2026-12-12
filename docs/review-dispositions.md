@@ -28,12 +28,12 @@ checkout; the numbers are from the last run.
 
 | What | Command | Result |
 |---|---|---|
-| Tests | `python -m unittest discover -s tests -p "test_*.py"` | 1494 pass |
+| Tests | `python -m unittest discover -s tests -p "test_*.py"` | 1496 pass |
 | Frontend | `npm ci && npm run check` (types, eslint, stylelint, node tests, build drift) | pass |
 | Lint | `ruff check .` | clean |
 | Types | `pyright` | 0 errors |
 | Coverage | `python -m coverage run -m unittest discover -s tests && python -m coverage report` | 91% (branch) |
-| **Fixes are really locked** | `python tools/revert_checks.py` | **300/300 caught** |
+| **Fixes are really locked** | `python tools/revert_checks.py` | **300/300 caught** (2026-12-11) |
 
 The `caught` figure is read from `docs/revert-results.json`, which
 `tools/revert_checks.py` writes when it runs the whole battery.

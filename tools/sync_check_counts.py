@@ -144,17 +144,23 @@ def main(argv: list[str]) -> int:
                     "`python tools/revert_checks.py` (whole battery, no "
                     "label filter) and commit docs/revert-results.json.")
                 return match.group(0)
-            if measured["checked"] != total:
-                drift.append(
-                    f"{name}: the recorded run covered {measured['checked']} "
-                    f"check(s), there are now {total}. Re-run the battery.")
-                return match.group(0)
-            caught = measured["caught"]
-            if (int(match.group(1)), int(match.group(2))) != (caught, total):
+            # The figure carries the run's own denominator and date, so a
+            # record that predates a newly added check reads as what it is
+            # rather than as a claim about today. Refusing to write it at
+            # all was the costlier choice: it left this tool reporting
+            # drift for the whole of a battery run, which made test_docs
+            # red at baseline, which scored the check routed to test_docs
+            # as unmeasured, which forced a second run of the whole
+            # battery. That the record still covers today's checks is a
+            # gate, and it lives in test_records where no check is routed.
+            caught, checked = measured["caught"], measured["checked"]
+            when = str(measured.get("ran_at") or "")[:10] or "undated"
+            if (int(match.group(1)), int(match.group(2)),
+                    match.group(3)) != (caught, checked, when):
                 drift.append(f"{name}: claims {match.group(1)}/"
-                             f"{match.group(2)} caught, the run measured "
-                             f"{caught}/{total}")
-            return f"**{caught}/{total} caught**"
+                             f"{match.group(2)} caught on {match.group(3)}, "
+                             f"the run measured {caught}/{checked} on {when}")
+            return f"**{caught}/{checked} caught** ({when})"
 
         def fix_pass(match: re.Match[str]) -> str:
             if int(match.group(1)) != tests:
@@ -167,7 +173,8 @@ def main(argv: list[str]) -> int:
         # on a document that no longer carries any derived figure at all.
         for pattern, repl, what in (
             (r"(\d+) named bugs", fix_named, "'N named bugs'"),
-            (r"\*\*(\d+)/(\d+) caught\*\*", fix_caught, "'**N/N caught**'"),
+            (r"\*\*(\d+)/(\d+) caught\*\* \((\S+)\)", fix_caught,
+             "'**N/N caught** (date)'"),
             (r"\| (\d+) pass \|", fix_pass, "'| N pass |'"),
         ):
             text, hits = re.subn(pattern, repl, text)

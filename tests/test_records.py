@@ -14,6 +14,8 @@ to write a log line.
 
 import logging
 import os
+import pathlib
+import re
 import sys
 import unittest
 
@@ -179,6 +181,52 @@ class TestTheRevertBatteryActuallyMeasuredEverything(unittest.TestCase):
             measured.get("anchor_missing", 0), 0,
             "a check's anchor text has moved, so it silently stopped "
             "checking anything")
+
+
+class TestOnePassIsEnough(unittest.TestCase):
+    """A changed check count used to cost two whole battery runs.
+
+    The reason was circular: the docs quote what the last run measured, so
+    adding a check left the figure stale; test_docs asserted the record
+    covered today's checks and went red; the one check routed to test_docs
+    was then scored BASELINE RED rather than measured; and test_records
+    refuses to accept a record with an unmeasured check in it. The second
+    run existed only to escape that loop, at about 55 minutes a time.
+
+    The loop is broken by having the figure carry its own denominator and
+    date, so quoting an older run is honest rather than a claim about
+    today, and by keeping the "does this record still cover us" gate in
+    this module, where no check is routed and baseline redness costs
+    nothing. These tests hold that arrangement in place.
+    """
+
+    def test_no_check_is_routed_to_the_module_holding_the_gate(self):
+        """Routing one here would put the loop straight back: this module
+        is red for the whole of a run whenever checks were added."""
+        from tools.checks import all_checks
+
+        routed = [label for label, _, module in all_checks()
+                  if module == "test_records"]
+        self.assertEqual(routed, [], "a check routed here re-creates the two-pass loop")
+
+    def test_the_quoted_figure_says_when_it_was_measured(self):
+        """Without a date, a record from before a check was added reads as
+        a claim about today, which is the thing the gate exists to stop
+        anyone believing."""
+        root = pathlib.Path(__file__).resolve().parent.parent
+        page = (root / "docs" / "review-dispositions.md").read_text(encoding="utf-8")
+        found = re.findall(r"\*\*(\d+)/(\d+) caught\*\* \((\d{4}-\d{2}-\d{2})\)", page)
+        self.assertTrue(found, "the tally no longer carries a date")
+        measured = self._measured()
+        assert measured is not None
+        for caught, checked, when in found:
+            self.assertEqual(
+                (int(caught), int(checked), when),
+                (measured["caught"], measured["checked"], measured["ran_at"][:10]))
+
+    def _measured(self):
+        from tools import sync_check_counts
+        return sync_check_counts.read_results()
 
 
 if __name__ == "__main__":
