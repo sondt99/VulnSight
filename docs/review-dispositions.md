@@ -33,7 +33,7 @@ checkout; the numbers are from the last run.
 | Lint | `ruff check .` | clean |
 | Types | `pyright` | 0 errors |
 | Coverage | `python -m coverage run -m unittest discover -s tests && python -m coverage report` | 91% (branch) |
-| **Fixes are really locked** | `python tools/revert_checks.py` | **300/300 caught** (2026-12-11) |
+| **Fixes are really locked** | `python tools/revert_checks.py` | **305/305 caught** (2026-12-12) |
 
 The `caught` figure is read from `docs/revert-results.json`, which
 `tools/revert_checks.py` writes when it runs the whole battery.
