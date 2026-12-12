@@ -248,10 +248,28 @@ def _rebuild(tree: pathlib.Path) -> bool:
     return _tool(BUILD, tree)
 
 
-def suite_is_green(module: str, cwd: pathlib.Path, *,
-                   reverted: tuple[str, list[str]] | None = None) -> bool:
-    """Run one test module; *reverted* is (label, edited paths) when a revert
-    is applied, and is passed on in REVERTED_CHECK_ENV / REVERTED_FILES_ENV."""
+#: How long one module gets. The browser suite takes about 240s alone, and
+#: the battery runs four at a time, so four browser revertscompeting for
+#: the machine is the worst case this has to clear. 900s did not clear it:
+#: every run of 12 December timed one out, and a timeout used to score as
+#: "caught".
+SUITE_TIMEOUT = 2400
+
+GREEN, RED, TIMEOUT = "green", "red", "timeout"
+
+
+def suite_outcome(module: str, cwd: pathlib.Path, *,
+                  reverted: tuple[str, list[str]] | None = None) -> str:
+    """Run one test module and say which of three things happened.
+
+    Three, not two. A suite that never finishes has not passed, but it has
+    not failed either: nothing about the guard was measured. Collapsing
+    that into "not green" is what let a timeout be reported as a caught
+    revert, which is the one thing this harness exists not to do.
+
+    *reverted* is (label, edited paths) when a revert is applied, and is
+    passed on in REVERTED_CHECK_ENV / REVERTED_FILES_ENV.
+    """
     env = _suite_env()
     if reverted is not None:
         env[REVERTED_CHECK_ENV] = reverted[0]
@@ -259,15 +277,22 @@ def suite_is_green(module: str, cwd: pathlib.Path, *,
     try:
         proc = subprocess.run(
             [PY, "-m", "unittest", "discover", "-s", "tests", "-p", module + ".py"],
-            capture_output=True, text=True, timeout=900, cwd=cwd, env=env,
+            capture_output=True, text=True, timeout=SUITE_TIMEOUT, cwd=cwd, env=env,
         )
     except subprocess.TimeoutExpired:
-        # A suite that never finishes is not green. Uncaught, one revert
-        # that deadlocks -- several now touch locks -- ended the whole
-        # battery and threw away every result measured before it.
-        print(f"  ({module} did not finish within 900s)", file=sys.stderr)
-        return False
-    return "\nOK" in proc.stderr
+        # Caught rather than left to propagate: uncaught, one revert that
+        # deadlocks -- several now touch locks -- ended the whole battery
+        # and threw away every result measured before it.
+        which = f"{module}, under {reverted[0]!r}" if reverted else module
+        print(f"  ({which} did not finish within {SUITE_TIMEOUT}s)", file=sys.stderr)
+        return TIMEOUT
+    return GREEN if "\nOK" in proc.stderr else RED
+
+
+def suite_is_green(module: str, cwd: pathlib.Path, *,
+                   reverted: tuple[str, list[str]] | None = None) -> bool:
+    """Whether the module passed. A timeout is not a pass."""
+    return suite_outcome(module, cwd, reverted=reverted) == GREEN
 
 
 def _baselines(modules: list[str], tree: pathlib.Path, jobs: int) -> dict[str, bool]:
@@ -292,6 +317,28 @@ def _baselines(modules: list[str], tree: pathlib.Path, jobs: int) -> dict[str, b
 
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         return dict(zip(modules, pool.map(measure, modules)))
+
+
+def summarise(results: list[tuple[str, str, str]]) -> dict:
+    """The published record of a run.
+
+    Every way a check can end without being measured is counted by name,
+    because the gate in tests/test_records.py can only refuse what the
+    record admits to. A status that stops being counted here is a status
+    that silently joins the caught figure.
+    """
+    def how_many(status: str) -> int:
+        return sum(1 for _, found, _ in results if found == status)
+
+    return {
+        "checked": len(results),
+        "caught": how_many("caught"),
+        "baseline_red": how_many("BASELINE RED"),
+        "anchor_missing": how_many("ANCHOR MISSING"),
+        "unclean_revert": how_many("UNCLEAN REVERT"),
+        "timed_out": how_many("TIMED OUT"),
+        "ran_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
 
 
 def _run_one(check, tree: pathlib.Path, baseline: dict[str, bool],
@@ -330,7 +377,7 @@ def _run_one(check, tree: pathlib.Path, baseline: dict[str, bool],
             if problem is not None:
                 print(f"  ({label}: the revert fails {problem})", file=sys.stderr)
                 return (label, "UNCLEAN REVERT", module)
-        green = suite_is_green(module, tree, reverted=(label, sorted(originals)))
+        outcome = suite_outcome(module, tree, reverted=(label, sorted(originals)))
     finally:
         for path, text in originals.items():
             (tree / path).write_text(text, encoding="utf-8")
@@ -340,7 +387,11 @@ def _run_one(check, tree: pathlib.Path, baseline: dict[str, bool],
             (tree / path).write_bytes(data)
             if (tree / path).read_bytes() != data:
                 unrestored.append(f"{path} (after: {label})")
-    return (label, "NOT CAUGHT" if green else "caught", module)
+    if outcome == TIMEOUT:
+        # Not "caught": the suite neither passed nor failed, so this guard
+        # was not measured and must not be counted as evidence of one.
+        return (label, "TIMED OUT", module)
+    return (label, "NOT CAUGHT" if outcome == GREEN else "caught", module)
 
 
 def run_checks(checks, tree: pathlib.Path, jobs: int = 1):
@@ -447,14 +498,8 @@ def main(argv: list[str]) -> int:
     # had ever been run. A partial run (a label filter) is not evidence
     # about the whole battery, so it does not publish.
     if not wanted and not results_are_partial:
-        RESULTS_PATH.write_text(json.dumps({
-            "checked": len(results),
-            "caught": caught,
-            "baseline_red": sum(1 for _, s, _ in results if s == "BASELINE RED"),
-            "anchor_missing": sum(1 for _, s, _ in results if s == "ANCHOR MISSING"),
-            "unclean_revert": sum(1 for _, s, _ in results if s == "UNCLEAN REVERT"),
-            "ran_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        }, indent=2) + "\n", encoding="utf-8")
+        RESULTS_PATH.write_text(json.dumps(summarise(results), indent=2) + "\n",
+                                encoding="utf-8")
         print(f"wrote {RESULTS_PATH.relative_to(REPO)}")
 
     # Only reachable with --in-place; in a sandbox the tree is deleted.

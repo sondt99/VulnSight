@@ -1,7 +1,7 @@
 # Testing
 
 ```bash
-.venv/bin/python -m unittest discover -s tests        # 1501 tests: 1340 offline + 161 browser
+.venv/bin/python -m unittest discover -s tests        # 1505 tests: 1344 offline + 161 browser
 .venv/bin/python -m unittest discover -s tests -v     # with names
 .venv/bin/python tests/test_app.py                    # a single file
 ```
@@ -37,7 +37,7 @@ GHSA, NVD, OSV and the AI provider are all mocked.
 | `test_generate_cwe_catalog.py` | 24 | generated Python compiles, and XML attributes cannot inject code |
 | `test_docs.py` | 23 | doc/code agreement: quoted numbers, routes, env vars, links, counts, the design doc's tokens against `frontend/styles/app.css` |
 | `test_deployment.py` | 54 | Dockerfile, compose, entrypoint and run.sh: compose's own `db` service, refusing to start without `DATABASE_URL`, `*_FILE` secrets, the user it drops to, exact pins, head parity |
-| `test_cleanup_stays_clean.py` | 65 | the fixes no revert can reach: dead code gone, extractions callable, caches consulted |
+| `test_cleanup_stays_clean.py` | 69 | the fixes no revert can reach: dead code gone, extractions callable, caches consulted |
 | `test_records.py` | 18 | the shared per-record guard: one bad advisory costs one advisory |
 | `test_cvss.py` | 12 | v3.0/3.1 base scores against spec vectors |
 | `test_epss_client.py` | 23 | batching, malformed responses |
@@ -328,7 +328,12 @@ not test the broken behaviour.
 For each of 307 named bugs it re-introduces the bug in the working tree, runs the
 test module that should notice, and requires the suite to go **red**, then
 restores the file. A revert that leaves the suite green means that fix is not
-covered, whatever any summary claims. One run is enough, however many
+covered, whatever any summary claims. A revert whose module runs out of
+time is reported `TIMED OUT` and counted apart from both: the suite
+neither passed nor failed, so nothing about that guard was measured, and
+reading "not green" as "caught" is how an unmeasured guard used to reach a
+perfect score. Each run of 12 December had one, in the browser module. The
+limit is `SUITE_TIMEOUT`, which is generous because the browser suite takes about 240s alone and the battery runs four at a time. One run is enough, however many
 checks were added: the recorded figure carries its own denominator and the
 date it was measured, so an older record reads as what it is rather than as
 a claim about today, and the gate that the record still covers every check

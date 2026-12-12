@@ -181,6 +181,14 @@ class TestTheRevertBatteryActuallyMeasuredEverything(unittest.TestCase):
             measured.get("anchor_missing", 0), 0,
             "a check's anchor text has moved, so it silently stopped "
             "checking anything")
+        self.assertEqual(
+            measured.get("timed_out", 0), 0,
+            "a module ran out of time under a revert, so that guard was "
+            "neither confirmed nor refuted and must not be counted")
+        self.assertIn(
+            "timed_out", measured,
+            "this record predates timeouts being counted, so a timeout in "
+            "it was scored as a caught revert; re-run the battery")
 
 
 class TestOnePassIsEnough(unittest.TestCase):

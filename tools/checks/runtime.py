@@ -459,6 +459,28 @@ CHECKS: list[tuple[str, list[Edit], str]] = [
         "test_cwe_categories",
     ),
     (
+        # A suite that ran out of time neither passed nor failed. Reading
+        # "not green" as "the revert was caught" put an unmeasured guard
+        # into a perfect score, in every run of 12 December.
+        "a timed-out suite is reported as a caught revert again",
+        [("tools/revert_checks.py",
+          "    if outcome == TIMEOUT:\n"
+          "        # Not \"caught\": the suite neither passed nor failed, so this guard\n"
+          "        # was not measured and must not be counted as evidence of one.\n"
+          "        return (label, \"TIMED OUT\", module)\n",
+          "")],
+        "test_cleanup_stays_clean",
+    ),
+    (
+        # Without it in the record, the gate in test_records cannot refuse
+        # a run that contains one.
+        "a timeout stops being counted in the published record",
+        [("tools/revert_checks.py",
+          '        "timed_out": how_many("TIMED OUT"),\n',
+          "")],
+        "test_cleanup_stays_clean",
+    ),
+    (
         "the revert harness stops checking a green baseline",
         [("tools/revert_checks.py",
           "        return {module: suite_is_green(module, tree) for module in modules}",
